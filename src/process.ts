@@ -134,6 +134,33 @@ export function doneStatus(line: string): string | undefined {
   return st === "ok" && killedRc(rc === undefined ? undefined : Number(rc)) ? "killed" : st;
 }
 
+/** Encode denied commands for a whitespace-delimited `.done` key=value field. */
+export function encodeDeniedCommands(commands: string[]): string {
+  return encodeURIComponent(JSON.stringify(commands));
+}
+
+/** Decode the `denied=` value stored in `.done`, returning no commands for malformed or absent values. */
+export function decodeDeniedCommands(line: string): string[] {
+  const value = /(?:^|\s)denied=(\S+)/.exec(line)?.[1];
+  if (!value) return [];
+  try {
+    const parsed: unknown = JSON.parse(decodeURIComponent(value));
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch { return []; }
+}
+
+/** Replace the encoded denied field with a readable, single-line summary. */
+export function readableDeniedField(line: string): string {
+  const commands = decodeDeniedCommands(line);
+  const without = line.replace(/(?:^|\s)denied=\S+/, "");
+  if (!commands.length) return without;
+  const readable = commands.map((command) => {
+    const oneLine = command.replace(/^denied: /, "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+    return oneLine.length > 180 ? `${oneLine.slice(0, 177)}...` : oneLine;
+  }).join("; ");
+  return `${without} denied: ${readable}`;
+}
+
 export function killTree(pid: number, group = true): void {
   if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" });
   else if (group) try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
