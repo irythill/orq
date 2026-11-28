@@ -3,6 +3,9 @@
     "allow": [
       "command(git)",
       "command(npm)",
+      "command(pnpm)",
+      "command(yarn)",
+      "command(bun)",
       "command(npx)",
       "command(node)",
       "command(ls)",
@@ -13,6 +16,10 @@
       "command(cat)",
       "command(grep)",
       "command(rg)",
+      "command(mkdir)",
+      "command(cp)",
+      "command(mv)",
+      "command(rm)",
       "command(/usr/bin/*)",
       "command(*/node_modules/.bin/*)",
       "command(*/mise/installs/*)"

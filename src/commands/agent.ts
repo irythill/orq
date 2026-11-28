@@ -29,7 +29,7 @@ import { limitsFor } from "../pick.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
-import { heapMB, killedRc, killTree, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
@@ -916,10 +916,12 @@ async function runJob(file: string): Promise<number> {
     if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
     return 0;
   }
-  writeAtomic(`${O}.done`, `status=${st} rc=${rc}${why}${flags} at=${new Date().toISOString()} agent=${j.agent}\n`);
+  const deniedField = res.denied?.length ? ` denied=${encodeDeniedCommands(res.denied)}` : "";
+  const done = `status=${st} rc=${rc}${why}${flags}${deniedField} at=${new Date().toISOString()} agent=${j.agent}`;
+  writeAtomic(`${O}.done`, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=${rc}${why}${flags} answer: ${O}.out.md`);
+  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} ${readableDeniedField(done)} answer: ${O}.out.md`);
   console.log(`\n[${j.agent} ${m("finished", "terminou")}: exit ${rc} status=${st}] ${m("answer", "resposta")}: ${O}.out.md`);
   if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
   return 0;

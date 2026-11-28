@@ -52,7 +52,7 @@ You ── "/issue DEMO-123" ──► conductor (any agent CLI, in any terminal
 | Claude Code | `claude` | conductor, implement, review | várias contas (`claude-accounts`); Claude como conductor |
 | Codex | `codex` | conductor, implement, review | sandbox sem rede: o orq roda o `git fetch` antes de uma execução de escrita (`network = false`); cota lida dos arquivos de sessão (inclusive a janela de 30 dias do plano free) |
 | OpenCode | `opencode` | conductor, implement, review | qualquer provider (ex.: MiniMax); na MiniMax, cota pela API do Token Plan com a sua chave |
-| Antigravity | `agy` | review (implement com allowlist) | em modo headless nega comandos fora da allowlist: faz a review lendo o diff anexado; não consegue commitar, então o orq commita as execuções de escrita dele (`commit = false`) |
+| Antigravity | `agy` | review (implement com allowlist) | em modo headless nega comandos fora da allowlist: faz a review lendo o diff anexado; não consegue commitar, então o orq commita as execuções de escrita dele (`commit = false`). Para implementadores, comece por [`examples/agy-impl.json`](examples/agy-impl.json); as regras amplas e os limites estão documentados lá. |
 | GitHub Copilot | `copilot` | segunda opinião | cota pequena em alguns planos: uso ocasional |
 
 Você declara só os que tem, e os papéis que cada um pode assumir.
@@ -129,7 +129,7 @@ O mais específico ganha, chave por chave. JSON também funciona (`config.json`)
 `orq config` (tudo), `orq config get policy.weights`, `orq config files`.
 
 ### Exemplo: config pessoal
-Exemplo completo e comentado: [`examples/irythill/config.toml`](examples/irythill/config.toml). O essencial:
+Exemplo completo e comentado: [`examples/irythill/config.toml`](examples/irythill/config.toml). Para execuções de escrita do Antigravity, veja o exemplo `write = "... --settings ..."` e use [`examples/agy-impl.json`](examples/agy-impl.json). A allowlist evita comandos acidentais ou inesperados em modo headless; não é um sandbox contra um agente determinado. `/usr/bin/*` inclui `sh`, `bash`, `awk`, `xargs` e `find`; `node`/`npx` permitem `node -e`; `xargs`, `awk`, `find -exec` e `sh` também podem contornar as restrições pretendidas. As barreiras reais são a worktree, o limite de memória e a revisão. Uma negação fica registrada em `.done` e no aviso; se a worktree mudou, a execução continua `ok` e mantém as alterações para revisão. O essencial:
 
 ```toml
 [agents.codex]

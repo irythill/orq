@@ -9,6 +9,7 @@
 | Os conductors sempre escolhem o mesmo agente | um LLM lendo regras em prosa favorece a regra mais nova e mais específica | o `orq pick` decide com dados (entrega, tokens, velocidade, quota, rodízio); a skill proíbe escolher na mão |
 | Depois de uma review que falhou, toda review seguinte vai para o mesmo agente | `--exclude-agent` "grudado" na cabeça do conductor | a skill diz que a exclusão vale só para refazer aquela review |
 | A review do Antigravity termina sem saída | em modo headless o `agy` nega qualquer comando fora da própria allowlist e uma negação encerra a execução | ele só faz review, com o diff anexado (`-b`) e sem terminal; falha sem veredito → outro reviewer |
+| Comando negado pelo Antigravity | o comando não está na allowlist headless | para implementadores, comece por [`examples/agy-impl.json`](../../examples/agy-impl.json) e pelo [modelo de ameaça da allowlist](../../README.pt-BR.md#configuração); `.done` e o aviso agora incluem o comando negado. Se a worktree mudou, a execução continua `ok` e as alterações são mantidas para revisão |
 | Resposta vazia reportada como `status=ok` | a checagem só via se o arquivo não estava vazio (uma única quebra de linha passava) | resposta só com espaços em branco = `fail` |
 | O MCP do Plane falha fora do terminal | chave só no `.bashrc`; um `.mcp.json` de projeto sobrescrevia | `environment.d` + só escopo de usuário |
 | `project list` 404 | Plane < 1.4.0 | atualize o Plane |

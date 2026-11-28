@@ -50,7 +50,7 @@ You ── "/issue DEMO-123" ──► conductor (any agent CLI, in any terminal
 | Claude Code | `claude` | conductor, implement, review | several accounts (`claude-accounts`); Claude as conductor |
 | Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); quota from its session files (the free plan's 30-day window included) |
 | OpenCode | `opencode` | conductor, implement, review | any provider (e.g. MiniMax); on MiniMax, quota from the Token Plan API with your key |
-| Antigravity | `agy` | review (implement with an allowlist) | headless denies commands outside its allowlist: it reviews by reading the attached diff; it can't commit, so orq commits its write runs (`commit = false`) |
+| Antigravity | `agy` | review (implement with an allowlist) | headless denies commands outside its allowlist: it reviews by reading the attached diff; it can't commit, so orq commits its write runs (`commit = false`). For implementers, start with [`examples/agy-impl.json`](examples/agy-impl.json); its broad rules and limits are documented there. |
 | GitHub Copilot | `copilot` | second opinion | small allowances on some plans: occasional use |
 
 You declare only the ones you have, and the roles each may take.
@@ -126,7 +126,7 @@ The more specific one wins, key by key. JSON works too (`config.json`). To see t
 (everything), `orq config get policy.weights`, `orq config files`.
 
 ### Example: personal config
-Complete, commented example: [`examples/irythill/config.toml`](examples/irythill/config.toml). The essentials:
+Complete, commented example: [`examples/irythill/config.toml`](examples/irythill/config.toml). For Antigravity write runs, see its `write = "... --settings ..."` example and use [`examples/agy-impl.json`](examples/agy-impl.json). The allowlist prevents accidental or unexpected commands in headless mode; it is not a sandbox against a determined agent. `/usr/bin/*` includes `sh`, `bash`, `awk`, `xargs` and `find`; `node`/`npx` allow `node -e`; `xargs`, `awk`, `find -exec` and `sh` can also bypass the intended restrictions. The actual barriers are the worktree, memory cap and review. A denial is recorded in `.done` and the notice; if the worktree changed, the run remains `ok` and keeps its changes for review. The essentials:
 
 ```toml
 [agents.codex]

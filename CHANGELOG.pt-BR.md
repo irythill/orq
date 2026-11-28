@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- Comandos negados pelo Antigravity são codificados em `.done` e exibidos de forma legível no `orq wait` e nos avisos ao conductor; a documentação da allowlist de implementador explica seus limites e o modelo de ameaça (#47, #48).
+
 ## [0.13.0] — 2026-11-27
 
 ## [0.12.0] — 2026-11-27

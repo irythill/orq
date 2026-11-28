@@ -1641,6 +1641,22 @@ test("orq wait: a tentative no-hook .done is held while the agent is open, the l
   assert.match(d!.line, /status=unconfirmed .*reason=no-hook/);
 });
 
+test("denied commands round-trip through .done and stay parse-safe in wait and notices", async () => {
+  const { doneLine } = await import("./commands/wait.js");
+  const { decodeDeniedCommands, doneStatus, encodeDeniedCommands, readableDeniedField } = await import("./process.js");
+  const O = join(mkdtempSync(join(tmpdir(), "orq-denied-")), "impl");
+  const command = `git commit -m \"status=ok\" --path=a=b`;
+  const value = encodeDeniedCommands([command]);
+  const done = `status=ok rc=0 denied=${value} at=2026-11-28T00:00:00.000Z agent=agy`;
+  assert.deepEqual(decodeDeniedCommands(done), [command]);
+  assert.equal(doneStatus(done), "ok");
+  assert.match(readableDeniedField(done), /denied: git commit -m \"status=ok\" --path=a=b/);
+  writeFileSync(`${O}.done`, done);
+  writeFileSync(`${O}.out.md`, "answer");
+  assert.match(doneLine(O)!.line, /denied: git commit -m \"status=ok\" --path=a=b answer:/);
+  assert.equal(doneStatus(`status=fail rc=1 denied=${encodeDeniedCommands(["status=ok rc=0 reason=ok at=x"])}`), "fail");
+});
+
 test("board: agents, queue, claims, quota and blocks from fake state files, plain when piped", async () => {
   const { root, env, run } = sandbox(), st = join(root, "state", "orq"), ws = join(root, "ws"), now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString(), dead = spawnSync(process.execPath, ["-e", ""]).pid!;

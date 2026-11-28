@@ -40,6 +40,12 @@ and let `orq setup` apply the rules (src/suggest.ts):
 - per working agent: **plan** — `free` · `small` (Pro, Copilot Pro, monthly allowance) · `large` (Max, high tiers) ·
   `payg` (API, MiniMax); its **vendor** only for agents orq doesn't know (opencode: the provider, e.g. `minimax`);
 - which one they **trust most** to write code (optional);
+- If Antigravity gets the **implement** role, offer to copy `$ORQ/examples/agy-impl.json` to
+  `~/.config/orq/agy-impl.json`; never overwrite an existing file. Explain that the allowlist prevents accidental or
+  unexpected commands in headless mode, not a determined agent: `/usr/bin/*` includes `sh`, `bash`, `awk`, `xargs` and
+  `find`; `node`/`npx` permit `node -e`; `xargs`, `awk`, `find -exec` and `sh` can bypass intended restrictions. The
+  worktree, memory cap and review are the real barriers. For the `write = "... --settings ..."` config form, see
+  `$ORQ/examples/irythill/config.toml`.
 - where they will **talk to orq** (the conductor): an agent name, or `other`;
 - how many tasks they usually run **in parallel**; how much **RAM** agents may use (suggest total RAM).
 Then write the answers to a temp file and show the proposal:
