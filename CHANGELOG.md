@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-28
+
 ### Added
 - Antigravity denied commands are encoded in `.done` and shown readably in `orq wait` and conductor notices; implementer allowlist guidance documents its limits and threat model (#47, #48).
 
