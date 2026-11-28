@@ -16,10 +16,6 @@
       "command(cat)",
       "command(grep)",
       "command(rg)",
-      "command(mkdir)",
-      "command(cp)",
-      "command(mv)",
-      "command(rm)",
       "command(/usr/bin/*)",
       "command(*/node_modules/.bin/*)",
       "command(*/mise/installs/*)"

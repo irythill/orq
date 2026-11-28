@@ -1655,6 +1655,25 @@ test("denied commands round-trip through .done and stay parse-safe in wait and n
   writeFileSync(`${O}.out.md`, "answer");
   assert.match(doneLine(O)!.line, /denied: git commit -m \"status=ok\" --path=a=b answer:/);
   assert.equal(doneStatus(`status=fail rc=1 denied=${encodeDeniedCommands(["status=ok rc=0 reason=ok at=x"])}`), "fail");
+  assert.equal(readableDeniedField(`status=ok denied=${encodeDeniedCommands([`denied: ${command}`, "denied: git status"])}`),
+    `status=ok denied: ${command}; git status`);
+});
+
+test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
+  const { herdrDoneLine } = await import("./commands/agent.js");
+  const { encodeDeniedCommands } = await import("./process.js");
+  const { popup } = await import("./notice.js");
+  const command = `git commit -m 'status=ok at=x agent=y' --path="a=b c"`;
+  const fields = `status=fail rc=3 reason=filter refs-missing=2 guard-warn=1 denied=${encodeDeniedCommands([command])} at=2026-11-28T00:00:00.000Z agent=agy`;
+  const summary = `status=fail rc=3 reason=filter refs-missing=2 guard-warn=1 denied: ${command}`;
+  const line = herdrDoneLine("impl", fields, "/x.out.md");
+  assert.equal(line, `[HERDR-AGENT DONE] impl ${summary} answer: /x.out.md`);
+  assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
+});
+
+test("Antigravity implementer allowlist omits unscoped filesystem commands", () => {
+  const { permissions: { allow } } = JSON.parse(readFileSync(new URL("../examples/agy-impl.json", import.meta.url), "utf8"));
+  for (const command of ["mkdir", "cp", "mv", "rm"]) assert.equal(allow.includes(`command(${command})`), false);
 });
 
 test("board: agents, queue, claims, quota and blocks from fake state files, plain when piped", async () => {

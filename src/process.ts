@@ -155,7 +155,7 @@ export function readableDeniedField(line: string): string {
   const without = line.replace(/(?:^|\s)denied=\S+/, "");
   if (!commands.length) return without;
   const readable = commands.map((command) => {
-    const oneLine = command.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
+    const oneLine = command.replace(/^denied: /, "").replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim();
     return oneLine.length > 180 ? `${oneLine.slice(0, 177)}...` : oneLine;
   }).join("; ");
   return `${without} denied: ${readable}`;

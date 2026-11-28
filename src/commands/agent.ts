@@ -392,6 +392,12 @@ function guardFlags(j: Job, missing: number): string {
   return `${missing ? ` refs-missing=${missing}` : ""}${w ? ` guard-warn=${w}` : ""}`;
 }
 
+/** Format a herdr completion notice with readable denials, omitting the stored timestamp and agent fields. */
+export function herdrDoneLine(title: string, fields: string, answer: string): string {
+  const summary = fields.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
+  return `[HERDR-AGENT DONE] ${title} ${readableDeniedField(summary)} answer: ${answer}`;
+}
+
 /** End of a turn on the agent's screen: answer, session and .done from the agent's own hook payload. Never fails the agent. */
 function turn(file: string, kind: string, rest: string[]): number {
   try {
@@ -921,7 +927,7 @@ async function runJob(file: string): Promise<number> {
   writeAtomic(`${O}.done`, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} ${readableDeniedField(done)} answer: ${O}.out.md`);
+  if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`));
   console.log(`\n[${j.agent} ${m("finished", "terminou")}: exit ${rc} status=${st}] ${m("answer", "resposta")}: ${O}.out.md`);
   if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
   return 0;
