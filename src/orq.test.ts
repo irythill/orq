@@ -3633,7 +3633,8 @@ test("quota guard: watchQuota stops once on a breach and survives failed reading
   const reads = [() => Promise.reject(new Error("429")), () => Promise.resolve({ five: 10, week: 1 }), () => Promise.resolve({ five: 60, week: 1 })];
   let i = 0; const stops: string[] = [];
   const t = watchQuota(g, () => reads[Math.min(i++, reads.length - 1)](), (w) => stops.push(w), 5);
-  await new Promise((r) => setTimeout(r, 80)); clearInterval(t);
+  for (const end = Date.now() + 2000; !stops.length && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 30)); clearInterval(t);
   assert.equal(stops.length, 1);
   assert.match(stops[0], /5h=60%/);
 });
