@@ -6,10 +6,10 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-30
+
 ### Fixed
 - `orq board` and `orq quota --line` no longer get stuck on "collecting..." after a reboot: a quota or CI collector pid file older than the cache TTL (5 min) no longer counts as a running collector, even when its pid was reused by a live process (another user's, which `kill(pid, 0)` reports as EPERM).
-
-## [0.14.0] — 2026-11-28
 
 ### Added
 - Antigravity denied commands are encoded in `.done` and shown readably in `orq wait` and conductor notices; implementer allowlist guidance documents its limits and threat model (#47, #48).
