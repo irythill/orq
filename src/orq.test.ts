@@ -3798,3 +3798,18 @@ test("run guard: a subagent's turns count, but its context is not the session's"
   feed(mt, JSON.stringify({ type: "assistant", isSidechain: true, message: { id: "c", content: [], usage: u(6_000) } }));
   assert.deepEqual([mt.turns, mt.tokens, mt.context], [3, 3, 100_000]);
 });
+
+test("collecting: a quota/ci pid file older than the cache TTL never blocks a new collector", async () => {
+  const { collecting } = await import("./commands/board.js");
+  const { utimesSync } = await import("node:fs");
+  const d = mkdtempSync(join(tmpdir(), "orq-lock-")), lock = join(d, "quota.pid");
+  assert.equal(collecting(lock), false);
+  writeFileSync(lock, String(process.pid));
+  assert.equal(collecting(lock), true);
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(lock, old, old); // a pid from before a reboot, now reused by a live process
+  assert.equal(collecting(lock), false);
+  writeFileSync(lock, "999999999");
+  assert.equal(collecting(lock), false);
+  rmSync(d, { recursive: true, force: true });
+});
