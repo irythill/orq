@@ -6,10 +6,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-30
+
 ### Alterado
 - O CI roda o macOS só com o Node 24 (Linux e Windows continuam cobrindo o Node 22, 24 e 26): os runners macOS arm64 estão escassos, e um job que não conseguia um reprovava o PR.
-
-## [0.14.0] — 2026-11-30
 
 ### Corrigido
 - `orq board` e `orq quota --line` não ficam mais presos em "coletando..." depois de um reboot: um arquivo de pid do coletor de cota ou de CI mais velho que o TTL do cache (5 min) não conta mais como coletor rodando, mesmo quando o pid foi reaproveitado por um processo vivo (de outro usuário, que o `kill(pid, 0)` reporta como EPERM).
