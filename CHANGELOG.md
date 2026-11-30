@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq board` and `orq quota --line` no longer get stuck on "collecting..." after a reboot: a quota or CI collector pid file older than the cache TTL (5 min) no longer counts as a running collector, even when its pid was reused by a live process (another user's, which `kill(pid, 0)` reports as EPERM).
+
 ## [0.14.0] — 2026-11-28
 
 ### Added

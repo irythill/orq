@@ -267,10 +267,18 @@ export function quota(now: number): Snapshot["quota"] {
   return { lines: parseQuota(read(qfile())).map((q) => (used && !used.has(q.name.split("/")[0]) ? { ...q, off: true } : q)), age };
 }
 
+/** A collector still running from this pid file: its pid is alive and the file is younger than QTTL. A collection
+ *  takes seconds, so an older file is a pid from before a reboot (now reused, maybe by another user's process) or a
+ *  hung collector, and either way a new one starts. */
+export function collecting(lock: string, now = Date.now()): boolean {
+  let at: number;
+  try { at = statSync(lock).mtimeMs; } catch { return false; }
+  return now - at < QTTL && alive(Number(read(lock)));
+}
+
 function startCollect(): void {
   const lock = join(qdir(), "quota.pid");
-  const pid = Number(read(lock));
-  if (pid > 0 && alive(pid)) return;
+  if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
   const c = spawn(process.execPath, [CLI, "board", "--collect-quota"], { detached: true, stdio: "ignore", windowsHide: true });
   if (c.pid) writeAtomic(lock, String(c.pid));
@@ -287,8 +295,7 @@ async function collectQuota(): Promise<number> {
 // detached, reusing this same timer instead of a new one; the board itself only ever reads the cache file.
 function startCollectCi(wss: string[]): void {
   const lock = join(qdir(), "ci.pid");
-  const pid = Number(read(lock));
-  if (pid > 0 && alive(pid)) return;
+  if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
   const c = spawn(process.execPath, [CLI, "board", ...wss.flatMap((w) => ["-w", w]), "--collect-ci"],
     { detached: true, stdio: "ignore", windowsHide: true });
