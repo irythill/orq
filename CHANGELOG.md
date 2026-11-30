@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- CI runs macOS on Node 24 only (Linux and Windows still cover Node 22, 24 and 26): macOS arm64 runners are scarce, and a job that never got one failed the PR.
+
 ## [0.14.0] — 2026-11-30
 
 ### Fixed
