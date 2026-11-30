@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- O CI roda o macOS só com o Node 24 (Linux e Windows continuam cobrindo o Node 22, 24 e 26): os runners macOS arm64 estão escassos, e um job que não conseguia um reprovava o PR.
+
 ## [0.14.0] — 2026-11-30
 
 ### Corrigido
