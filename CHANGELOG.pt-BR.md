@@ -6,10 +6,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-30
+
 ### Corrigido
 - `orq board` e `orq quota --line` não ficam mais presos em "coletando..." depois de um reboot: um arquivo de pid do coletor de cota ou de CI mais velho que o TTL do cache (5 min) não conta mais como coletor rodando, mesmo quando o pid foi reaproveitado por um processo vivo (de outro usuário, que o `kill(pid, 0)` reporta como EPERM).
-
-## [0.14.0] — 2026-11-28
 
 ### Adicionado
 - Comandos negados pelo Antigravity são codificados em `.done` e exibidos de forma legível no `orq wait` e nos avisos ao conductor; a documentação da allowlist de implementador explica seus limites e o modelo de ameaça (#47, #48).
