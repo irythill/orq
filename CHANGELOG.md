@@ -6,6 +6,17 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-11-30
+
+### Changed
+- CI runs macOS on Node 24 only (Linux and Windows still cover Node 22, 24 and 26): macOS arm64 runners are scarce, and a job that never got one failed the PR.
+
+### Fixed
+- `orq board` and `orq quota --line` no longer get stuck on "collecting..." after a reboot: a quota or CI collector pid file older than the cache TTL (5 min) no longer counts as a running collector, even when its pid was reused by a live process (another user's, which `kill(pid, 0)` reports as EPERM).
+
+### Added
+- Antigravity denied commands are encoded in `.done` and shown readably in `orq wait` and conductor notices; implementer allowlist guidance documents its limits and threat model (#47, #48).
+
 ## [0.13.0] — 2026-11-27
 
 ## [0.12.0] — 2026-11-27

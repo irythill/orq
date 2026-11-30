@@ -3,6 +3,9 @@
     "allow": [
       "command(git)",
       "command(npm)",
+      "command(pnpm)",
+      "command(yarn)",
+      "command(bun)",
       "command(npx)",
       "command(node)",
       "command(ls)",

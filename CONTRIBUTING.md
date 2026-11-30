@@ -13,8 +13,8 @@
 - Comments: JSDoc on modules and important functions; inline comments only where the code is hard to follow.
 
 ## CI
-`ci` runs on every pull request and on pushes to `dev` and `main`: build and tests on Linux, macOS and Windows with
-Node 22, 24 and 26, plus an install from the packed tarball. A PR title that isn't a Conventional Commit fails `title`.
+`ci` runs on every pull request and on pushes to `dev` and `main`: build and tests on Linux and Windows with
+Node 22, 24 and 26 and on macOS with Node 24, plus an install from the packed tarball. A PR title that isn't a Conventional Commit fails `title`.
 
 ## Releases
 Versions come from the commit types since the last `v*` tag (`scripts/release.mjs`): `feat` → minor, `fix`/`perf` →

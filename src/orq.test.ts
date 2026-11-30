@@ -1641,6 +1641,41 @@ test("orq wait: a tentative no-hook .done is held while the agent is open, the l
   assert.match(d!.line, /status=unconfirmed .*reason=no-hook/);
 });
 
+test("denied commands round-trip through .done and stay parse-safe in wait and notices", async () => {
+  const { doneLine } = await import("./commands/wait.js");
+  const { decodeDeniedCommands, doneStatus, encodeDeniedCommands, readableDeniedField } = await import("./process.js");
+  const O = join(mkdtempSync(join(tmpdir(), "orq-denied-")), "impl");
+  const command = `git commit -m \"status=ok\" --path=a=b`;
+  const value = encodeDeniedCommands([command]);
+  const done = `status=ok rc=0 denied=${value} at=2026-11-28T00:00:00.000Z agent=agy`;
+  assert.deepEqual(decodeDeniedCommands(done), [command]);
+  assert.equal(doneStatus(done), "ok");
+  assert.match(readableDeniedField(done), /denied: git commit -m \"status=ok\" --path=a=b/);
+  writeFileSync(`${O}.done`, done);
+  writeFileSync(`${O}.out.md`, "answer");
+  assert.match(doneLine(O)!.line, /denied: git commit -m \"status=ok\" --path=a=b answer:/);
+  assert.equal(doneStatus(`status=fail rc=1 denied=${encodeDeniedCommands(["status=ok rc=0 reason=ok at=x"])}`), "fail");
+  assert.equal(readableDeniedField(`status=ok denied=${encodeDeniedCommands([`denied: ${command}`, "denied: git status"])}`),
+    `status=ok denied: ${command}; git status`);
+});
+
+test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
+  const { herdrDoneLine } = await import("./commands/agent.js");
+  const { encodeDeniedCommands } = await import("./process.js");
+  const { popup } = await import("./notice.js");
+  const command = `git commit -m 'status=ok at=x agent=y' --path="a=b c"`;
+  const fields = `status=fail rc=3 reason=filter refs-missing=2 guard-warn=1 denied=${encodeDeniedCommands([command])} at=2026-11-28T00:00:00.000Z agent=agy`;
+  const summary = `status=fail rc=3 reason=filter refs-missing=2 guard-warn=1 denied: ${command}`;
+  const line = herdrDoneLine("impl", fields, "/x.out.md");
+  assert.equal(line, `[HERDR-AGENT DONE] impl ${summary} answer: /x.out.md`);
+  assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
+});
+
+test("Antigravity implementer allowlist omits unscoped filesystem commands", () => {
+  const { permissions: { allow } } = JSON.parse(readFileSync(new URL("../examples/agy-impl.json", import.meta.url), "utf8"));
+  for (const command of ["mkdir", "cp", "mv", "rm"]) assert.equal(allow.includes(`command(${command})`), false);
+});
+
 test("board: agents, queue, claims, quota and blocks from fake state files, plain when piped", async () => {
   const { root, env, run } = sandbox(), st = join(root, "state", "orq"), ws = join(root, "ws"), now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString(), dead = spawnSync(process.execPath, ["-e", ""]).pid!;
@@ -3598,7 +3633,8 @@ test("quota guard: watchQuota stops once on a breach and survives failed reading
   const reads = [() => Promise.reject(new Error("429")), () => Promise.resolve({ five: 10, week: 1 }), () => Promise.resolve({ five: 60, week: 1 })];
   let i = 0; const stops: string[] = [];
   const t = watchQuota(g, () => reads[Math.min(i++, reads.length - 1)](), (w) => stops.push(w), 5);
-  await new Promise((r) => setTimeout(r, 80)); clearInterval(t);
+  for (const end = Date.now() + 2000; !stops.length && Date.now() < end;) await new Promise((r) => setTimeout(r, 10));
+  await new Promise((r) => setTimeout(r, 30)); clearInterval(t);
   assert.equal(stops.length, 1);
   assert.match(stops[0], /5h=60%/);
 });
@@ -3761,4 +3797,19 @@ test("run guard: a subagent's turns count, but its context is not the session's"
   feed(mt, JSON.stringify({ type: "assistant", parent_tool_use_id: "t1", message: { id: "b", content: [], usage: u(5_000) } }));
   feed(mt, JSON.stringify({ type: "assistant", isSidechain: true, message: { id: "c", content: [], usage: u(6_000) } }));
   assert.deepEqual([mt.turns, mt.tokens, mt.context], [3, 3, 100_000]);
+});
+
+test("collecting: a quota/ci pid file older than the cache TTL never blocks a new collector", async () => {
+  const { collecting } = await import("./commands/board.js");
+  const { utimesSync } = await import("node:fs");
+  const d = mkdtempSync(join(tmpdir(), "orq-lock-")), lock = join(d, "quota.pid");
+  assert.equal(collecting(lock), false);
+  writeFileSync(lock, String(process.pid));
+  assert.equal(collecting(lock), true);
+  const old = new Date(Date.now() - 3_600_000);
+  utimesSync(lock, old, old); // a pid from before a reboot, now reused by a live process
+  assert.equal(collecting(lock), false);
+  writeFileSync(lock, "999999999");
+  assert.equal(collecting(lock), false);
+  rmSync(d, { recursive: true, force: true });
 });

@@ -38,6 +38,11 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         node: [22, 24, 26]
+        # macOS arm64 runners are scarce and a job that never gets one fails the PR: one Node version there, all three
+        # on Linux and Windows.
+        exclude:
+          - { os: macos-latest, node: 22 }
+          - { os: macos-latest, node: 26 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
