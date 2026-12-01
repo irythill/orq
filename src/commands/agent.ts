@@ -396,7 +396,7 @@ export default {
           if (t.msg !== d.assistantMessageID) { t.msg = d.assistantMessageID; t.parts = []; } // only the last message
           t.parts[d.ordinal ?? t.parts.length] = d.text ?? ""; text.set(id, t);
         } else if (e.type.startsWith("session.execution.") && e.type !== "session.execution.started") {
-          const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? (typeof d.error === "string" ? d.error : "");
+          const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? d.error?.data?.message ?? (typeof d.error === "string" ? d.error : d.error ? JSON.stringify(d.error) : "");
           writeFileSync(f, (text.get(id)?.parts ?? []).filter((x) => x !== undefined).join("\\n"));
           spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore" }).unref();
         }
@@ -454,7 +454,7 @@ function turn(file: string, kind: string, rest: string[]): number {
       // An older plugin passes no outcome: every end counted as a finished turn.
       outcome = rest[2] || "succeeded";
       if (outcome === "failed") {
-        const err = rest[3] || "unknown error";
+        const err = (rest[3] || "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);
         if (resumeFailed(j, err)) return 0;
         answer = `${answer}${answer ? "\n\n" : ""}[orq] ${m(`OpenCode stopped with an error before finishing: ${err}`, `O OpenCode parou com um erro antes de terminar: ${err}`)}\n`;
       }
@@ -485,13 +485,20 @@ function resumeFailed(j: Job, err: string): boolean {
   let pane = "", n = 0;
   try { pane = readFileSync(`${O}.pane`, "utf8").trim(); } catch { return false; }
   try { n = readFileSync(`${O}.resumes`, "utf8").split("\n").filter(Boolean).length; } catch { /* none yet */ }
-  if (n >= AGENT_ERROR_RESUMES || !screenOpen(pane)) return false;
-  appendFileSync(`${O}.resumes`, `${new Date().toISOString()} ${err.replace(/\s+/g, " ")}\n`);
-  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${m(`${j.agent} failed by itself (${err}); resuming its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`,
-    `${j.agent} falhou sozinho (${err}); retomando a sessão na tela (${n + 1}/${AGENT_ERROR_RESUMES}), continue esperando`)}`);
+  // The agent itself must still be running there (its runner alive), not just the pane: a kept pane may hold a shell.
+  const running = () => {
+    let pid = 0;
+    try { pid = Number(readFileSync(`${O}.pid`, "utf8")); } catch { return false; }
+    return alive(pid) && screenOpen(pane);
+  };
+  if (n >= AGENT_ERROR_RESUMES || !running()) return false;
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // let the screen settle after the failure
+  if (!running()) return false;
   try { typeInto(pane, `Your run stopped because of an internal error in the tool (${err}), not because of anything you did. Continue the task from where you stopped and end with your complete final answer.`); }
   catch { return false; }
+  appendFileSync(`${O}.resumes`, `${new Date().toISOString()} ${err}\n`);
+  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${m(`${j.agent} failed by itself (${err}); resumed its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`,
+    `${j.agent} falhou sozinho (${err}); sessão retomada na tela (${n + 1}/${AGENT_ERROR_RESUMES}), continue esperando`)}`);
   return true;
 }
 

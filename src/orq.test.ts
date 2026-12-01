@@ -1590,6 +1590,14 @@ test("agent --turn: OpenCode failing by itself is resumed in its open screen, th
     const O = join(root, "t"), job = `${O}.job.json`, f = join(root, "turn.md");
     writeFileSync(job, JSON.stringify({ prefix: O, agent: "opencode", title: "T", parent: "", review: true }));
     writeFileSync(`${O}.pane`, `tmux:${pane}\n`);
+    // A pane whose runner is gone (e.g. a kept tab now holding a shell) never gets the text: the failure is reported.
+    writeFileSync(`${O}.pid`, "999999999");
+    writeFileSync(f, "x");
+    spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "boom"], { env });
+    assert.match(readFileSync(`${O}.done`, "utf8"), /reason=agent-error/);
+    assert.equal(existsSync(`${O}.resumes`), false);
+    rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+    writeFileSync(`${O}.pid`, String(process.pid)); // the runner: alive
     const fail = () => {
       writeFileSync(f, "I'll start by reading the files.");
       return spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "database is locked"], { env, encoding: "utf8" });
