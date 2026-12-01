@@ -27,7 +27,8 @@ import { m } from "../i18n.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
-import { limitsFor } from "../pick.js";
+import { limitsFor, modelFor } from "../pick.js";
+import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
@@ -36,7 +37,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto }
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock"];
@@ -51,7 +52,7 @@ interface Job {
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
   okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
-  quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry;
+  quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string;
 }
 
 /** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
@@ -85,7 +86,7 @@ export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
-  let ro = false, tui = false, force = 0, prompt: string | undefined, reason = "review", level = "", implAgent = "", implVendor = "";
+  let ro = false, tui = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i], v = () => argv[++i] ?? "";
@@ -94,13 +95,14 @@ export async function agent(argv: string[]): Promise<number> {
     else if (x === "-o") o = v(); else if (x === "-m") model = v(); else if (x === "-e") effort = v();
     else if (x === "-c") acc = v(); else if (x === "-i") inc.push(resolve(v())); else if (x === "-R") resume = v();
     else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "-F") force++;
-    else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--base-branch") baseBranch = v();
+    else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--role") role = v(); else if (x === "--base-branch") baseBranch = v();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
     else { console.error(USAGE); return 2; }
   }
   if (!prompt) { console.error(m("give the prompt file", "informe o arquivo de prompt")); return 2; }
   if (!ROUND_REASONS.includes(reason)) { console.error(m(`--reason must be one of ${ROUND_REASONS.join("|")}`, `--reason deve ser ${ROUND_REASONS.join("|")}`)); return 2; }
+  if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(m(`--role must be one of ${PICK_ROLES.join("|")}`, `--role deve ser ${PICK_ROLES.join("|")}`)); return 2; }
   if (reason !== "review" && !resume) { console.error(m("--reason only applies to a follow-up (-R)", "--reason só vale para um follow-up (-R)")); return 2; }
   for (const [f, val] of [["t", t], ["d", d], ["o", o]]) if (!val) { console.error(`${m("missing", "faltou")} -${f}`); return 2; }
   // No default agent: an empty $(orq pick ...) means no candidate, and must not start anything.
@@ -108,6 +110,12 @@ export async function agent(argv: string[]): Promise<number> {
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
   const def = agentDef(cfg, a);
+  const runRole = (role || roleOf(basename(o), ro, Boolean(resume))) as PickRole;
+  // No -m: the model configured for the role (what orq pick would give), else the CLI's default.
+  if (!model) {
+    const conf = modelFor(((cfg.agents ?? {}) as Record<string, Obj>)[a] ?? {}, runRole, level || "default");
+    if (conf?.[0]) { model = conf[0]; effort ||= conf[1] ?? ""; }
+  }
   if (!ro && def.write === false) { console.error(m(`${a} only runs read only (-r)`, `o ${a} só roda em modo leitura (-r)`)); return 2; }
   const badModel = unknownModel(a, def, model);
   if (badModel) { console.error(badModel); return 2; }
@@ -308,6 +316,7 @@ export async function agent(argv: string[]): Promise<number> {
     review: ro && /^review/i.test(basename(O)) && getPath(cfg, "policy.review_verdict") !== false,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
+    role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -319,6 +328,16 @@ export async function agent(argv: string[]): Promise<number> {
   writeFileSync(`${O}.pane`, `${where}\n`);
   console.log(`[orq agent] ${t} → ${where}${tui ? " (TUI)" : ""}`);
   return 0;
+}
+
+/** The role of a run without --role, from its prefix name (as orq stats reads it), then -R (fix) and -r (review). */
+export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
+  const n = name.toLowerCase();
+  if (n.startsWith("review")) return "review";
+  if (n.startsWith("watchdog")) return "watchdog";
+  if (n.startsWith("opinion")) return "opinion";
+  if (n.startsWith("fix") || resume) return "fix";
+  return ro ? "review" : "impl";
 }
 
 /** -R warnings: the session is already large (a fresh session with a summary costs less than re-sending it every
