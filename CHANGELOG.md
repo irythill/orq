@@ -9,6 +9,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ### Added
 - `orq agent --net` and `orq pick --net` for a task that needs the network (an external API, a VPN). A new `agents.<name>.net` says how to give a `network = false` agent network for one run (built in for Codex: `-c sandbox_workspace_write.network_access=true`, the file sandbox stays); `orq pick --net` leaves out agents that can't get it and prints `--net` for `orq agent`, which refuses an agent with no way to get it. A redone review keeps it.
 
+### Changed
+- CI on a PR into `dev` runs only Linux and Windows on Node 24 (the required checks there); the full matrix (macOS, Node 22 and 26) runs on PRs into `main` and on every push to `dev`, and is required for the release. `apt-get` retries a failed download.
+
 ## [0.15.0] — 2026-12-01
 
 ### Fixed
