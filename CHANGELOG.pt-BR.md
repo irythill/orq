@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-01
+
 ### Corrigido
 - Reviews do OpenCode não terminam mais como `no-verdict` quando o próprio OpenCode falha no meio. Cada run do OpenCode tem seu próprio banco (`OPENCODE_DB=<prefixo>.opencode.db`, novo placeholder `{prefix}`): runs em paralelo dividiam um único arquivo SQLite e falhavam com `database is locked`. Na tela (`-T`), o plugin do orq agora passa como a run terminou: uma falha do lado do OpenCode é retomada na mesma sessão digitando um "continue" na tela (até 2 vezes, com um aviso `[ORQ AGENT WARN]`) e depois reportada como `reason=agent-error`, com o erro na resposta; uma run interrompida vira `reason=interrupted`.
 - O `orq agent` sem `-m` roda o modelo configurado para o papel da execução (`[agents.<agente>.models.<papel>]`, pelo `--level`) em vez do padrão da CLI, como o `orq pick` faria. O papel vem do novo `--role`, senão do prefixo (`review*`, `fix*`/`-R`, senão impl). O `<prefix>.job.json` grava o papel, o modelo e o esforço que rodaram (#44).

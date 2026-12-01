@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-01
+
 ### Fixed
 - OpenCode reviews no longer end as `no-verdict` when OpenCode itself fails mid-run. Each OpenCode run gets its own database (`OPENCODE_DB=<prefix>.opencode.db`, new `{prefix}` placeholder): parallel runs used to share one SQLite file and fail with `database is locked`. On the screen (`-T`), orq's plugin now passes how the run ended: a failure on OpenCode's side is resumed in the same session by typing a "continue" into the screen (up to 2 times, with an `[ORQ AGENT WARN]` notice), then reported as `reason=agent-error` with the error in the answer; an interrupted run is `reason=interrupted`.
 - `orq agent` without `-m` runs the model configured for the run's role (`[agents.<agent>.models.<role>]`, by `--level`) instead of the CLI's default, as `orq pick` would. The role comes from the new `--role`, else from the prefix (`review*`, `fix*`/`-R`, otherwise impl). `<prefix>.job.json` records the role, model and effort that ran (#44).
