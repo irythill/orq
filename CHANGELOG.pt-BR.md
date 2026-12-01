@@ -9,6 +9,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ### Adicionado
 - `orq agent --net` e `orq pick --net` para uma tarefa que precisa de rede (uma API externa, uma VPN). Um novo `agents.<nome>.net` diz como dar rede a um agente `network = false` numa execução (embutido no Codex: `-c sandbox_workspace_write.network_access=true`, o sandbox de arquivos continua); o `orq pick --net` deixa de fora agentes que não conseguem e imprime `--net` para o `orq agent`, que recusa um agente sem como ter rede. Uma review refeita mantém a opção.
 
+### Alterado
+- O CI num PR para a `dev` roda só Linux e Windows com Node 24 (os checks obrigatórios ali); a matriz completa (macOS, Node 22 e 26) roda nos PRs para a `main` e em todo push na `dev`, e é obrigatória para o release. O `apt-get` tenta de novo um download que falhou.
+
 ## [0.15.0] — 2026-12-01
 
 ### Corrigido
