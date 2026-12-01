@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- O CI não roda mais em push: o PR `dev → main` já roda a matriz completa no mesmo commit, e uma segunda execução ali sobrescrevia os resultados.
+
 ## [0.15.0] — 2026-12-01
 
 ### Adicionado

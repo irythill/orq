@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- CI no longer runs on pushes: the `dev → main` PR already runs the full matrix on the same commit, and a second run there overwrote its results.
+
 ## [0.15.0] — 2026-12-01
 
 ### Added

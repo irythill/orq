@@ -1,9 +1,9 @@
 # Builds and tests the CLI and installs the packed tarball. PRs into dev run Linux and Windows on Node 24 (the required
-# checks there); PRs into main, pushes and dispatches run the full matrix, required to merge into main.
+# checks there); PRs into main and dispatches run the full matrix, required to merge into main.
 name: ci
 on:
-  push:
-    branches: [main, dev]
+  # No push trigger: the dev → main PR runs the full matrix on dev's head whenever dev changes, and a second run on the
+  # same commit would overwrite its check results (a cancelled macOS job there blocked the release PR).
   pull_request:
   workflow_dispatch: # release-pr runs it on release/next, whose PR (opened with GITHUB_TOKEN) triggers nothing itself
 concurrency:
