@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- Reviews do OpenCode não terminam mais como `no-verdict` quando o próprio OpenCode falha no meio. Cada run do OpenCode tem seu próprio banco (`OPENCODE_DB=<prefixo>.opencode.db`, novo placeholder `{prefix}`): runs em paralelo dividiam um único arquivo SQLite e falhavam com `database is locked`. Na tela (`-T`), o plugin do orq agora passa como a run terminou: uma falha do lado do OpenCode é retomada na mesma sessão digitando um "continue" na tela (até 2 vezes, com um aviso `[ORQ AGENT WARN]`) e depois reportada como `reason=agent-error`, com o erro na resposta; uma run interrompida vira `reason=interrupted`.
+
 ### Adicionado
 - Uma review headless que termina sem veredito (`status=fail`: comando negado pelo Antigravity, resposta vazia, `no-verdict`, sem quota) é refeita automaticamente (#186): o runner refaz o pick do revisor com as mesmas entradas, excluindo todo agente que já falhou, guarda a tentativa que falhou em `<prefixo>.try<n>.*` (o `orq stats` continua contando) e relança no mesmo prefixo, então o `orq wait` e o aviso DONE só trazem o veredito final; o conductor recebe uma linha informativa `[HERDR-AGENT RETRY]`. O `orq pick review` agora imprime `--impl-agent`/`--impl-vendor` e `--level`, que o `orq agent` aceita e usa no novo pick. `policy.review_retry` (padrão 1, `0` = desliga). Sem outro revisor, a falha é reportada como antes.
 - O `orq pick review` põe em pausa um revisor (agente + modelo) cujas últimas `policy.review_fail_streak` (padrão 2) reviews nas últimas `policy.review_fail_hours` (padrão 24) falharam: ele fica de fora, com uma nota no `--explain`, a não ser que ninguém mais possa revisar.

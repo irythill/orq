@@ -210,13 +210,13 @@ export async function agent(argv: string[]): Promise<number> {
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
-    for (const s of [".done", ".out.md"]) rmSync(O + s, { force: true });
+    for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".pid"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
   if (resume) writeFileSync(`${O}.id`, `${resume}\n`);
@@ -250,7 +250,7 @@ export async function agent(argv: string[]): Promise<number> {
   const vars: Vars = {
     prompt: P, prompt_text: tpl.includes("{prompt_text}") ? readFileSync(P, "utf8") : "",
     prompt_hint: `Read the file ${PF} (in the current folder, with your file-reading tool): it holds your complete instructions for this task. Follow them. ${PF} is not part of the code: don't review or edit it.`,
-    out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
+    prefix: O, out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
     gitdir: gd ?? "", gitroots: roots, gitroots_json: JSON.stringify(roots), mode: [], opencode_config: JSON.stringify(ocCfg),
     hook_cmd: hook.map(shq).join(" "), hook_json: JSON.stringify(hook),
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
@@ -396,9 +396,9 @@ export default {
           if (t.msg !== d.assistantMessageID) { t.msg = d.assistantMessageID; t.parts = []; } // only the last message
           t.parts[d.ordinal ?? t.parts.length] = d.text ?? ""; text.set(id, t);
         } else if (e.type.startsWith("session.execution.") && e.type !== "session.execution.started") {
-          const f = ${JSON.stringify(`${O}.turn.md`)};
+          const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? (typeof d.error === "string" ? d.error : "");
           writeFileSync(f, (text.get(id)?.parts ?? []).filter((x) => x !== undefined).join("\\n"));
-          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f], { detached: true, stdio: "ignore" }).unref();
+          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore" }).unref();
         }
       }
     })().catch(() => {});
@@ -434,7 +434,7 @@ export function herdrDoneLine(title: string, fields: string, answer: string): st
 function turn(file: string, kind: string, rest: string[]): number {
   try {
     const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
-    let answer = "", sid: string | undefined;
+    let answer = "", sid: string | undefined, outcome = "succeeded";
     if (kind === "codex") {
       const e = JSON.parse(rest[rest.length - 1] ?? "{}") as Obj;
       if (e.type !== "agent-turn-complete") return 0;
@@ -451,18 +451,48 @@ function turn(file: string, kind: string, rest: string[]): number {
     } else if (kind === "opencode") {
       sid = rest[0];
       try { answer = readFileSync(rest[1], "utf8"); rmSync(rest[1], { force: true }); } catch { /* none */ }
+      // An older plugin passes no outcome: every end counted as a finished turn.
+      outcome = rest[2] || "succeeded";
+      if (outcome === "failed") {
+        const err = rest[3] || "unknown error";
+        if (resumeFailed(j, err)) return 0;
+        answer = `${answer}${answer ? "\n\n" : ""}[orq] ${m(`OpenCode stopped with an error before finishing: ${err}`, `O OpenCode parou com um erro antes de terminar: ${err}`)}\n`;
+      }
     } else { sid = rest[0]; answer = readFileSync(0, "utf8"); }
     writeFileSync(`${O}.out.md`, answer);
     appendFileSync(`${O}.turns`, `${new Date().toISOString()}\n`); // stats: work time ends at the first turn
     if (sid) writeFileSync(`${O}.id`, `${sid}\n`);
     const noReview = noReviewMatch(j.noReview, answer), noVerdict = Boolean(j.review) && /\S/.test(answer) && !hasVerdict(answer);
-    const why = !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
+    // The agent's own run failing or being interrupted says more than whatever text it left behind.
+    const why = outcome === "failed" ? " reason=agent-error" : outcome === "interrupted" ? " reason=interrupted"
+      : !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
     const st = why ? "fail" : "ok";
     const flags = guardFlags(j, writeRefs(j, answer));
     writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
+}
+
+/** Times a run whose agent failed by itself (not the model) is resumed in its own screen before the failure is reported. */
+const AGENT_ERROR_RESUMES = 2;
+
+/** The agent's run failed on its own side (e.g. OpenCode's "database is locked") with the screen still open: type a
+ *  "continue" into it, so the same session carries on instead of the turn ending without an answer. False when the
+ *  resumes are used up or there is no screen to type into: the failure is then reported. */
+function resumeFailed(j: Job, err: string): boolean {
+  const O = j.prefix;
+  let pane = "", n = 0;
+  try { pane = readFileSync(`${O}.pane`, "utf8").trim(); } catch { return false; }
+  try { n = readFileSync(`${O}.resumes`, "utf8").split("\n").filter(Boolean).length; } catch { /* none yet */ }
+  if (n >= AGENT_ERROR_RESUMES || !screenOpen(pane)) return false;
+  appendFileSync(`${O}.resumes`, `${new Date().toISOString()} ${err.replace(/\s+/g, " ")}\n`);
+  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${m(`${j.agent} failed by itself (${err}); resuming its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`,
+    `${j.agent} falhou sozinho (${err}); retomando a sessão na tela (${n + 1}/${AGENT_ERROR_RESUMES}), continue esperando`)}`);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // let the screen settle after the failure
+  try { typeInto(pane, `Your run stopped because of an internal error in the tool (${err}), not because of anything you did. Continue the task from where you stopped and end with your complete final answer.`); }
+  catch { return false; }
+  return true;
 }
 
 /** The `{"title": "..."}` answer of Codex's session-title turn (a JSON object whose only key is `title`). */

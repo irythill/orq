@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- OpenCode reviews no longer end as `no-verdict` when OpenCode itself fails mid-run. Each OpenCode run gets its own database (`OPENCODE_DB=<prefix>.opencode.db`, new `{prefix}` placeholder): parallel runs used to share one SQLite file and fail with `database is locked`. On the screen (`-T`), orq's plugin now passes how the run ended: a failure on OpenCode's side is resumed in the same session by typing a "continue" into the screen (up to 2 times, with an `[ORQ AGENT WARN]` notice), then reported as `reason=agent-error` with the error in the answer; an interrupted run is `reason=interrupted`.
+
 ### Added
 - A headless review that ends without a verdict (`status=fail`: an Antigravity command denied, an empty answer, `no-verdict`, out of quota) is redone automatically (#186): the runner re-picks the reviewer with the same inputs, excluding every agent that already failed, keeps the failed try as `<prefix>.try<n>.*` (still counted by `orq stats`) and relaunches on the same prefix, so `orq wait` and the DONE notice only carry the final verdict; the conductor gets an informational `[HERDR-AGENT RETRY]` line. `orq pick review` now prints `--impl-agent`/`--impl-vendor` and `--level`, which `orq agent` accepts and uses for the re-pick. `policy.review_retry` (default 1, `0` = off). With no other reviewer, the failure is reported as before.
 - `orq pick review` cools down a reviewer (agent + model) whose last `policy.review_fail_streak` (default 2) reviews in the last `policy.review_fail_hours` (default 24) all failed: it is left out, with a note in `--explain`, unless nobody else can review.

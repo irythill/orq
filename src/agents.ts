@@ -24,11 +24,11 @@
 //
 // Templates: words split on spaces ('...' or "..." keep spaces). {name} or {name:default}; a [group] is dropped when
 // any placeholder in it is empty, and repeated for a list placeholder ({gitroots}). Placeholders: prompt (file),
-// prompt_text, prompt_hint, out (answer file), dir (where the agent runs), repo (-d), base (-b), model, effort, session, gitdir,
+// prompt_text, prompt_hint, prefix (-o), out (answer file), dir (where the agent runs), repo (-d), base (-b), model, effort, session, gitdir,
 // gitroots, gitroots_json, opencode_config, title, mode; in tui templates also the end-of-turn hook as hook_cmd (a
 // shell line), hook_json (an argv array, Codex's notify) and hook_settings (Claude's --settings).
 // The hook (`orq agent --turn <job> <turn_hook>`) reads the turn in the agent's own shape: claude (Stop hook JSON on
-// stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file>, from orq's plugin) or text
+// stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
 // (the answer on stdin, the session id as an argument).
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -137,9 +137,10 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
   },
   opencode: {
     // Permissions and MCPs off via OPENCODE_CONFIG_CONTENT. Headless has nobody to approve, so write = --auto (only
-    // ever in a worktree) and read only = throwaway worktree with the edit tool denied.
+    // ever in a worktree) and read only = throwaway worktree with the edit tool denied. Each run gets its own database
+    // next to the prefix: runs sharing the default one fail mid-run with "database is locked".
     run: `${OPENCODE} {mode} {prompt_text}`, resume: `${OPENCODE} -s {session} {mode} {prompt_text}`, readonly: "", write: "--auto",
-    format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}" },
+    format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}", OPENCODE_DB: "{prefix}.opencode.db" },
     // The screen: no --auto ("ask" shows up for you); the model and orq's end-of-turn plugin go in the config.
     tui: "opencode --standalone --prompt {prompt_text} {dir}", tui_resume: "opencode --standalone -s {session} --prompt {prompt_text} {dir}",
     turn_hook: "opencode",
