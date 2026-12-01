@@ -14,11 +14,12 @@
 // (simple 90, medium 85, heavy 80): a heavy task needs more room left to finish.
 // An agent's `headroom` (points) lowers both limits for it: that share of its accounts stays for the conductors.
 // An account whose quota reading says the login expired is skipped, with the fix command in the note.
+// Review cool-down: an (agent, model) whose latest review runs all failed (see coolingDown) is out while anyone else passes.
 // Scarcity: per account, pressure = the highest of (usage at the pace so far, used ÷ elapsed share, or the reading when it
 // can't be projected) ÷ that window's pick limit; × weights.shared on accounts shared with the conductors (agents.<name>.shared,
 // true or a list of accounts; default: the conductor's agent). scarcity = (min(pressure, 2) ÷ 2)², so it stays near 0 for
 // a quiet account and reaches 1 at twice the limit. An agent with several accounts takes the least scarce one.
-import { agentDef, baseCommit, usesPrompt } from "./agents.js";
+import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
 import { humanReset } from "./quota.js";
@@ -35,10 +36,12 @@ export type WindowMap = Record<string, { five?: number; week?: number; resetFive
 
 export interface PickInput {
   commitBase?: boolean; // the review base is a commit (a round delta): agents with base_commit = false are out
+  net?: boolean; // the task needs the network (an API, a VPN): agents that can't get it (network = false, no net) are out
   cfg: Obj; role: PickRole; level: string; implVendor?: string; implAgent?: string; exclude: Set<string>;
   reviewAgents?: Set<string> /* watchdog: the agents that reviewed the issue */;
   missing?: Map<string, string> /* agent → why its CLI does not resolve */;
   stats: Row[]; quota: QuotaMap; windows?: WindowMap; blocks: Set<string>; recent: { agent: string; model?: string }[]; now?: number /* epoch s */;
+  cooling?: Map<string, number> /* coolKey → failed reviews in a row (coolingDown) */;
 }
 export interface Candidate {
   agent: string; model: string; effort?: string; acct?: string; score: number; why: string;
@@ -167,6 +170,11 @@ function takesBaseCommit(cfg: Obj, name: string): boolean {
   try { return baseCommit(agentDef(cfg, name)); } catch { return false; }
 }
 
+/** The merged definition (built-in + config) can reach the network in a run; an agent that can't be resolved can't. */
+function takesNet(cfg: Obj, name: string): boolean {
+  try { return canNet(agentDef(cfg, name)); } catch { return false; }
+}
+
 /** The merged definition (built-in + config) takes a prompt; an agent that can't be resolved doesn't. */
 function takesPrompt(cfg: Obj, name: string): boolean {
   try { return usesPrompt(agentDef(cfg, name)); } catch { return false; }
@@ -189,14 +197,40 @@ export function legacyWarnings(cfg: Obj): string[] {
   return out;
 }
 
+/** The key of an (agent, model) pair in a cooling map: the model as orq stats records it. */
+export const coolKey = (agent: string, model: string) => `${agent}\t${model.split("/").pop() || "default"}`;
+
+/** (agent, model) pairs whose last `streak` review runs within `hours` all failed → how many failed in a row. */
+export function coolingDown(runs: { role: string; agent: string; model: string; ok: boolean; at: number }[], streak: number,
+    hours: number, now = Date.now()): Map<string, number> {
+  const out = new Map<string, number>();
+  if (streak <= 0) return out;
+  const byPair = new Map<string, boolean[]>();
+  for (const r of runs.filter((x) => x.role === "review" && x.at >= now - hours * 3_600_000).sort((x, y) => y.at - x.at)) {
+    const k = coolKey(r.agent, r.model);
+    byPair.set(k, [...(byPair.get(k) ?? []), r.ok]);
+  }
+  for (const [k, oks] of byPair) {
+    const n = oks.findIndex(Boolean);
+    const fails = n < 0 ? oks.length : n;
+    if (fails >= streak) out.set(k, fails);
+  }
+  return out;
+}
+
 export function pick(inp: PickInput): PickResult {
   const warnings = legacyWarnings(inp.cfg);
   const done = (r: PickResult) => (warnings.length ? { ...r, warnings } : r);
-  if (inp.role !== "watchdog" || !inp.reviewAgents?.size) return done(pickOnce(inp));
-  // The issue's reviewers are out only while someone else passes every filter (quota, blocks, --exclude-agent included).
-  const first = pickOnce(inp);
-  if (first.best) return done(first);
-  const again = pickOnce({ ...inp, reviewAgents: undefined });
+  // The issue's reviewers (watchdog) and a review cool-down are out only while someone else passes every filter.
+  const once = (x: PickInput) => {
+    const first = pickOnce(x);
+    if (first.best || x.role !== "watchdog" || !x.reviewAgents?.size) return first;
+    const again = pickOnce({ ...x, reviewAgents: undefined });
+    return again.best ? again : first;
+  };
+  const first = once(inp);
+  if (first.best || !inp.cooling?.size) return done(first);
+  const again = once({ ...inp, cooling: undefined });
   return done(again.best ? again : first);
 }
 
@@ -241,9 +275,17 @@ function pickOnce(inp: PickInput): PickResult {
     if (role === "review" && inp.commitBase && !takesBaseCommit(cfg, name)) {
       out(name, m("can't review a commit base (base_commit = false)", "não revisa uma base que é commit (base_commit = false)")); continue;
     }
+    if (inp.net && !takesNet(cfg, name)) { out(name, m("no network (network = false, no net)", "sem rede (network = false, sem net)")); continue; }
     if (role === "watchdog" && !takesPrompt(cfg, name)) { out(name, m("ignores prompts (a review tool)", "ignora prompts (ferramenta de revisão)")); continue; }
-    const mfs = modelsFor(a, role, level);
-    if (!mfs) { out(name, m(`no model for ${role}/${level}`, `sem modelo para ${role}/${level}`)); continue; }
+    const configured = modelsFor(a, role, level);
+    if (!configured) { out(name, m(`no model for ${role}/${level}`, `sem modelo para ${role}/${level}`)); continue; }
+    const cooled = configured.filter(([mo]) => inp.cooling?.has(coolKey(name, mo)));
+    const mfs = configured.filter((c) => !cooled.includes(c));
+    if (cooled.length) {
+      const what = cooled.map(([mo]) => `${mo || "default"} (${inp.cooling!.get(coolKey(name, mo))}x)`).join(", ");
+      out(name, m(`cooling down: its latest reviews ended without a verdict: ${what}`, `em pausa: as últimas revisões terminaram sem veredito: ${what}`));
+      if (!mfs.length) continue;
+    }
     // Quota: an agent with several accounts (claude) prefers one not projecting past the limit, then the least used.
     const qn = (a.quota as string[] | undefined) ?? [];
     const headroom = Math.max(0, Number(a.headroom ?? (name === conductor ? conductorHeadroom : 0)));

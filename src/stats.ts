@@ -20,7 +20,7 @@ import { collectRounds, parseFindings, readInvalid } from "./rounds.js";
 
 export interface Run {
   issue: string; name: string; agent: string; model: string; role: string; ok: boolean;
-  secs: number; timed: boolean; new: number; tot: number; repo: string; approved?: boolean;
+  secs: number; timed: boolean; new: number; tot: number; repo: string; approved?: boolean; at: number /* .done mtime, ms */;
   loop?: boolean; halluc?: boolean; // undefined = nothing to judge it by
 }
 export interface Row {
@@ -190,7 +190,7 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
       const out = read(`${pre}.out.md`);
       const [neu, tot] = tokens(agent, log, read(`${pre}.id`).trim());
       runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
-        secs: Math.max(0, Math.floor((end - rs.mtimeMs) / 1000)), timed, new: neu, tot,
+        secs: Math.max(0, Math.floor((end - rs.mtimeMs) / 1000)), timed, new: neu, tot, at: statSync(done).mtimeMs,
         repo: name.includes("-") ? name.slice(name.indexOf("-") + 1) : "" });
     }
   }

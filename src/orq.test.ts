@@ -878,6 +878,91 @@ test("pick: fixed role takes the first usable agent in order, never one outside 
   assert.equal(auto.best?.agent, "opencode"); // claude: same vendor (built-in vendor)
 });
 
+test("pick --net: an agent without network and no way to turn it on is out; codex can (net built in)", async () => {
+  const { pick } = await import("./pick.js");
+  const agents = {
+    codex: { models: { impl: { default: "gpt-6-sol@low" } } },
+    offline: { run: "offline {prompt}", network: false, models: { impl: { default: "x" } } },
+  };
+  const base = { level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], quota: {} };
+  const cfg = { agents, roles: { primary: { agent: "offline", fallback: ["codex"] } } };
+  assert.equal(pick({ ...base, cfg, role: "impl" }).best?.agent, "offline");
+  const r = pick({ ...base, cfg, role: "impl", net: true });
+  assert.equal(r.best?.agent, "codex");
+  assert.match(r.notes.join("\n"), /offline: no network/);
+});
+
+test("pick: a reviewer whose latest reviews all failed cools down, unless nobody else can review (#186)", async () => {
+  const { pick, coolingDown } = await import("./pick.js");
+  const now = Date.now(), h = 3_600_000;
+  const run = (agent: string, model: string, ok: boolean, ago: number) => ({ role: "review", agent, model, ok, at: now - ago * h });
+  const runs = [run("agy", "flash", false, 1), run("agy", "flash", false, 2), run("agy", "flash", true, 3),
+    run("agy", "argon", false, 1), run("agy", "argon", true, 2), run("oc", "m3", false, 30), run("oc", "m3", false, 31),
+    run("agy", "flash", false, 1), { ...run("agy", "flash", false, 1), role: "impl" }];
+  const cool = coolingDown(runs, 2, 24, now);
+  assert.deepEqual([...cool], [["agy\tflash", 3]]); // argon: one failure; oc: failures older than 24 h; impl runs don't count
+  assert.equal(coolingDown(runs, 0, 24, now).size, 0);
+  const agents = { agy: { vendor: "google", models: { review: { default: "flash" } } }, oc: { vendor: "minimax", models: { review: { default: "m3" } } } };
+  const base = { level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], quota: {},
+    cfg: { agents, roles: { reviewer: { pool: ["agy", "oc"] } } }, role: "review" as const, implVendor: "openai" };
+  const r = pick({ ...base, cooling: cool });
+  assert.equal(r.best?.agent, "oc");
+  assert.ok(r.notes.some((n) => /^agy: cooling down: .*flash \(3x\)/.test(n)), r.notes.join("\n"));
+  const alone = pick({ ...base, cooling: cool, exclude: new Set(["oc"]) });
+  assert.equal(alone.best?.agent, "agy"); // the only reviewer left still reviews
+});
+
+test("agent: relaunchArgs drops what a pick decides and keeps the rest, prompt included", async () => {
+  const { relaunchArgs } = await import("./commands/agent.js");
+  assert.deepEqual(relaunchArgs(["-a", "agy", "-m", "flash", "-e", "high", "-c", "work", "--impl-agent", "codex", "--level", "heavy",
+    "-b", "dev", "-t", "T", "-d", "wt", "-o", "o/review-r", "-r", "-i", "x.md", "--", "p.md"]),
+  ["-b", "dev", "-t", "T", "-d", "wt", "-o", "o/review-r", "-r", "-i", "x.md", "--", "p.md"]);
+  assert.deepEqual(relaunchArgs(["-r", "--", "-a"]), ["-r", "--", "-a"]);
+});
+
+test("agent: a review that ends without a verdict is redone by another reviewer on the same prefix (#186)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT", "ORQ_REVIEW_RETRY"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "r");
+  mkdirSync(repo);
+  for (const a of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]])
+    spawnSync("git", ["-C", repo, ...a]);
+  const say = (name: string, text: string) => writeFileSync(join(root, `${name}.mjs`), `console.log(${JSON.stringify(text)});\n`);
+  say("flaky", ""); say("steady", "APPROVED");
+  const tool = (name: string, vendor: string) => ({ run: `'${process.execPath}' '${join(root, `${name}.mjs`)}' {prompt}`, write: false, mem_max: "off", vendor });
+  const config = (policy: object) => writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { flaky: tool("flaky", "a"), steady: tool("steady", "b") }, roles: { reviewer: { pool: ["flaky", "steady"] } }, policy }));
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  config({});
+  // The pick carries the inputs the retry re-picks with.
+  assert.match(run("pick", "review", "--impl-agent", "codex", "--no-record").stdout, /^-a \S+ --impl-agent codex --level medium$/m);
+  assert.match(run("pick", "review", "--impl-vendor", "x", "--level", "heavy", "--no-record").stdout, / --impl-vendor x --level heavy$/m);
+  writeFileSync(join(root, "p.md"), "review\n");
+  const go = (O: string) => {
+    const r = run("agent", "-a", "flaky", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", repo, "-o", O, "-r", "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    return run("wait", "--timeout", "60", O);
+  };
+  const O = join(root, "out", "review-r");
+  const w = go(O);
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.match(w.stdout, /status=ok rc=0/);
+  assert.match(readFileSync(`${O}.out.md`, "utf8"), /APPROVED/);
+  assert.match(readFileSync(`${O}.try1.done`, "utf8"), /status=fail .*reason=empty .*agent=flaky/);
+  assert.equal(JSON.parse(readFileSync(`${O}.job.json`, "utf8")).agent, "steady");
+  // Both fail: one retry, then the failure is reported as usual; with review_retry = 0 there is no retry at all.
+  say("steady", "");
+  const both = join(root, "out", "review-both");
+  assert.equal(go(both).status, 1);
+  assert.ok(existsSync(`${both}.try1.done`) && !existsSync(`${both}.try2.done`));
+  assert.equal(JSON.parse(readFileSync(`${both}.job.json`, "utf8")).agent, "steady");
+  config({ review_retry: 0 });
+  const off = join(root, "out", "review-off");
+  assert.equal(go(off).status, 1);
+  assert.ok(!existsSync(`${off}.try1.done`));
+});
+
 test("pick: priors blend with few observations and exploration is bounded", async () => {
   const { pick } = await import("./pick.js");
   const agents = { a: { models: { impl: { default: "ma" } } }, b: { models: { impl: { default: "mb" } } },
@@ -1342,6 +1427,37 @@ test("agent + wait: a fake agent from the config runs in the background, wait re
   assert.equal(run("agent", "-a", "nope", "-t", "x", "-d", root, "-o", O, "--", join(root, "p.md")).status, 2);
 });
 
+test("agent: without -m the model configured for the role runs and is recorded in the job (#44)", async () => {
+  const { roleOf } = await import("./commands/agent.js");
+  assert.deepEqual([roleOf("impl-api", false, false), roleOf("impl-api", false, true), roleOf("review-api-2", true, true),
+    roleOf("explore", true, false), roleOf("watchdog-1", true, false)], ["impl", "fix", "review", "review", "watchdog"]);
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log("ANSWER " + process.argv.slice(2).join(","));\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}' [-m {model}] [-e {effort}]`, mem_max: "off",
+    models: { impl: { default: "m-impl@high", heavy: "m-heavy" }, review: { default: "m-rev" } } } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const go = (name: string, ...extra: string[]) => {
+    const O = join(root, "out", name);
+    const r = run("agent", "-a", "fake", "-t", name, "-d", join(root, "w"), "-o", O, ...extra, "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(run("wait", "--timeout", "60", O).status, 0);
+    const j = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+    return [j.role, j.model, j.effort, readFileSync(`${O}.out.md`, "utf8").trim()];
+  };
+  assert.deepEqual(go("impl-a"), ["impl", "m-impl", "high", "ANSWER -m,m-impl,-e,high"]);
+  assert.deepEqual(go("impl-b", "--level", "heavy"), ["impl", "m-heavy", undefined, "ANSWER -m,m-heavy"]);
+  assert.deepEqual(go("impl-c", "-m", "mine", "-e", "low"), ["impl", "mine", "low", "ANSWER -m,mine,-e,low"]);
+  assert.deepEqual(go("x", "--role", "review"), ["review", "m-rev", undefined, "ANSWER -m,m-rev"]);
+  assert.deepEqual(go("impl-d", "-m", "auto"), ["impl", undefined, undefined, "ANSWER"]);
+  assert.equal(run("agent", "-a", "fake", "-t", "x", "-d", join(root, "w"), "-o", join(root, "out", "y"), "--role", "nope", "--", join(root, "p.md")).status, 2);
+});
+
 test("agent: a review tool gets {base}, exits 1 on findings (ok_exit) and its output goes through the filter", () => {
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
@@ -1481,6 +1597,18 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
   turn(undefined, "opencode", "ses_4", join(root, "turn.md"));
   check("done D", "ses_4");
   assert.equal(existsSync(join(root, "turn.md")), false);
+  // OpenCode failing by itself is not a review without a verdict: with no screen to resume in, it is reported as such.
+  writeFileSync(join(root, "turn.md"), "I'll start by reading the files.");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "failed", "database is locked");
+  check("I'll start by reading the files.\n\n[orq] OpenCode stopped with an error before finishing: database is locked\n", "ses_4", "fail");
+  assert.match(readFileSync(`${O}.done`, "utf8"), / reason=agent-error /);
+  writeFileSync(join(root, "turn.md"), "half");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "interrupted");
+  check("half", "ses_4", "fail");
+  assert.match(readFileSync(`${O}.done`, "utf8"), / reason=interrupted /);
+  writeFileSync(join(root, "turn.md"), "done E");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "succeeded", "");
+  check("done E", "ses_4");
   turn("  \n", "text", "s5"); // a blank answer is a failure
   check("  \n", "s5", "fail");
   assert.equal(turn(undefined, "codex", "not json").status, 0); // never fails the agent
@@ -1496,6 +1624,124 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
 });
 
 const hasTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
+test("agent --turn: OpenCode failing by itself is resumed in its open screen, then reported once the resumes are used up", { skip: !hasTmux && "no tmux" }, () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const sock = join(root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "30", "cat"], { env }).status, 0);
+  try {
+    Object.assign(env, { TMUX: `${sock},0,0` });
+    const pane = spawnSync("tmux", ["display-message", "-p", "-t", "t", "#{pane_id}"], { env, encoding: "utf8" }).stdout.trim();
+    const O = join(root, "t"), job = `${O}.job.json`, f = join(root, "turn.md");
+    writeFileSync(job, JSON.stringify({ prefix: O, agent: "opencode", title: "T", parent: "", review: true }));
+    writeFileSync(`${O}.pane`, `tmux:${pane}\n`);
+    // A pane whose runner is gone (e.g. a kept tab now holding a shell) never gets the text: the failure is reported.
+    writeFileSync(`${O}.pid`, "999999999");
+    writeFileSync(f, "x");
+    spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "boom"], { env });
+    assert.match(readFileSync(`${O}.done`, "utf8"), /reason=agent-error/);
+    assert.equal(existsSync(`${O}.resumes`), false);
+    rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+    writeFileSync(`${O}.pid`, String(process.pid)); // the runner: alive
+    const fail = () => {
+      writeFileSync(f, "I'll start by reading the files.");
+      return spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "database is locked"], { env, encoding: "utf8" });
+    };
+    for (const n of [1, 2]) {
+      assert.equal(fail().status, 0);
+      assert.equal(existsSync(`${O}.done`), false, `resume ${n} must not end the run`);
+      assert.equal(readFileSync(`${O}.resumes`, "utf8").trim().split("\n").length, n);
+    }
+    const screen = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { env, encoding: "utf8" }).stdout;
+    assert.match(screen, /Continue the task from where you stopped/);
+    fail();
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=0 reason=agent-error /);
+    assert.match(readFileSync(`${O}.out.md`, "utf8"), /database is locked/);
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); }
+});
+
+test("agent: -m is checked against the agent's list_models (cached, asked again before refusing)", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "ok.mjs"), list = join(root, "models.txt");
+  writeFileSync(tool, "console.log('APPROVED');\n");
+  writeFileSync(list, "lite-1\tLite One\nbig-2\tBig Two\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}' [--model {model}]`, write: false, mem_max: "off", list_models: `cat '${list}'`,
+    models: { review: { default: "lite-1" } } } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  let n = 0;
+  const go = (model: string) => run("agent", "-a", "mtool", "-m", model, "-t", "T", "-d", root, "-o", join(root, "out", `m${++n}`), "-r", "--", join(root, "p.md"));
+  const bad = go("gone-9");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /mtool has no model gone-9 .*lite-1, big-2/);
+  assert.equal(existsSync(join(root, "out", `m${n}.job.json`)), false); // nothing started
+  assert.equal(go("lite-1").status, 0);
+  // The agent got updated: a model missing from the cached listing is looked up again before refusing.
+  writeFileSync(list, "new-3\tNew Three\n");
+  assert.equal(go("new-3").status, 0);
+  assert.match(go("lite-1").stderr, /has no model lite-1 .*: new-3\./);
+  assert.equal(go("auto").status, 0); // auto = the agent's own choice: nothing to check
+  // A failing listing doesn't block the run.
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", list_models: "exit 1" } } }));
+  rmSync(join(env.XDG_STATE_HOME!, "orq", "models"), { recursive: true, force: true });
+  assert.equal(go("whatever").status, 0);
+});
+
+test("agent --net: an agent without network gets its net args (in {net} or at the end); one that can't is refused", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "args.mjs");
+  writeFileSync(tool, "console.log('ARGS ' + process.argv.slice(2).join(' '));\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  const t = (extra: object) => ({ write: false, mem_max: "off", network: false, ...extra });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    slot: t({ run: `'${process.execPath}' '${tool}' first {net} last`, net: "--online yes" }),
+    tail: t({ run: `'${process.execPath}' '${tool}' first`, net: "--online" }),
+    off: t({ run: `'${process.execPath}' '${tool}'` }) } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  let n = 0;
+  const go = (a: string, ...flags: string[]) => {
+    const O = join(root, "out", `n${++n}`);
+    const r = run("agent", "-a", a, "-t", "T", "-d", root, "-o", O, "-r", ...flags, "--", join(root, "p.md"));
+    if (r.status !== 0) return r;
+    assert.equal(run("wait", "--timeout", "60", O).status, 0);
+    return { ...r, answer: readFileSync(`${O}.out.md`, "utf8").trim() };
+  };
+  assert.equal((go("slot", "--net") as { answer: string }).answer, "ARGS first --online yes last");
+  assert.equal((go("slot") as { answer: string }).answer, "ARGS first last");
+  assert.equal((go("tail", "--net") as { answer: string }).answer, "ARGS first --online");
+  const refused = go("off", "--net");
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /--net: off has no network/);
+});
+
+test("codex --net: every template turns on the sandbox's network, and only with --net", async () => {
+  const { BUILTIN_AGENTS, canNet, expandTemplate } = await import("./agents.js");
+  const c = BUILTIN_AGENTS.codex;
+  assert.ok(canNet(c));
+  const on = expandTemplate(c.net!, {});
+  const v = { mode: [], session: "s", dir: "/d", out: "/o", model: "", effort: "", gitroots: [], gitroots_json: "[]", hook_json: "[]", prompt_text: "p" };
+  for (const tpl of [c.run, c.resume!, c.tui!, c.tui_resume!]) {
+    assert.match(expandTemplate(tpl, { ...v, net: on }).join(" "), /-c sandbox_workspace_write\.network_access=true/, tpl);
+    assert.doesNotMatch(expandTemplate(tpl, { ...v, net: [] }).join(" "), /network_access/);
+  }
+});
+
+test("agent: {prefix} expands in an agent's env (OpenCode's per-run database)", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "env.mjs");
+  writeFileSync(tool, "console.log('DB=' + process.env.X_DB);\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { envtool: {
+    run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", env: { X_DB: "{prefix}.opencode.db" } } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  const O = join(root, "out", "e");
+  const r = run("agent", "-a", "envtool", "-t", "T", "-d", root, "-o", O, "-r", "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal(readFileSync(`${O}.out.md`, "utf8").trim(), `DB=${O}.opencode.db`);
+});
 test("agent -T: a fake screen agent in tmux answers each turn; -R types the follow-up into the open screen", { skip: !hasTmux && "no tmux" }, async () => {
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "AGENT", "HERDR_AGENT_TUI"]) delete (env as Record<string, string | undefined>)[k];

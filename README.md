@@ -48,7 +48,7 @@ You ── "/issue DEMO-123" ──► conductor (any agent CLI, in any terminal
 | Agent | CLI | Possible roles | Notes |
 |---|---|---|---|
 | Claude Code | `claude` | conductor, implement, review | several accounts (`claude-accounts`); Claude as conductor |
-| Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); quota from its session files (the free plan's 30-day window included) |
+| Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); `--net` turns the sandbox's network on for one run; quota from its session files (the free plan's 30-day window included) |
 | OpenCode | `opencode` | conductor, implement, review | any provider (e.g. MiniMax); on MiniMax, quota from the Token Plan API with your key |
 | Antigravity | `agy` | review (implement with an allowlist) | headless denies commands outside its allowlist: it reviews by reading the attached diff; it can't commit, so orq commits its write runs (`commit = false`). For implementers, start with [`examples/agy-impl.json`](examples/agy-impl.json); its broad rules and limits are documented there. |
 | GitHub Copilot | `copilot` | second opinion | small allowances on some plans: occasional use |
@@ -157,8 +157,10 @@ ok_exit = [0, 1]                         # exit 1 = findings, still a verdict
 no_review = "Nothing to review"          # matched on the answer's first line (or a short answer): not a verdict, status=fail
 # commit = false                         # can't git commit: orq commits a write run's changes
 # network = false                        # no network: orq fetches origin before a write run
+# net = "--allow-network"               # how to give it network for one run (orq agent --net / orq pick --net); in {net} or at the end
 # base_commit = false                    # can't review `-b <sha>` (default for a tool): pick skips it on a round delta, agent falls back to the branch base
 # filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
+# list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it (antigravity: `agy models`)
 
 [conductor]
 handoff_at = 85                          # % of the window → orq handoff moves the conductor to another account
@@ -171,6 +173,9 @@ issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Bra
 [policy]
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
+review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
+review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
+review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
@@ -358,7 +363,7 @@ Day to day, shortcuts and several issues at once: [docs/herdr.md](docs/herdr.md)
 
 | Command | What it does |
 |---|---|
-| `orq agent -a <agent> ...` (`herdr-agent`) | Runs an agent with a memory cap in a herdr tab, a tmux window or the background; `-r` read only, `-R <id>` continue the session, `-i` attach a file, `-b <base>` attach the diff, `-T` the agent's own screen (herdr or tmux; `-R` with it open types the follow-up into it; a finished screen closes after `[machine] tui_idle_close_min` minutes without a follow-up, default 30, `0` = never) |
+| `orq agent -a <agent> ...` (`herdr-agent`) | Runs an agent with a memory cap in a herdr tab, a tmux window or the background; `-r` read only, `-R <id>` continue the session, `-i` attach a file, `-b <base>` attach the diff, without `-m`, the model configured for the run's role and `--level` (`--role`, else from the prefix: `review*` → review, `fix*` or `-R` → fix, otherwise impl; `-r` → review) and recorded in `<prefix>.job.json`, the CLI's default when none is; `-T` the agent's own screen (herdr or tmux; `-R` with it open types the follow-up into it; a finished screen closes after `[machine] tui_idle_close_min` minutes without a follow-up, default 30, `0` = never) |
 | `orq instructions claude\|agents` | Writes the `/issue` playbook as `SKILL.md` (Claude Code) or into `AGENTS.md` (Codex, OpenCode…) |
 | `orq notice [--list] [-n N]` | The delivery log of notices to conductors: each attempt, retry and failure (`<state>/notices.jsonl`) |
 | `orq wait <prefix>...` | Blocks until those agents finish; prints `status=` and the answer file (any conductor, any terminal) |

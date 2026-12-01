@@ -9,23 +9,26 @@
 // .done and notifies; the screen stays open (holding memory) until you close it. -T -R with the screen still open types
 // the follow-up into it; with the screen closed it reopens the session (tui_resume).
 // A write run also leaves <prefix>.refs (HEAD and the files its answer names that don't exist) for orq stats.
+// A headless review that ends status=fail is retried with another reviewer on the same prefix (policy.review_retry, needs
+// the --impl-agent/--impl-vendor that `orq pick review` prints): the failed try stays as <prefix>.try<n>.*.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
 import { gateFor } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, expandString, expandTemplate, FORMATS, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
-import { limitsFor } from "../pick.js";
+import { limitsFor, modelFor } from "../pick.js";
+import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
@@ -34,7 +37,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto }
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--level <level>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock"];
@@ -49,7 +52,29 @@ interface Job {
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
   okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
-  quotaGuard?: QuotaGuard; budget?: Budget;
+  quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string;
+}
+
+/** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
+interface Retry { cwd: string; pick: string[]; argv: string[]; tried: string[]; left: number; conductor?: string }
+
+/** The launch arguments without the ones a pick decides (agent, model, effort, account and the pick's own context). */
+export function relaunchArgs(argv: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === "--") { out.push(...argv.slice(i)); break; }
+    if (["-a", "-m", "-e", "-c", "--impl-agent", "--impl-vendor", "--level"].includes(argv[i])) i++;
+    else out.push(argv[i]);
+  }
+  return out;
+}
+
+/** The retry state a relaunched review inherits (ORQ_REVIEW_RETRY, set by the runner that relaunched it). */
+function inheritedRetry(): { tried: string[]; left: number } | undefined {
+  try {
+    const r = JSON.parse(process.env.ORQ_REVIEW_RETRY ?? "") as { tried?: unknown; left?: unknown };
+    return Array.isArray(r.tried) && typeof r.left === "number" ? { tried: r.tried.map(String), left: r.left } : undefined;
+  } catch { return undefined; }
 }
 
 const git = (dir: string, ...a: string[]) => {
@@ -61,7 +86,7 @@ export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
-  let ro = false, tui = false, force = 0, prompt: string | undefined, reason = "review", level = "";
+  let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i], v = () => argv[++i] ?? "";
@@ -69,13 +94,15 @@ export async function agent(argv: string[]): Promise<number> {
     if (x === "-a") a = v(); else if (x === "-g") g = v(); else if (x === "-t") t = v(); else if (x === "-d") d = v();
     else if (x === "-o") o = v(); else if (x === "-m") model = v(); else if (x === "-e") effort = v();
     else if (x === "-c") acc = v(); else if (x === "-i") inc.push(resolve(v())); else if (x === "-R") resume = v();
-    else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "-F") force++;
-    else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--base-branch") baseBranch = v();
+    else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "--net") net = true; else if (x === "-F") force++;
+    else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--role") role = v(); else if (x === "--base-branch") baseBranch = v();
+    else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
     else { console.error(USAGE); return 2; }
   }
   if (!prompt) { console.error(m("give the prompt file", "informe o arquivo de prompt")); return 2; }
   if (!ROUND_REASONS.includes(reason)) { console.error(m(`--reason must be one of ${ROUND_REASONS.join("|")}`, `--reason deve ser ${ROUND_REASONS.join("|")}`)); return 2; }
+  if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(m(`--role must be one of ${PICK_ROLES.join("|")}`, `--role deve ser ${PICK_ROLES.join("|")}`)); return 2; }
   if (reason !== "review" && !resume) { console.error(m("--reason only applies to a follow-up (-R)", "--reason só vale para um follow-up (-R)")); return 2; }
   for (const [f, val] of [["t", t], ["d", d], ["o", o]]) if (!val) { console.error(`${m("missing", "faltou")} -${f}`); return 2; }
   // No default agent: an empty $(orq pick ...) means no candidate, and must not start anything.
@@ -83,7 +110,20 @@ export async function agent(argv: string[]): Promise<number> {
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
   const def = agentDef(cfg, a);
+  const runRole = (role || roleOf(basename(o), ro, Boolean(resume))) as PickRole;
+  // No -m: the model configured for the role (what orq pick would give), else the CLI's default.
+  if (!model) {
+    const conf = modelFor(((cfg.agents ?? {}) as Record<string, Obj>)[a] ?? {}, runRole, level || "default");
+    if (conf?.[0]) { model = conf[0]; effort ||= conf[1] ?? ""; }
+  }
   if (!ro && def.write === false) { console.error(m(`${a} only runs read only (-r)`, `o ${a} só roda em modo leitura (-r)`)); return 2; }
+  if (net && !canNet(def)) {
+    console.error(m(`--net: ${a} has no network and no way to turn it on (agents.${a}.net): pick another agent (orq pick ... --net). Nothing started.`,
+      `--net: ${a} não tem rede nem como ligá-la (agents.${a}.net): escolha outro agente (orq pick ... --net). Nada foi iniciado.`));
+    return 2;
+  }
+  const badModel = unknownModel(a, def, model);
+  if (badModel) { console.error(badModel); return 2; }
   if (acc && !def.accounts) { console.error(m(`-c only applies to agents with Claude accounts (claude)`, `-c só vale para agentes com contas Claude (claude)`)); return 2; }
   const mach = (cfg.machine ?? {}) as Obj;
   const host = detectHost(cfg);
@@ -174,7 +214,7 @@ export async function agent(argv: string[]): Promise<number> {
     if (r.status !== 0) { console.error(m(`could not build the diff ${range}`, `não consegui gerar o diff ${range}`)); return 2; }
     writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
   }
-  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined), note = stepInNote(steps);
+  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net), note = stepInNote(steps);
   if (inc.length || note) {
     let text = readFileSync(P, "utf8") + note;
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
@@ -185,13 +225,13 @@ export async function agent(argv: string[]): Promise<number> {
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
-    for (const s of [".done", ".out.md"]) rmSync(O + s, { force: true });
+    for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".pid"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
   if (resume) writeFileSync(`${O}.id`, `${resume}\n`);
@@ -225,14 +265,16 @@ export async function agent(argv: string[]): Promise<number> {
   const vars: Vars = {
     prompt: P, prompt_text: tpl.includes("{prompt_text}") ? readFileSync(P, "utf8") : "",
     prompt_hint: `Read the file ${PF} (in the current folder, with your file-reading tool): it holds your complete instructions for this task. Follow them. ${PF} is not part of the code: don't review or edit it.`,
-    out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
+    prefix: O, out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
     gitdir: gd ?? "", gitroots: roots, gitroots_json: JSON.stringify(roots), mode: [], opencode_config: JSON.stringify(ocCfg),
     hook_cmd: hook.map(shq).join(" "), hook_json: JSON.stringify(hook),
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
   };
   vars.mode = expandTemplate((ro ? def.readonly : def.write) || "", vars);
+  vars.net = net && def.net ? expandTemplate(def.net, vars) : [];
   const cmd = expandTemplate(tpl, vars);
   if (!tpl.includes("{mode}") && !resume && !tui) cmd.push(...(vars.mode as string[]));
+  if (!tpl.includes("{net}")) cmd.push(...(vars.net as string[]));
   // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.
   const tooBig = argvTooBig(cmd);
   if (tooBig) {
@@ -260,6 +302,13 @@ export async function agent(argv: string[]): Promise<number> {
   }
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const unit = `herdr-agent-${Math.floor(Date.now() / 1000)}-${process.pid}`; // herdr-board lists herdr-agent-* scopes
+  const prior = inheritedRetry();
+  const retries = prior ? prior.left : Number(getPath(cfg, "policy.review_retry") ?? 1);
+  const retry: Retry | undefined = ro && /^review/i.test(basename(O)) && !tui && !resume && retries > 0 && (implAgent || implVendor)
+    ? { cwd: process.cwd(), argv: relaunchArgs(argv), tried: [...(prior?.tried ?? []), a], left: retries,
+      pick: ["review", "--level", level || "medium", ...(implAgent ? ["--impl-agent", implAgent] : ["--impl-vendor", implVendor]), ...(net ? ["--net"] : [])],
+      ...(process.env.ORQ_CONDUCTOR_AGENT ? { conductor: process.env.ORQ_CONDUCTOR_AGENT } : {}) }
+    : undefined;
   const job: Job = {
     agent: a, title: t, repo, dir, prefix: O, prompt: P, argv: cmd, env, unset: def.unset_env ?? [], stdin: Boolean(def.stdin),
     format: def.format ?? "text", answer: def.answer ?? "stdout", session: session || undefined,
@@ -273,7 +322,8 @@ export async function agent(argv: string[]): Promise<number> {
     // A review (-r, prefix review*) must end with a verdict; policy.review_verdict = false turns the check off.
     review: ro && /^review/i.test(basename(O)) && getPath(cfg, "policy.review_verdict") !== false,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
-    tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget,
+    tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
+    role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -285,6 +335,16 @@ export async function agent(argv: string[]): Promise<number> {
   writeFileSync(`${O}.pane`, `${where}\n`);
   console.log(`[orq agent] ${t} → ${where}${tui ? " (TUI)" : ""}`);
   return 0;
+}
+
+/** The role of a run without --role, from its prefix name (as orq stats reads it), then -R (fix) and -r (review). */
+export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
+  const n = name.toLowerCase();
+  if (n.startsWith("review")) return "review";
+  if (n.startsWith("watchdog")) return "watchdog";
+  if (n.startsWith("opinion")) return "opinion";
+  if (n.startsWith("fix") || resume) return "fix";
+  return ro ? "review" : "impl";
 }
 
 /** -R warnings: the session is already large (a fresh session with a summary costs less than re-sending it every
@@ -364,9 +424,9 @@ export default {
           if (t.msg !== d.assistantMessageID) { t.msg = d.assistantMessageID; t.parts = []; } // only the last message
           t.parts[d.ordinal ?? t.parts.length] = d.text ?? ""; text.set(id, t);
         } else if (e.type.startsWith("session.execution.") && e.type !== "session.execution.started") {
-          const f = ${JSON.stringify(`${O}.turn.md`)};
+          const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? d.error?.data?.message ?? (typeof d.error === "string" ? d.error : d.error ? JSON.stringify(d.error) : "");
           writeFileSync(f, (text.get(id)?.parts ?? []).filter((x) => x !== undefined).join("\\n"));
-          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f], { detached: true, stdio: "ignore" }).unref();
+          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore" }).unref();
         }
       }
     })().catch(() => {});
@@ -402,7 +462,7 @@ export function herdrDoneLine(title: string, fields: string, answer: string): st
 function turn(file: string, kind: string, rest: string[]): number {
   try {
     const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
-    let answer = "", sid: string | undefined;
+    let answer = "", sid: string | undefined, outcome = "succeeded";
     if (kind === "codex") {
       const e = JSON.parse(rest[rest.length - 1] ?? "{}") as Obj;
       if (e.type !== "agent-turn-complete") return 0;
@@ -419,18 +479,55 @@ function turn(file: string, kind: string, rest: string[]): number {
     } else if (kind === "opencode") {
       sid = rest[0];
       try { answer = readFileSync(rest[1], "utf8"); rmSync(rest[1], { force: true }); } catch { /* none */ }
+      // An older plugin passes no outcome: every end counted as a finished turn.
+      outcome = rest[2] || "succeeded";
+      if (outcome === "failed") {
+        const err = (rest[3] || "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);
+        if (resumeFailed(j, err)) return 0;
+        answer = `${answer}${answer ? "\n\n" : ""}[orq] ${m(`OpenCode stopped with an error before finishing: ${err}`, `O OpenCode parou com um erro antes de terminar: ${err}`)}\n`;
+      }
     } else { sid = rest[0]; answer = readFileSync(0, "utf8"); }
     writeFileSync(`${O}.out.md`, answer);
     appendFileSync(`${O}.turns`, `${new Date().toISOString()}\n`); // stats: work time ends at the first turn
     if (sid) writeFileSync(`${O}.id`, `${sid}\n`);
     const noReview = noReviewMatch(j.noReview, answer), noVerdict = Boolean(j.review) && /\S/.test(answer) && !hasVerdict(answer);
-    const why = !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
+    // The agent's own run failing or being interrupted says more than whatever text it left behind.
+    const why = outcome === "failed" ? " reason=agent-error" : outcome === "interrupted" ? " reason=interrupted"
+      : !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
     const st = why ? "fail" : "ok";
     const flags = guardFlags(j, writeRefs(j, answer));
     writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
+}
+
+/** Times a run whose agent failed by itself (not the model) is resumed in its own screen before the failure is reported. */
+const AGENT_ERROR_RESUMES = 2;
+
+/** The agent's run failed on its own side (e.g. OpenCode's "database is locked") with the screen still open: type a
+ *  "continue" into it, so the same session carries on instead of the turn ending without an answer. False when the
+ *  resumes are used up or there is no screen to type into: the failure is then reported. */
+function resumeFailed(j: Job, err: string): boolean {
+  const O = j.prefix;
+  let pane = "", n = 0;
+  try { pane = readFileSync(`${O}.pane`, "utf8").trim(); } catch { return false; }
+  try { n = readFileSync(`${O}.resumes`, "utf8").split("\n").filter(Boolean).length; } catch { /* none yet */ }
+  // The agent itself must still be running there (its runner alive), not just the pane: a kept pane may hold a shell.
+  const running = () => {
+    let pid = 0;
+    try { pid = Number(readFileSync(`${O}.pid`, "utf8")); } catch { return false; }
+    return alive(pid) && screenOpen(pane);
+  };
+  if (n >= AGENT_ERROR_RESUMES || !running()) return false;
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3000); // let the screen settle after the failure
+  if (!running()) return false;
+  try { typeInto(pane, `Your run stopped because of an internal error in the tool (${err}), not because of anything you did. Continue the task from where you stopped and end with your complete final answer.`); }
+  catch { return false; }
+  appendFileSync(`${O}.resumes`, `${new Date().toISOString()} ${err}\n`);
+  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${m(`${j.agent} failed by itself (${err}); resumed its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`,
+    `${j.agent} falhou sozinho (${err}); sessão retomada na tela (${n + 1}/${AGENT_ERROR_RESUMES}), continue esperando`)}`);
+  return true;
 }
 
 /** The `{"title": "..."}` answer of Codex's session-title turn (a JSON object whose only key is `title`). */
@@ -686,6 +783,45 @@ function blockAccount(acct: string, why: string): void {
   spawnSync(process.execPath, [CLI, "block", acct, "--quota", "--reason", `quota guard: ${why}`], { stdio: "ignore", timeout: 30_000 });
 }
 
+/** The files of a run that move to <prefix>.try<n> when it is retried (the relaunch writes its own .diff and .prompt.md). */
+const TRY_FILES = [".out.md", ".log", ".run.sh", ".job.json", ".id", ".refs"];
+
+/** A headless review that ended without a verdict: re-pick without every reviewer that already failed, keep this try as
+ *  <prefix>.try<n>.* (orq stats counts it) and relaunch on the same prefix, so `orq wait` only sees the final verdict.
+ *  Returns the new pick, or undefined when nothing was relaunched (the failure is then reported as usual). */
+function retryReview(j: Job, done: string): string | undefined {
+  const r = j.retry!, O = j.prefix;
+  const log = (s: string) => appendFileSync(`${O}.log`, `[orq agent] ${s}\n`);
+  // The relaunch must look like the conductor's own call: its pane gets the notices, the same terminal host.
+  const env: NodeJS.ProcessEnv = { ...process.env, ORQ_TERMINAL: j.host };
+  if (j.parent) env.HERDR_PANE_ID = j.parent; else delete env.HERDR_PANE_ID;
+  if (r.conductor) env.ORQ_CONDUCTOR_AGENT = r.conductor;
+  const orq = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
+    spawnSync(process.execPath, [CLI, ...args], { cwd: r.cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 120_000 });
+  const p = orq(["pick", ...r.pick, ...r.tried.flatMap((x) => ["--exclude-agent", x])]);
+  const next = p.status === 0 ? p.stdout.trim().split("\n").pop()!.trim() : "";
+  if (!/(^|\s)-a \S/.test(next)) { log(`no other reviewer to retry with: ${(p.stderr ?? "").trim()}`); return undefined; }
+  let n = 1;
+  while (existsSync(`${O}.try${n}.done`)) n++;
+  const T = `${O}.try${n}`, moved = TRY_FILES.filter((s) => existsSync(O + s));
+  for (const s of moved) renameSync(O + s, T + s);
+  writeAtomic(`${T}.done`, `${done}\n`);
+  rmSync(`${O}.pid`, { force: true }); // or the relaunch would see this runner as a live run on the prefix
+  const a = orq(["agent", ...next.split(/\s+/), ...r.argv], { ORQ_REVIEW_RETRY: JSON.stringify({ tried: r.tried, left: r.left - 1 }) });
+  if (a.status !== 0) {
+    rmSync(`${T}.done`, { force: true });
+    for (const s of moved) if (!existsSync(O + s)) renameSync(T + s, O + s);
+    log(`the retry with ${next} did not start (exit ${a.status}): ${(a.stderr ?? "").trim()}`);
+    return undefined;
+  }
+  if (j.parent) {
+    const why = done.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
+    notify(j.parent, `[HERDR-AGENT RETRY] ${j.title} ${j.agent} ${readableDeniedField(why)} → ${m("retrying with", "refazendo com")} ${next} `
+      + m(`on the same prefix (keep waiting for it; failed try: ${T}.out.md)`, `no mesmo prefixo (continue esperando por ele; tentativa que falhou: ${T}.out.md)`));
+  }
+  return next;
+}
+
 async function runJob(file: string): Promise<number> {
   const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
   writeFileSync(`${O}.pid`, String(process.pid));
@@ -924,6 +1060,13 @@ async function runJob(file: string): Promise<number> {
   }
   const deniedField = res.denied?.length ? ` denied=${encodeDeniedCommands(res.denied)}` : "";
   const done = `status=${st} rc=${rc}${why}${flags}${deniedField} at=${new Date().toISOString()} agent=${j.agent}`;
+  const next = st === "fail" && j.retry && j.retry.left > 0 ? retryReview(j, done) : undefined;
+  if (next) {
+    state({ status: st, rc, end: new Date().toISOString(), reason: "retried" });
+    console.log(`\n[${j.agent} ${m("finished", "terminou")}: exit ${rc} status=${st}] ${m("retrying with", "refazendo com")} ${next}`);
+    if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
+    return 0;
+  }
   writeAtomic(`${O}.done`, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });

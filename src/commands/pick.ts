@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { isCommitBase, missingBinary } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
 import { m } from "../i18n.js";
-import { asArgs, escalate, parseQuota, modelFor, parseWindows, pick as choose } from "../pick.js";
+import { asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose } from "../pick.js";
 import { expand, stateDir } from "../paths.js";
 import { collect, type Source } from "../quota.js";
 import { PICK_ROLES, type PickRole, resolveRole, vendorOf } from "../roles.js";
@@ -16,7 +16,7 @@ import { collectRuns, rows } from "../stats.js";
 import { load as loadBlocks } from "./block.js";
 
 export const USAGE = `orq pick <impl|fix|worker|review|opinion|watchdog> [--level simple|medium|heavy] [--impl-vendor <v>|--impl-agent <a>]
-         [--exclude-agent <a>]... [--review-agent <a>]... [-w <workspace>] [--base <ref>] [--explain] [--no-record]
+         [--exclude-agent <a>]... [--review-agent <a>]... [-w <workspace>] [--base <ref>] [--net] [--explain] [--no-record]
 orq pick fix --same <impl pick file>   same agent/model/account as the implementer, effort one level up`;
 
 // The board refreshes this file; fresher than 10 min → no new quota requests.
@@ -40,7 +40,7 @@ export async function pick(argv: string[]): Promise<number> {
     return 0;
   }
   let level = "medium", implVendor: string | undefined, implAgent: string | undefined, ws: string | undefined;
-  let explain = false, record = true, base: string | undefined;
+  let explain = false, record = true, net = false, base: string | undefined;
   const exclude = new Set<string>(), reviewAgents = new Set<string>();
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
@@ -52,6 +52,7 @@ export async function pick(argv: string[]): Promise<number> {
     else if (a === "-w") ws = expand(argv[++i]);
     else if (a === "--base") base = argv[++i];
     else if (a === "--explain") explain = true;
+    else if (a === "--net") net = true;
     else if (a === "--no-record") record = false;
     else { console.error(USAGE); return 2; }
   }
@@ -75,7 +76,9 @@ export async function pick(argv: string[]): Promise<number> {
     }
   }
   const w = ((cfg.policy ?? {}) as Obj);
-  const stats = rows(collectRuns((ws ?? cfg._workspace ?? process.cwd()) as string, Number(w.history_days ?? 30), Number(w.max_rounds ?? 2)));
+  const runs = collectRuns((ws ?? cfg._workspace ?? process.cwd()) as string, Number(w.history_days ?? 30), Number(w.max_rounds ?? 2));
+  const stats = rows(runs);
+  const cooling = role === "review" ? coolingDown(runs, Number(w.review_fail_streak ?? 2), Number(w.review_fail_hours ?? 24)) : undefined;
   const picksF = join(stateDir(), "picks.jsonl");
   const window = Number((((w.weights ?? {}) as Obj).window) ?? 6);
   const recent = (existsSync(picksF) ? readFileSync(picksF, "utf8").split("\n").filter(Boolean).slice(-200) : [])
@@ -87,8 +90,8 @@ export async function pick(argv: string[]): Promise<number> {
   const r0 = resolveRole(cfg, role);
   const missing = new Map<string, string>();
   for (const n of r0.mode === "fixed" ? r0.order : r0.pool) { const why = agents[n] && missingBinary(cfg, n); if (why) missing.set(n, why); }
-  const res = choose({ cfg, role, level, implVendor, implAgent, exclude, reviewAgents, commitBase, missing, stats, quota: parseQuota(qt), windows: parseWindows(qt),
-    blocks: new Set(Object.keys(loadBlocks())), recent });
+  const res = choose({ cfg, role, level, implVendor, implAgent, exclude, reviewAgents, commitBase, net, missing, stats, quota: parseQuota(qt), windows: parseWindows(qt),
+    blocks: new Set(Object.keys(loadBlocks())), recent, cooling });
   for (const wn of res.warnings ?? []) console.error(`orq pick: ${m("warning", "aviso")}: ${wn}`);
   if (!res.best) {
     console.error(`orq pick: ${m("no candidate for ", "nenhum candidato para ")}${role}`
@@ -106,6 +109,8 @@ export async function pick(argv: string[]): Promise<number> {
     appendFileSync(picksF, JSON.stringify({ t: Math.floor(Date.now() / 1000), role, level, agent: res.best.agent,
       model: res.best.model }) + "\n");
   }
-  console.log(asArgs(res.best));
+  // A review pick carries its inputs to `orq agent`, which re-picks with them when the review ends without a verdict.
+  const ctx = role !== "review" ? "" : (implAgent ? ` --impl-agent ${implAgent}` : implVendor ? ` --impl-vendor ${implVendor}` : "") + ` --level ${level}`;
+  console.log(asArgs(res.best) + ctx + (net ? " --net" : ""));
   return 0;
 }

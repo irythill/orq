@@ -32,7 +32,8 @@ conductor outside herdr.
   edited, command run or error hit again and again, or no change in the worktree): not a fix round. Look at the
   worktree, then give a narrower task or a fresh agent with a summary of what was done; repeating the same prompt with
   `-R` repeats the loop. A `[ORQ AGENT WARN] <title> ...` line is a soft limit while the child keeps going: no action
-  needed, just weigh it at the end. `refs-missing=N` on a done line (files the answer names that don't exist) and
+  needed, just weigh it at the end (on `-T`, "failed by itself ... resuming its session" means orq already typed a
+  "continue" into the child's screen: keep waiting). `refs-missing=N` on a done line (files the answer names that don't exist) and
   `claimed-pass=<prefix>` on a verify's (that answer said the tests pass on this failing commit): don't trust that
   answer's claims, check them.
 - **Waiting strategy** (your conductor instructions name it; `orq instructions strategy` shows it). It depends on what
@@ -156,6 +157,7 @@ orq agent $(cat $O/impl-<repo>.pick) -g <group> -t "<ID> impl <repo>" -d $WT -o 
 - The Claude account (`-c`) already comes from `orq pick` (one under the limit whose pace stays within it, then the least used).
 - Full final answer in `$O/impl-<repo>.out.md`; log in `.log`; the agent's session id in `.id`.
 - An agent without network (`network = false`, e.g. Codex): `orq agent` runs `git fetch origin` before a write run, so it can rebase locally. Push/PR: yours (step 7).
+- **Task needs the network** (an external API, a VPN, downloading something): pass `--net` to `orq pick` (it leaves out agents that can't get it and prints `--net` for `orq agent`, which turns it on, e.g. Codex's sandbox network). Decide it before dispatching, not after the child fails.
 - `orq agent` returns immediately (no need to background it); the child's pane is in `<prefix>.pane`
   (to peek: `<prefix>.log`; in herdr, `herdr pane read $(cat <prefix>.pane) --source recent`).
 - **No baseline in the issue flow:** don't run `orq baseline` before dispatching (the base moves with every merge and
@@ -207,8 +209,10 @@ orq agent $(cat $O/review-<repo>.pick) -b $BASE \
 ```
 `-b $BASE` attaches the diff (`origin/$BASE...HEAD`): always use it. One live review per repo per issue: `orq agent` refuses (exit 3) a `review-<repo>*` prefix while another one for that repo is still running — `orq wait` for it, never start a parallel one. The review prompt works for any reviewer and says
 "the diff is attached; for context, open files with your file-reading tool; don't run lint, tsc or tests (the results
-are in the attached verify)". If the reviewer ends with `status=fail` and no verdict (`reason=empty|no-review|no-verdict` in `.done`, or a
-`jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` and redo it.
+are in the attached verify)". A headless review that ends with no verdict is redone by `orq agent` itself with another
+reviewer on the same prefix (a `[HERDR-AGENT RETRY]` line tells you; no action: keep waiting for that prefix, the failed
+try stays in `<prefix>.try<n>.out.md`). If the DONE line still says `status=fail` and no verdict (`reason=empty|no-review|no-verdict|agent-error|interrupted` in `.done`, or a
+`jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` (every agent that failed) and redo it.
 `--exclude-agent` applies **only to redoing that review** (save the new pick to `review-<repo>.pick`); the next
 round reuses whoever gave the verdict. An agent that failed twice in a row with no verdict →
 `orq block <agent> --days 1` and tell the user. If it stopped on a quota limit, use `orq block <agent> --quota` (until

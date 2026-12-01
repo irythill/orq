@@ -6,6 +6,22 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-01
+
+### Changed
+- CI no longer runs on pushes: the `dev → main` PR already runs the full matrix on the same commit, and a second run there overwrote its results.
+- CI on a PR into `dev` runs only Linux and Windows on Node 24 (the required checks there); the full matrix (macOS, Node 22 and 26) runs on PRs into `main` and on every push to `dev`, and is required for the release. `apt-get` retries a failed download.
+
+### Added
+- `orq agent --net` and `orq pick --net` for a task that needs the network (an external API, a VPN). A new `agents.<name>.net` says how to give a `network = false` agent network for one run (built in for Codex: `-c sandbox_workspace_write.network_access=true`, the file sandbox stays); `orq pick --net` leaves out agents that can't get it and prints `--net` for `orq agent`, which refuses an agent with no way to get it. A redone review keeps it.
+- `orq agent` checks `-m` against the agent's model list before starting anything: a new `agents.<name>.list_models` shell line (first word per line = a model id; built in for Antigravity as `agy models`), cached for an hour and asked again before refusing. A model the agent no longer has (e.g. after an `agy` update dropped `gemini-3.8-flash`) is refused with exit 2 and the valid ids, instead of a run that fails at once and counts as a failed review. A listing that fails doesn't block the run.
+- A headless review that ends without a verdict (`status=fail`: an Antigravity command denied, an empty answer, `no-verdict`, out of quota) is redone automatically (#186): the runner re-picks the reviewer with the same inputs, excluding every agent that already failed, keeps the failed try as `<prefix>.try<n>.*` (still counted by `orq stats`) and relaunches on the same prefix, so `orq wait` and the DONE notice only carry the final verdict; the conductor gets an informational `[HERDR-AGENT RETRY]` line. `orq pick review` now prints `--impl-agent`/`--impl-vendor` and `--level`, which `orq agent` accepts and uses for the re-pick. `policy.review_retry` (default 1, `0` = off). With no other reviewer, the failure is reported as before.
+- `orq pick review` cools down a reviewer (agent + model) whose last `policy.review_fail_streak` (default 2) reviews in the last `policy.review_fail_hours` (default 24) all failed: it is left out, with a note in `--explain`, unless nobody else can review.
+
+### Fixed
+- OpenCode reviews no longer end as `no-verdict` when OpenCode itself fails mid-run. Each OpenCode run gets its own database (`OPENCODE_DB=<prefix>.opencode.db`, new `{prefix}` placeholder): parallel runs used to share one SQLite file and fail with `database is locked`. On the screen (`-T`), orq's plugin now passes how the run ended: a failure on OpenCode's side is resumed in the same session by typing a "continue" into the screen (up to 2 times, with an `[ORQ AGENT WARN]` notice), then reported as `reason=agent-error` with the error in the answer; an interrupted run is `reason=interrupted`.
+- `orq agent` without `-m` runs the model configured for the run's role (`[agents.<agent>.models.<role>]`, by `--level`) instead of the CLI's default, as `orq pick` would. The role comes from the new `--role`, else from the prefix (`review*`, `fix*`/`-R`, otherwise impl). `<prefix>.job.json` records the role, model and effort that ran (#44).
+
 ## [0.14.0] — 2026-11-30
 
 ### Changed

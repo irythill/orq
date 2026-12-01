@@ -17,24 +17,27 @@
 //   filter   = "jq -r '.findings[] | ...'" # shell line: gets the answer on stdin, its stdout becomes the answer
 //   no_review = "Nothing to review"       # regex: a match on the answer's first line (or a short answer, 200 chars) = nothing reviewed → status=fail
 //   tui_busy = "esc to interrupt"         # -T on herdr: regex on the screen's last lines = still working, even while herdr shows it idle
+//   list_models = "acme models"           # shell line listing the valid model ids (first word of each line): -m is checked against it
 //   no_hook_grace = 90                    # -T on herdr: seconds quiet (idle, screen and worktree unchanged) before a missing hook is signalled
 //   commit   = false                      # the agent can't run git commit: orq commits a write run's changes for it
 //   network  = false                      # the agent has no network: orq fetches origin before a write run (no fetch/pull/push for it)
+//   net      = "--allow-network"          # how to give it network for one run (orq agent --net): goes in {net}, else at the end
 //   base_commit = false                   # can't review `-b <commit>` (diffs against origin/<base> itself): pick skips it, agent falls back to the branch base (default: follows usesPrompt: true if the agent takes the prompt, false for a tool that ignores it)
 //
 // Templates: words split on spaces ('...' or "..." keep spaces). {name} or {name:default}; a [group] is dropped when
 // any placeholder in it is empty, and repeated for a list placeholder ({gitroots}). Placeholders: prompt (file),
-// prompt_text, prompt_hint, out (answer file), dir (where the agent runs), repo (-d), base (-b), model, effort, session, gitdir,
-// gitroots, gitroots_json, opencode_config, title, mode; in tui templates also the end-of-turn hook as hook_cmd (a
+// prompt_text, prompt_hint, prefix (-o), out (answer file), dir (where the agent runs), repo (-d), base (-b), model, effort, session, gitdir,
+// gitroots, gitroots_json, opencode_config, title, mode, net; in tui templates also the end-of-turn hook as hook_cmd (a
 // shell line), hook_json (an argv array, Codex's notify) and hook_settings (Claude's --settings).
 // The hook (`orq agent --turn <job> <turn_hook>`) reads the turn in the agent's own shape: claude (Stop hook JSON on
-// stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file>, from orq's plugin) or text
+// stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
 // (the answer on stdin, the session id as an argument).
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
+import { stateDir } from "./paths.js";
 
 export interface AgentDef {
   vendor?: string;
@@ -59,10 +62,12 @@ export interface AgentDef {
   filter?: string; // shell line run on the answer (stdin → stdout), e.g. a tool's JSON → [blocker]/[suggestion]
   commit?: boolean; // false = orq commits a write run's changes itself (default true)
   network?: boolean; // false = orq fetches origin before a write run; the agent rebases locally (default true)
+  net?: string; // args that give a network = false agent network for one run (orq agent --net), in {net} or at the end
   base_commit?: boolean; // false = can't review a commit base (-b <sha>): orq pick skips it, orq agent uses the branch base (default: true if the agent takes the prompt, false for a tool that ignores it)
   no_review?: string; // regex: matched on the answer's first line (or all of a short one) = "nothing was reviewed" → status=fail, not a verdict
   tui_busy?: string; // regex on the last lines of a -T screen: the agent is still working (subagent, background task)
   no_hook_grace?: number; // seconds a -T screen stays quiet before a turn without its hook is signalled (default 90)
+  list_models?: string; // shell line listing the valid model ids (first word of each line): orq agent refuses a -m not in it
 }
 
 /** Does the agent's command take the prompt (stdin, a file in its folder or a {prompt*} placeholder)? A review tool like revtool does not. */
@@ -79,8 +84,11 @@ export function isCommitBase(repo: string, base: string): boolean {
 }
 
 /** What orq does for a write run in a git repo that the agent itself can't: commit its changes, fetch origin. */
-export const stepIns = (def: Pick<AgentDef, "commit" | "network">, ro: boolean, inGit: boolean) =>
-  ({ commit: !ro && inGit && def.commit === false, fetch: !ro && inGit && def.network === false });
+export const stepIns = (def: Pick<AgentDef, "commit" | "network">, ro: boolean, inGit: boolean, net = false) =>
+  ({ commit: !ro && inGit && def.commit === false, fetch: !ro && inGit && def.network === false && !net });
+
+/** Can the agent reach the network in a run (orq agent --net)? It has it by default, or `net` says how to turn it on. */
+export const canNet = (def: Pick<AgentDef, "network" | "net">) => def.network !== false || Boolean(def.net?.trim());
 
 /** The note added to the prompt so the agent doesn't try what orq does for it. */
 export function stepInNote(s: { commit: boolean; fetch: boolean }): string {
@@ -123,23 +131,26 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
   codex: {
     // Codex treats any .git inside a writable root as read only: the folders a commit needs are granted one by one.
     // Read only: its read-only sandbox doesn't even let jest write its cache, so it runs on a throwaway worktree.
-    run: `codex exec [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write -C {dir} ` +
+    run: `codex exec [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -C {dir} ` +
       `--skip-git-repo-check {mode} ${NOMCP_CODEX} -o {out} -`,
-    resume: `codex exec resume {session} -c model_reasoning_effort={effort:low} ` +
+    resume: `codex exec resume {session} -c model_reasoning_effort={effort:low} {net} ` +
       `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -o {out} -`,
     readonly: "", write: "[--add-dir {gitroots}]", stdin: true, format: "codex", answer: "file", throwaway: true, network: false,
+    // Its sandbox blocks the network (HTTP, VPN); --net lifts only that, the file sandbox stays.
+    net: "-c sandbox_workspace_write.network_access=true",
     // The screen: no approvals (nobody to approve), the same sandbox as exec; notify = end of turn.
-    tui: `codex [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write -a never -C {dir} {mode} ` +
+    tui: `codex [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never -C {dir} {mode} ` +
       `${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
-    tui_resume: `codex resume {session} -c model_reasoning_effort={effort:low} -s workspace-write -a never ` +
+    tui_resume: `codex resume {session} -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never ` +
       `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
     turn_hook: "codex",
   },
   opencode: {
     // Permissions and MCPs off via OPENCODE_CONFIG_CONTENT. Headless has nobody to approve, so write = --auto (only
-    // ever in a worktree) and read only = throwaway worktree with the edit tool denied.
+    // ever in a worktree) and read only = throwaway worktree with the edit tool denied. Each run gets its own database
+    // next to the prefix: runs sharing the default one fail mid-run with "database is locked".
     run: `${OPENCODE} {mode} {prompt_text}`, resume: `${OPENCODE} -s {session} {mode} {prompt_text}`, readonly: "", write: "--auto",
-    format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}" },
+    format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}", OPENCODE_DB: "{prefix}.opencode.db" },
     // The screen: no --auto ("ask" shows up for you); the model and orq's end-of-turn plugin go in the config.
     tui: "opencode --standalone --prompt {prompt_text} {dir}", tui_resume: "opencode --standalone -s {session} --prompt {prompt_text} {dir}",
     turn_hook: "opencode",
@@ -149,7 +160,7 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
     // a run that only had commands denied still counts when the worktree changed (see the antigravity format). The prompt goes in a file in its folder (excluded from git) and -p only says "read it".
     run: `${AGY} {mode} -p {prompt_hint}`, resume: `${AGY} --conversation {session} {mode} -p {prompt_hint}`,
     readonly: "--mode plan", write: "--mode accept-edits --add-dir {gitdir}",
-    format: "antigravity", throwaway: true, prompt_in_dir: true, commit: false,
+    format: "antigravity", throwaway: true, prompt_in_dir: true, commit: false, list_models: "agy models",
   },
   copilot: {
     // Second opinion, always read only: git reads allowed, anything else denied by -p without asking.
@@ -372,4 +383,35 @@ export function argvModel(a: string[]): string | undefined {
   const i = a.findIndex((x) => x === "-m" || x === "--model");
   const v = i >= 0 ? a[i + 1] : a.find((x) => x.startsWith("--model="))?.slice(8);
   return v?.split("/").pop();
+}
+
+/** How long a listing of an agent's models is reused before asking the agent again. */
+const MODELS_TTL_MS = 60 * 60_000;
+
+/** The model ids an agent's `list_models` command lists (first word of each line), cached for an hour; `fresh` skips the
+ *  cache. Undefined when the agent has no such command or it fails: the model is then not checked. */
+export function listModels(name: string, def: Pick<AgentDef, "list_models">, fresh = false): string[] | undefined {
+  if (typeof def.list_models !== "string" || !def.list_models.trim()) return undefined;
+  const f = join(stateDir(), "models", `${name}.txt`);
+  try {
+    if (!fresh && Date.now() - statSync(f).mtimeMs < MODELS_TTL_MS) return readFileSync(f, "utf8").split("\n").filter(Boolean);
+  } catch { /* not cached */ }
+  const r = spawnSync("sh", ["-c", def.list_models], { encoding: "utf8", timeout: 30_000 });
+  if (r.status !== 0) return undefined;
+  const ids = r.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((x) => x && /^[\w.\/:#@-]+$/.test(x) && /[a-z]/i.test(x));
+  if (!ids.length) return undefined;
+  try { mkdirSync(join(stateDir(), "models"), { recursive: true }); writeFileSync(f, `${ids.join("\n")}\n`); } catch { /* best effort */ }
+  return ids;
+}
+
+/** Why `model` can't be used with this agent (not in its `list_models` listing, checked again uncached before refusing),
+ *  or undefined when it can or there is nothing to check against. */
+export function unknownModel(name: string, def: Pick<AgentDef, "list_models">, model: string): string | undefined {
+  if (!model || model === "auto") return undefined;
+  let ids = listModels(name, def);
+  if (!ids || ids.includes(model)) return undefined;
+  ids = listModels(name, def, true); // the agent may have been updated since the cached listing
+  if (!ids || ids.includes(model)) return undefined;
+  return m(`${name} has no model ${model} (from \`${def.list_models}\`): ${ids.join(", ")}. Update the model in [agents.${name}.models.*] or pass another -m. Nothing started.`,
+    `${name} não tem o modelo ${model} (pelo \`${def.list_models}\`): ${ids.join(", ")}. Atualize o modelo em [agents.${name}.models.*] ou passe outro -m. Nada foi iniciado.`);
 }
