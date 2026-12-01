@@ -17,6 +17,7 @@
 //   filter   = "jq -r '.findings[] | ...'" # shell line: gets the answer on stdin, its stdout becomes the answer
 //   no_review = "Nothing to review"       # regex: a match on the answer's first line (or a short answer, 200 chars) = nothing reviewed → status=fail
 //   tui_busy = "esc to interrupt"         # -T on herdr: regex on the screen's last lines = still working, even while herdr shows it idle
+//   list_models = "acme models"           # shell line listing the valid model ids (first word of each line): -m is checked against it
 //   no_hook_grace = 90                    # -T on herdr: seconds quiet (idle, screen and worktree unchanged) before a missing hook is signalled
 //   commit   = false                      # the agent can't run git commit: orq commits a write run's changes for it
 //   network  = false                      # the agent has no network: orq fetches origin before a write run (no fetch/pull/push for it)
@@ -31,10 +32,11 @@
 // stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
 // (the answer on stdin, the session id as an argument).
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
+import { stateDir } from "./paths.js";
 
 export interface AgentDef {
   vendor?: string;
@@ -63,6 +65,7 @@ export interface AgentDef {
   no_review?: string; // regex: matched on the answer's first line (or all of a short one) = "nothing was reviewed" → status=fail, not a verdict
   tui_busy?: string; // regex on the last lines of a -T screen: the agent is still working (subagent, background task)
   no_hook_grace?: number; // seconds a -T screen stays quiet before a turn without its hook is signalled (default 90)
+  list_models?: string; // shell line listing the valid model ids (first word of each line): orq agent refuses a -m not in it
 }
 
 /** Does the agent's command take the prompt (stdin, a file in its folder or a {prompt*} placeholder)? A review tool like revtool does not. */
@@ -150,7 +153,7 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
     // a run that only had commands denied still counts when the worktree changed (see the antigravity format). The prompt goes in a file in its folder (excluded from git) and -p only says "read it".
     run: `${AGY} {mode} -p {prompt_hint}`, resume: `${AGY} --conversation {session} {mode} -p {prompt_hint}`,
     readonly: "--mode plan", write: "--mode accept-edits --add-dir {gitdir}",
-    format: "antigravity", throwaway: true, prompt_in_dir: true, commit: false,
+    format: "antigravity", throwaway: true, prompt_in_dir: true, commit: false, list_models: "agy models",
   },
   copilot: {
     // Second opinion, always read only: git reads allowed, anything else denied by -p without asking.
@@ -373,4 +376,35 @@ export function argvModel(a: string[]): string | undefined {
   const i = a.findIndex((x) => x === "-m" || x === "--model");
   const v = i >= 0 ? a[i + 1] : a.find((x) => x.startsWith("--model="))?.slice(8);
   return v?.split("/").pop();
+}
+
+/** How long a listing of an agent's models is reused before asking the agent again. */
+const MODELS_TTL_MS = 60 * 60_000;
+
+/** The model ids an agent's `list_models` command lists (first word of each line), cached for an hour; `fresh` skips the
+ *  cache. Undefined when the agent has no such command or it fails: the model is then not checked. */
+export function listModels(name: string, def: Pick<AgentDef, "list_models">, fresh = false): string[] | undefined {
+  if (typeof def.list_models !== "string" || !def.list_models.trim()) return undefined;
+  const f = join(stateDir(), "models", `${name}.txt`);
+  try {
+    if (!fresh && Date.now() - statSync(f).mtimeMs < MODELS_TTL_MS) return readFileSync(f, "utf8").split("\n").filter(Boolean);
+  } catch { /* not cached */ }
+  const r = spawnSync("sh", ["-c", def.list_models], { encoding: "utf8", timeout: 30_000 });
+  if (r.status !== 0) return undefined;
+  const ids = r.stdout.split(/\r?\n/).map((l) => l.trim().split(/\s+/)[0]).filter((x) => x && /^[\w.\/:#@-]+$/.test(x) && /[a-z]/i.test(x));
+  if (!ids.length) return undefined;
+  try { mkdirSync(join(stateDir(), "models"), { recursive: true }); writeFileSync(f, `${ids.join("\n")}\n`); } catch { /* best effort */ }
+  return ids;
+}
+
+/** Why `model` can't be used with this agent (not in its `list_models` listing, checked again uncached before refusing),
+ *  or undefined when it can or there is nothing to check against. */
+export function unknownModel(name: string, def: Pick<AgentDef, "list_models">, model: string): string | undefined {
+  if (!model || model === "auto") return undefined;
+  let ids = listModels(name, def);
+  if (!ids || ids.includes(model)) return undefined;
+  ids = listModels(name, def, true); // the agent may have been updated since the cached listing
+  if (!ids || ids.includes(model)) return undefined;
+  return m(`${name} has no model ${model} (from \`${def.list_models}\`): ${ids.join(", ")}. Update the model in [agents.${name}.models.*] or pass another -m. Nothing started.`,
+    `${name} não tem o modelo ${model} (pelo \`${def.list_models}\`): ${ids.join(", ")}. Atualize o modelo em [agents.${name}.models.*] ou passe outro -m. Nada foi iniciado.`);
 }

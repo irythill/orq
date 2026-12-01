@@ -1615,6 +1615,35 @@ test("agent --turn: OpenCode failing by itself is resumed in its open screen, th
   } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); }
 });
 
+test("agent: -m is checked against the agent's list_models (cached, asked again before refusing)", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "ok.mjs"), list = join(root, "models.txt");
+  writeFileSync(tool, "console.log('APPROVED');\n");
+  writeFileSync(list, "lite-1\tLite One\nbig-2\tBig Two\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}' [--model {model}]`, write: false, mem_max: "off", list_models: `cat '${list}'`,
+    models: { review: { default: "lite-1" } } } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  let n = 0;
+  const go = (model: string) => run("agent", "-a", "mtool", "-m", model, "-t", "T", "-d", root, "-o", join(root, "out", `m${++n}`), "-r", "--", join(root, "p.md"));
+  const bad = go("gone-9");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /mtool has no model gone-9 .*lite-1, big-2/);
+  assert.equal(existsSync(join(root, "out", `m${n}.job.json`)), false); // nothing started
+  assert.equal(go("lite-1").status, 0);
+  // The agent got updated: a model missing from the cached listing is looked up again before refusing.
+  writeFileSync(list, "new-3\tNew Three\n");
+  assert.equal(go("new-3").status, 0);
+  assert.match(go("lite-1").stderr, /has no model lite-1 .*: new-3\./);
+  assert.equal(go("auto").status, 0); // auto = the agent's own choice: nothing to check
+  // A failing listing doesn't block the run.
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", list_models: "exit 1" } } }));
+  rmSync(join(env.XDG_STATE_HOME!, "orq", "models"), { recursive: true, force: true });
+  assert.equal(go("whatever").status, 0);
+});
+
 test("agent: {prefix} expands in an agent's env (OpenCode's per-run database)", () => {
   const { root, env, run } = sandbox();
   const tool = join(root, "env.mjs");
