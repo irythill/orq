@@ -6,22 +6,20 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.0] — 2026-12-01
+
 ### Adicionado
 - `orq agent --net` e `orq pick --net` para uma tarefa que precisa de rede (uma API externa, uma VPN). Um novo `agents.<nome>.net` diz como dar rede a um agente `network = false` numa execução (embutido no Codex: `-c sandbox_workspace_write.network_access=true`, o sandbox de arquivos continua); o `orq pick --net` deixa de fora agentes que não conseguem e imprime `--net` para o `orq agent`, que recusa um agente sem como ter rede. Uma review refeita mantém a opção.
+- O `orq agent` confere o `-m` contra a lista de modelos do agente antes de iniciar qualquer coisa: nova linha de shell `agents.<nome>.list_models` (a primeira palavra de cada linha = um id de modelo; embutida no Antigravity como `agy models`), com cache de uma hora e consultada de novo antes de recusar. Um modelo que o agente não tem mais (ex.: depois que uma atualização do `agy` tirou o `gemini-3.8-flash`) é recusado com exit 2 e os ids válidos, em vez de uma execução que falha na hora e conta como review que falhou. Uma listagem que falha não bloqueia a execução.
+- Uma review headless que termina sem veredito (`status=fail`: comando negado pelo Antigravity, resposta vazia, `no-verdict`, sem quota) é refeita automaticamente (#186): o runner refaz o pick do revisor com as mesmas entradas, excluindo todo agente que já falhou, guarda a tentativa que falhou em `<prefixo>.try<n>.*` (o `orq stats` continua contando) e relança no mesmo prefixo, então o `orq wait` e o aviso DONE só trazem o veredito final; o conductor recebe uma linha informativa `[HERDR-AGENT RETRY]`. O `orq pick review` agora imprime `--impl-agent`/`--impl-vendor` e `--level`, que o `orq agent` aceita e usa no novo pick. `policy.review_retry` (padrão 1, `0` = desliga). Sem outro revisor, a falha é reportada como antes.
+- O `orq pick review` põe em pausa um revisor (agente + modelo) cujas últimas `policy.review_fail_streak` (padrão 2) reviews nas últimas `policy.review_fail_hours` (padrão 24) falharam: ele fica de fora, com uma nota no `--explain`, a não ser que ninguém mais possa revisar.
 
 ### Alterado
 - O CI num PR para a `dev` roda só Linux e Windows com Node 24 (os checks obrigatórios ali); a matriz completa (macOS, Node 22 e 26) roda nos PRs para a `main` e em todo push na `dev`, e é obrigatória para o release. O `apt-get` tenta de novo um download que falhou.
 
-## [0.15.0] — 2026-12-01
-
 ### Corrigido
 - Reviews do OpenCode não terminam mais como `no-verdict` quando o próprio OpenCode falha no meio. Cada run do OpenCode tem seu próprio banco (`OPENCODE_DB=<prefixo>.opencode.db`, novo placeholder `{prefix}`): runs em paralelo dividiam um único arquivo SQLite e falhavam com `database is locked`. Na tela (`-T`), o plugin do orq agora passa como a run terminou: uma falha do lado do OpenCode é retomada na mesma sessão digitando um "continue" na tela (até 2 vezes, com um aviso `[ORQ AGENT WARN]`) e depois reportada como `reason=agent-error`, com o erro na resposta; uma run interrompida vira `reason=interrupted`.
 - O `orq agent` sem `-m` roda o modelo configurado para o papel da execução (`[agents.<agente>.models.<papel>]`, pelo `--level`) em vez do padrão da CLI, como o `orq pick` faria. O papel vem do novo `--role`, senão do prefixo (`review*`, `fix*`/`-R`, senão impl). O `<prefix>.job.json` grava o papel, o modelo e o esforço que rodaram (#44).
-
-### Adicionado
-- O `orq agent` confere o `-m` contra a lista de modelos do agente antes de iniciar qualquer coisa: nova linha de shell `agents.<nome>.list_models` (a primeira palavra de cada linha = um id de modelo; embutida no Antigravity como `agy models`), com cache de uma hora e consultada de novo antes de recusar. Um modelo que o agente não tem mais (ex.: depois que uma atualização do `agy` tirou o `gemini-3.8-flash`) é recusado com exit 2 e os ids válidos, em vez de uma execução que falha na hora e conta como review que falhou. Uma listagem que falha não bloqueia a execução.
-- Uma review headless que termina sem veredito (`status=fail`: comando negado pelo Antigravity, resposta vazia, `no-verdict`, sem quota) é refeita automaticamente (#186): o runner refaz o pick do revisor com as mesmas entradas, excluindo todo agente que já falhou, guarda a tentativa que falhou em `<prefixo>.try<n>.*` (o `orq stats` continua contando) e relança no mesmo prefixo, então o `orq wait` e o aviso DONE só trazem o veredito final; o conductor recebe uma linha informativa `[HERDR-AGENT RETRY]`. O `orq pick review` agora imprime `--impl-agent`/`--impl-vendor` e `--level`, que o `orq agent` aceita e usa no novo pick. `policy.review_retry` (padrão 1, `0` = desliga). Sem outro revisor, a falha é reportada como antes.
-- O `orq pick review` põe em pausa um revisor (agente + modelo) cujas últimas `policy.review_fail_streak` (padrão 2) reviews nas últimas `policy.review_fail_hours` (padrão 24) falharam: ele fica de fora, com uma nota no `--explain`, a não ser que ninguém mais possa revisar.
 
 ## [0.14.0] — 2026-11-30
 
