@@ -207,8 +207,10 @@ orq agent $(cat $O/review-<repo>.pick) -b $BASE \
 ```
 `-b $BASE` attaches the diff (`origin/$BASE...HEAD`): always use it. One live review per repo per issue: `orq agent` refuses (exit 3) a `review-<repo>*` prefix while another one for that repo is still running — `orq wait` for it, never start a parallel one. The review prompt works for any reviewer and says
 "the diff is attached; for context, open files with your file-reading tool; don't run lint, tsc or tests (the results
-are in the attached verify)". If the reviewer ends with `status=fail` and no verdict (`reason=empty|no-review|no-verdict` in `.done`, or a
-`jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` and redo it.
+are in the attached verify)". A headless review that ends with no verdict is redone by `orq agent` itself with another
+reviewer on the same prefix (a `[HERDR-AGENT RETRY]` line tells you; no action: keep waiting for that prefix, the failed
+try stays in `<prefix>.try<n>.out.md`). If the DONE line still says `status=fail` and no verdict (`reason=empty|no-review|no-verdict` in `.done`, or a
+`jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` (every agent that failed) and redo it.
 `--exclude-agent` applies **only to redoing that review** (save the new pick to `review-<repo>.pick`); the next
 round reuses whoever gave the verdict. An agent that failed twice in a row with no verdict →
 `orq block <agent> --days 1` and tell the user. If it stopped on a quota limit, use `orq block <agent> --quota` (until

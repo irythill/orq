@@ -171,6 +171,9 @@ issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Bra
 [policy]
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
+review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
+review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
+review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)

@@ -174,6 +174,9 @@ issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Nom
 [policy]
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
+review_retry = 1                         # review headless que termina sem veredito é refeita esse tanto de vezes por outro revisor, no mesmo prefixo (0 = desliga)
+review_fail_streak = 2                   # revisor (agente + modelo) cujas últimas N reviews falharam sai do `orq pick review`
+review_fail_hours = 24                   # … contando só as reviews das últimas N horas, a não ser que ninguém mais possa revisar
 # [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)

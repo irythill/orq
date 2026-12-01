@@ -878,6 +878,77 @@ test("pick: fixed role takes the first usable agent in order, never one outside 
   assert.equal(auto.best?.agent, "opencode"); // claude: same vendor (built-in vendor)
 });
 
+test("pick: a reviewer whose latest reviews all failed cools down, unless nobody else can review (#186)", async () => {
+  const { pick, coolingDown } = await import("./pick.js");
+  const now = Date.now(), h = 3_600_000;
+  const run = (agent: string, model: string, ok: boolean, ago: number) => ({ role: "review", agent, model, ok, at: now - ago * h });
+  const runs = [run("agy", "flash", false, 1), run("agy", "flash", false, 2), run("agy", "flash", true, 3),
+    run("agy", "argon", false, 1), run("agy", "argon", true, 2), run("oc", "m3", false, 30), run("oc", "m3", false, 31),
+    run("agy", "flash", false, 1), { ...run("agy", "flash", false, 1), role: "impl" }];
+  const cool = coolingDown(runs, 2, 24, now);
+  assert.deepEqual([...cool], [["agy\tflash", 3]]); // argon: one failure; oc: failures older than 24 h; impl runs don't count
+  assert.equal(coolingDown(runs, 0, 24, now).size, 0);
+  const agents = { agy: { vendor: "google", models: { review: { default: "flash" } } }, oc: { vendor: "minimax", models: { review: { default: "m3" } } } };
+  const base = { level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], quota: {},
+    cfg: { agents, roles: { reviewer: { pool: ["agy", "oc"] } } }, role: "review" as const, implVendor: "openai" };
+  const r = pick({ ...base, cooling: cool });
+  assert.equal(r.best?.agent, "oc");
+  assert.ok(r.notes.some((n) => /^agy: cooling down: .*flash \(3x\)/.test(n)), r.notes.join("\n"));
+  const alone = pick({ ...base, cooling: cool, exclude: new Set(["oc"]) });
+  assert.equal(alone.best?.agent, "agy"); // the only reviewer left still reviews
+});
+
+test("agent: relaunchArgs drops what a pick decides and keeps the rest, prompt included", async () => {
+  const { relaunchArgs } = await import("./commands/agent.js");
+  assert.deepEqual(relaunchArgs(["-a", "agy", "-m", "flash", "-e", "high", "-c", "work", "--impl-agent", "codex", "--level", "heavy",
+    "-b", "dev", "-t", "T", "-d", "wt", "-o", "o/review-r", "-r", "-i", "x.md", "--", "p.md"]),
+  ["-b", "dev", "-t", "T", "-d", "wt", "-o", "o/review-r", "-r", "-i", "x.md", "--", "p.md"]);
+  assert.deepEqual(relaunchArgs(["-r", "--", "-a"]), ["-r", "--", "-a"]);
+});
+
+test("agent: a review that ends without a verdict is redone by another reviewer on the same prefix (#186)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT", "ORQ_REVIEW_RETRY"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "r");
+  mkdirSync(repo);
+  for (const a of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]])
+    spawnSync("git", ["-C", repo, ...a]);
+  const say = (name: string, text: string) => writeFileSync(join(root, `${name}.mjs`), `console.log(${JSON.stringify(text)});\n`);
+  say("flaky", ""); say("steady", "APPROVED");
+  const tool = (name: string, vendor: string) => ({ run: `'${process.execPath}' '${join(root, `${name}.mjs`)}' {prompt}`, write: false, mem_max: "off", vendor });
+  const config = (policy: object) => writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { flaky: tool("flaky", "a"), steady: tool("steady", "b") }, roles: { reviewer: { pool: ["flaky", "steady"] } }, policy }));
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  config({});
+  // The pick carries the inputs the retry re-picks with.
+  assert.match(run("pick", "review", "--impl-agent", "codex", "--no-record").stdout, /^-a \S+ --impl-agent codex --level medium$/m);
+  assert.match(run("pick", "review", "--impl-vendor", "x", "--level", "heavy", "--no-record").stdout, / --impl-vendor x --level heavy$/m);
+  writeFileSync(join(root, "p.md"), "review\n");
+  const go = (O: string) => {
+    const r = run("agent", "-a", "flaky", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", repo, "-o", O, "-r", "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    return run("wait", "--timeout", "60", O);
+  };
+  const O = join(root, "out", "review-r");
+  const w = go(O);
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.match(w.stdout, /status=ok rc=0/);
+  assert.match(readFileSync(`${O}.out.md`, "utf8"), /APPROVED/);
+  assert.match(readFileSync(`${O}.try1.done`, "utf8"), /status=fail .*reason=empty .*agent=flaky/);
+  assert.equal(JSON.parse(readFileSync(`${O}.job.json`, "utf8")).agent, "steady");
+  // Both fail: one retry, then the failure is reported as usual; with review_retry = 0 there is no retry at all.
+  say("steady", "");
+  const both = join(root, "out", "review-both");
+  assert.equal(go(both).status, 1);
+  assert.ok(existsSync(`${both}.try1.done`) && !existsSync(`${both}.try2.done`));
+  assert.equal(JSON.parse(readFileSync(`${both}.job.json`, "utf8")).agent, "steady");
+  config({ review_retry: 0 });
+  const off = join(root, "out", "review-off");
+  assert.equal(go(off).status, 1);
+  assert.ok(!existsSync(`${off}.try1.done`));
+});
+
 test("pick: priors blend with few observations and exploration is bounded", async () => {
   const { pick } = await import("./pick.js");
   const agents = { a: { models: { impl: { default: "ma" } } }, b: { models: { impl: { default: "mb" } } },
