@@ -20,7 +20,7 @@ import { claudeAccounts } from "../accounts.js";
 import { gateFor } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, unknownModel, expandString, expandTemplate, FORMATS, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
@@ -37,7 +37,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto }
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock]] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock"];
@@ -86,7 +86,7 @@ export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
-  let ro = false, tui = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
+  let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i], v = () => argv[++i] ?? "";
@@ -94,7 +94,7 @@ export async function agent(argv: string[]): Promise<number> {
     if (x === "-a") a = v(); else if (x === "-g") g = v(); else if (x === "-t") t = v(); else if (x === "-d") d = v();
     else if (x === "-o") o = v(); else if (x === "-m") model = v(); else if (x === "-e") effort = v();
     else if (x === "-c") acc = v(); else if (x === "-i") inc.push(resolve(v())); else if (x === "-R") resume = v();
-    else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "-F") force++;
+    else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "--net") net = true; else if (x === "-F") force++;
     else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--role") role = v(); else if (x === "--base-branch") baseBranch = v();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
@@ -117,6 +117,11 @@ export async function agent(argv: string[]): Promise<number> {
     if (conf?.[0]) { model = conf[0]; effort ||= conf[1] ?? ""; }
   }
   if (!ro && def.write === false) { console.error(m(`${a} only runs read only (-r)`, `o ${a} só roda em modo leitura (-r)`)); return 2; }
+  if (net && !canNet(def)) {
+    console.error(m(`--net: ${a} has no network and no way to turn it on (agents.${a}.net): pick another agent (orq pick ... --net). Nothing started.`,
+      `--net: ${a} não tem rede nem como ligá-la (agents.${a}.net): escolha outro agente (orq pick ... --net). Nada foi iniciado.`));
+    return 2;
+  }
   const badModel = unknownModel(a, def, model);
   if (badModel) { console.error(badModel); return 2; }
   if (acc && !def.accounts) { console.error(m(`-c only applies to agents with Claude accounts (claude)`, `-c só vale para agentes com contas Claude (claude)`)); return 2; }
@@ -209,7 +214,7 @@ export async function agent(argv: string[]): Promise<number> {
     if (r.status !== 0) { console.error(m(`could not build the diff ${range}`, `não consegui gerar o diff ${range}`)); return 2; }
     writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
   }
-  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined), note = stepInNote(steps);
+  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net), note = stepInNote(steps);
   if (inc.length || note) {
     let text = readFileSync(P, "utf8") + note;
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
@@ -266,8 +271,10 @@ export async function agent(argv: string[]): Promise<number> {
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
   };
   vars.mode = expandTemplate((ro ? def.readonly : def.write) || "", vars);
+  vars.net = net && def.net ? expandTemplate(def.net, vars) : [];
   const cmd = expandTemplate(tpl, vars);
   if (!tpl.includes("{mode}") && !resume && !tui) cmd.push(...(vars.mode as string[]));
+  if (!tpl.includes("{net}")) cmd.push(...(vars.net as string[]));
   // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.
   const tooBig = argvTooBig(cmd);
   if (tooBig) {
@@ -299,7 +306,7 @@ export async function agent(argv: string[]): Promise<number> {
   const retries = prior ? prior.left : Number(getPath(cfg, "policy.review_retry") ?? 1);
   const retry: Retry | undefined = ro && /^review/i.test(basename(O)) && !tui && !resume && retries > 0 && (implAgent || implVendor)
     ? { cwd: process.cwd(), argv: relaunchArgs(argv), tried: [...(prior?.tried ?? []), a], left: retries,
-      pick: ["review", "--level", level || "medium", ...(implAgent ? ["--impl-agent", implAgent] : ["--impl-vendor", implVendor])],
+      pick: ["review", "--level", level || "medium", ...(implAgent ? ["--impl-agent", implAgent] : ["--impl-vendor", implVendor]), ...(net ? ["--net"] : [])],
       ...(process.env.ORQ_CONDUCTOR_AGENT ? { conductor: process.env.ORQ_CONDUCTOR_AGENT } : {}) }
     : undefined;
   const job: Job = {
