@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq agent` without `-m` runs the model configured for the run's role (`[agents.<agent>.models.<role>]`, by `--level`) instead of the CLI's default, as `orq pick` would. The role comes from the new `--role`, else from the prefix (`review*`, `fix*`/`-R`, otherwise impl). `<prefix>.job.json` records the role, model and effort that ran (#44).
+
 ## [0.14.0] — 2026-11-30
 
 ### Changed

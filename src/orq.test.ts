@@ -1342,6 +1342,37 @@ test("agent + wait: a fake agent from the config runs in the background, wait re
   assert.equal(run("agent", "-a", "nope", "-t", "x", "-d", root, "-o", O, "--", join(root, "p.md")).status, 2);
 });
 
+test("agent: without -m the model configured for the role runs and is recorded in the job (#44)", async () => {
+  const { roleOf } = await import("./commands/agent.js");
+  assert.deepEqual([roleOf("impl-api", false, false), roleOf("impl-api", false, true), roleOf("review-api-2", true, true),
+    roleOf("explore", true, false), roleOf("watchdog-1", true, false)], ["impl", "fix", "review", "review", "watchdog"]);
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log("ANSWER " + process.argv.slice(2).join(","));\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}' [-m {model}] [-e {effort}]`, mem_max: "off",
+    models: { impl: { default: "m-impl@high", heavy: "m-heavy" }, review: { default: "m-rev" } } } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const go = (name: string, ...extra: string[]) => {
+    const O = join(root, "out", name);
+    const r = run("agent", "-a", "fake", "-t", name, "-d", join(root, "w"), "-o", O, ...extra, "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(run("wait", "--timeout", "60", O).status, 0);
+    const j = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+    return [j.role, j.model, j.effort, readFileSync(`${O}.out.md`, "utf8").trim()];
+  };
+  assert.deepEqual(go("impl-a"), ["impl", "m-impl", "high", "ANSWER -m,m-impl,-e,high"]);
+  assert.deepEqual(go("impl-b", "--level", "heavy"), ["impl", "m-heavy", undefined, "ANSWER -m,m-heavy"]);
+  assert.deepEqual(go("impl-c", "-m", "mine", "-e", "low"), ["impl", "mine", "low", "ANSWER -m,mine,-e,low"]);
+  assert.deepEqual(go("x", "--role", "review"), ["review", "m-rev", undefined, "ANSWER -m,m-rev"]);
+  assert.deepEqual(go("impl-d", "-m", "auto"), ["impl", undefined, undefined, "ANSWER"]);
+  assert.equal(run("agent", "-a", "fake", "-t", "x", "-d", join(root, "w"), "-o", join(root, "out", "y"), "--role", "nope", "--", join(root, "p.md")).status, 2);
+});
+
 test("agent: a review tool gets {base}, exits 1 on findings (ok_exit) and its output goes through the filter", () => {
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];

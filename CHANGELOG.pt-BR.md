@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- O `orq agent` sem `-m` roda o modelo configurado para o papel da execução (`[agents.<agente>.models.<papel>]`, pelo `--level`) em vez do padrão da CLI, como o `orq pick` faria. O papel vem do novo `--role`, senão do prefixo (`review*`, `fix*`/`-R`, senão impl). O `<prefix>.job.json` grava o papel, o modelo e o esforço que rodaram (#44).
+
 ## [0.14.0] — 2026-11-30
 
 ### Alterado
