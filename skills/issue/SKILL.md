@@ -157,6 +157,7 @@ orq agent $(cat $O/impl-<repo>.pick) -g <group> -t "<ID> impl <repo>" -d $WT -o 
 - The Claude account (`-c`) already comes from `orq pick` (one under the limit whose pace stays within it, then the least used).
 - Full final answer in `$O/impl-<repo>.out.md`; log in `.log`; the agent's session id in `.id`.
 - An agent without network (`network = false`, e.g. Codex): `orq agent` runs `git fetch origin` before a write run, so it can rebase locally. Push/PR: yours (step 7).
+- **Task needs the network** (an external API, a VPN, downloading something): pass `--net` to `orq pick` (it leaves out agents that can't get it and prints `--net` for `orq agent`, which turns it on, e.g. Codex's sandbox network). Decide it before dispatching, not after the child fails.
 - `orq agent` returns immediately (no need to background it); the child's pane is in `<prefix>.pane`
   (to peek: `<prefix>.log`; in herdr, `herdr pane read $(cat <prefix>.pane) --source recent`).
 - **No baseline in the issue flow:** don't run `orq baseline` before dispatching (the base moves with every merge and

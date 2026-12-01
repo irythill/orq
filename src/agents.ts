@@ -21,12 +21,13 @@
 //   no_hook_grace = 90                    # -T on herdr: seconds quiet (idle, screen and worktree unchanged) before a missing hook is signalled
 //   commit   = false                      # the agent can't run git commit: orq commits a write run's changes for it
 //   network  = false                      # the agent has no network: orq fetches origin before a write run (no fetch/pull/push for it)
+//   net      = "--allow-network"          # how to give it network for one run (orq agent --net): goes in {net}, else at the end
 //   base_commit = false                   # can't review `-b <commit>` (diffs against origin/<base> itself): pick skips it, agent falls back to the branch base (default: follows usesPrompt: true if the agent takes the prompt, false for a tool that ignores it)
 //
 // Templates: words split on spaces ('...' or "..." keep spaces). {name} or {name:default}; a [group] is dropped when
 // any placeholder in it is empty, and repeated for a list placeholder ({gitroots}). Placeholders: prompt (file),
 // prompt_text, prompt_hint, prefix (-o), out (answer file), dir (where the agent runs), repo (-d), base (-b), model, effort, session, gitdir,
-// gitroots, gitroots_json, opencode_config, title, mode; in tui templates also the end-of-turn hook as hook_cmd (a
+// gitroots, gitroots_json, opencode_config, title, mode, net; in tui templates also the end-of-turn hook as hook_cmd (a
 // shell line), hook_json (an argv array, Codex's notify) and hook_settings (Claude's --settings).
 // The hook (`orq agent --turn <job> <turn_hook>`) reads the turn in the agent's own shape: claude (Stop hook JSON on
 // stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
@@ -61,6 +62,7 @@ export interface AgentDef {
   filter?: string; // shell line run on the answer (stdin → stdout), e.g. a tool's JSON → [blocker]/[suggestion]
   commit?: boolean; // false = orq commits a write run's changes itself (default true)
   network?: boolean; // false = orq fetches origin before a write run; the agent rebases locally (default true)
+  net?: string; // args that give a network = false agent network for one run (orq agent --net), in {net} or at the end
   base_commit?: boolean; // false = can't review a commit base (-b <sha>): orq pick skips it, orq agent uses the branch base (default: true if the agent takes the prompt, false for a tool that ignores it)
   no_review?: string; // regex: matched on the answer's first line (or all of a short one) = "nothing was reviewed" → status=fail, not a verdict
   tui_busy?: string; // regex on the last lines of a -T screen: the agent is still working (subagent, background task)
@@ -82,8 +84,11 @@ export function isCommitBase(repo: string, base: string): boolean {
 }
 
 /** What orq does for a write run in a git repo that the agent itself can't: commit its changes, fetch origin. */
-export const stepIns = (def: Pick<AgentDef, "commit" | "network">, ro: boolean, inGit: boolean) =>
-  ({ commit: !ro && inGit && def.commit === false, fetch: !ro && inGit && def.network === false });
+export const stepIns = (def: Pick<AgentDef, "commit" | "network">, ro: boolean, inGit: boolean, net = false) =>
+  ({ commit: !ro && inGit && def.commit === false, fetch: !ro && inGit && def.network === false && !net });
+
+/** Can the agent reach the network in a run (orq agent --net)? It has it by default, or `net` says how to turn it on. */
+export const canNet = (def: Pick<AgentDef, "network" | "net">) => def.network !== false || Boolean(def.net?.trim());
 
 /** The note added to the prompt so the agent doesn't try what orq does for it. */
 export function stepInNote(s: { commit: boolean; fetch: boolean }): string {
@@ -126,15 +131,17 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
   codex: {
     // Codex treats any .git inside a writable root as read only: the folders a commit needs are granted one by one.
     // Read only: its read-only sandbox doesn't even let jest write its cache, so it runs on a throwaway worktree.
-    run: `codex exec [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write -C {dir} ` +
+    run: `codex exec [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -C {dir} ` +
       `--skip-git-repo-check {mode} ${NOMCP_CODEX} -o {out} -`,
-    resume: `codex exec resume {session} -c model_reasoning_effort={effort:low} ` +
+    resume: `codex exec resume {session} -c model_reasoning_effort={effort:low} {net} ` +
       `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -o {out} -`,
     readonly: "", write: "[--add-dir {gitroots}]", stdin: true, format: "codex", answer: "file", throwaway: true, network: false,
+    // Its sandbox blocks the network (HTTP, VPN); --net lifts only that, the file sandbox stays.
+    net: "-c sandbox_workspace_write.network_access=true",
     // The screen: no approvals (nobody to approve), the same sandbox as exec; notify = end of turn.
-    tui: `codex [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write -a never -C {dir} {mode} ` +
+    tui: `codex [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never -C {dir} {mode} ` +
       `${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
-    tui_resume: `codex resume {session} -c model_reasoning_effort={effort:low} -s workspace-write -a never ` +
+    tui_resume: `codex resume {session} -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never ` +
       `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
     turn_hook: "codex",
   },

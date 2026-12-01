@@ -878,6 +878,20 @@ test("pick: fixed role takes the first usable agent in order, never one outside 
   assert.equal(auto.best?.agent, "opencode"); // claude: same vendor (built-in vendor)
 });
 
+test("pick --net: an agent without network and no way to turn it on is out; codex can (net built in)", async () => {
+  const { pick } = await import("./pick.js");
+  const agents = {
+    codex: { models: { impl: { default: "gpt-6-sol@low" } } },
+    offline: { run: "offline {prompt}", network: false, models: { impl: { default: "x" } } },
+  };
+  const base = { level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], quota: {} };
+  const cfg = { agents, roles: { primary: { agent: "offline", fallback: ["codex"] } } };
+  assert.equal(pick({ ...base, cfg, role: "impl" }).best?.agent, "offline");
+  const r = pick({ ...base, cfg, role: "impl", net: true });
+  assert.equal(r.best?.agent, "codex");
+  assert.match(r.notes.join("\n"), /offline: no network/);
+});
+
 test("pick: a reviewer whose latest reviews all failed cools down, unless nobody else can review (#186)", async () => {
   const { pick, coolingDown } = await import("./pick.js");
   const now = Date.now(), h = 3_600_000;
@@ -1673,6 +1687,45 @@ test("agent: -m is checked against the agent's list_models (cached, asked again 
     run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", list_models: "exit 1" } } }));
   rmSync(join(env.XDG_STATE_HOME!, "orq", "models"), { recursive: true, force: true });
   assert.equal(go("whatever").status, 0);
+});
+
+test("agent --net: an agent without network gets its net args (in {net} or at the end); one that can't is refused", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "args.mjs");
+  writeFileSync(tool, "console.log('ARGS ' + process.argv.slice(2).join(' '));\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  const t = (extra: object) => ({ write: false, mem_max: "off", network: false, ...extra });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    slot: t({ run: `'${process.execPath}' '${tool}' first {net} last`, net: "--online yes" }),
+    tail: t({ run: `'${process.execPath}' '${tool}' first`, net: "--online" }),
+    off: t({ run: `'${process.execPath}' '${tool}'` }) } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  let n = 0;
+  const go = (a: string, ...flags: string[]) => {
+    const O = join(root, "out", `n${++n}`);
+    const r = run("agent", "-a", a, "-t", "T", "-d", root, "-o", O, "-r", ...flags, "--", join(root, "p.md"));
+    if (r.status !== 0) return r;
+    assert.equal(run("wait", "--timeout", "60", O).status, 0);
+    return { ...r, answer: readFileSync(`${O}.out.md`, "utf8").trim() };
+  };
+  assert.equal((go("slot", "--net") as { answer: string }).answer, "ARGS first --online yes last");
+  assert.equal((go("slot") as { answer: string }).answer, "ARGS first last");
+  assert.equal((go("tail", "--net") as { answer: string }).answer, "ARGS first --online");
+  const refused = go("off", "--net");
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /--net: off has no network/);
+});
+
+test("codex --net: every template turns on the sandbox's network, and only with --net", async () => {
+  const { BUILTIN_AGENTS, canNet, expandTemplate } = await import("./agents.js");
+  const c = BUILTIN_AGENTS.codex;
+  assert.ok(canNet(c));
+  const on = expandTemplate(c.net!, {});
+  const v = { mode: [], session: "s", dir: "/d", out: "/o", model: "", effort: "", gitroots: [], gitroots_json: "[]", hook_json: "[]", prompt_text: "p" };
+  for (const tpl of [c.run, c.resume!, c.tui!, c.tui_resume!]) {
+    assert.match(expandTemplate(tpl, { ...v, net: on }).join(" "), /-c sandbox_workspace_write\.network_access=true/, tpl);
+    assert.doesNotMatch(expandTemplate(tpl, { ...v, net: [] }).join(" "), /network_access/);
+  }
 });
 
 test("agent: {prefix} expands in an agent's env (OpenCode's per-run database)", () => {

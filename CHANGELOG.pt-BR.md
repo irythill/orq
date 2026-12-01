@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq agent --net` e `orq pick --net` para uma tarefa que precisa de rede (uma API externa, uma VPN). Um novo `agents.<nome>.net` diz como dar rede a um agente `network = false` numa execução (embutido no Codex: `-c sandbox_workspace_write.network_access=true`, o sandbox de arquivos continua); o `orq pick --net` deixa de fora agentes que não conseguem e imprime `--net` para o `orq agent`, que recusa um agente sem como ter rede. Uma review refeita mantém a opção.
+
 ## [0.15.0] — 2026-12-01
 
 ### Corrigido

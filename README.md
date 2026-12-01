@@ -48,7 +48,7 @@ You ── "/issue DEMO-123" ──► conductor (any agent CLI, in any terminal
 | Agent | CLI | Possible roles | Notes |
 |---|---|---|---|
 | Claude Code | `claude` | conductor, implement, review | several accounts (`claude-accounts`); Claude as conductor |
-| Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); quota from its session files (the free plan's 30-day window included) |
+| Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); `--net` turns the sandbox's network on for one run; quota from its session files (the free plan's 30-day window included) |
 | OpenCode | `opencode` | conductor, implement, review | any provider (e.g. MiniMax); on MiniMax, quota from the Token Plan API with your key |
 | Antigravity | `agy` | review (implement with an allowlist) | headless denies commands outside its allowlist: it reviews by reading the attached diff; it can't commit, so orq commits its write runs (`commit = false`). For implementers, start with [`examples/agy-impl.json`](examples/agy-impl.json); its broad rules and limits are documented there. |
 | GitHub Copilot | `copilot` | second opinion | small allowances on some plans: occasional use |
@@ -157,6 +157,7 @@ ok_exit = [0, 1]                         # exit 1 = findings, still a verdict
 no_review = "Nothing to review"          # matched on the answer's first line (or a short answer): not a verdict, status=fail
 # commit = false                         # can't git commit: orq commits a write run's changes
 # network = false                        # no network: orq fetches origin before a write run
+# net = "--allow-network"               # how to give it network for one run (orq agent --net / orq pick --net); in {net} or at the end
 # base_commit = false                    # can't review `-b <sha>` (default for a tool): pick skips it on a round delta, agent falls back to the branch base
 # filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
 # list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it (antigravity: `agy models`)

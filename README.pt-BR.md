@@ -50,7 +50,7 @@ You ── "/issue DEMO-123" ──► conductor (any agent CLI, in any terminal
 | Agente | CLI | Papéis possíveis | Observações |
 |---|---|---|---|
 | Claude Code | `claude` | conductor, implement, review | várias contas (`claude-accounts`); Claude como conductor |
-| Codex | `codex` | conductor, implement, review | sandbox sem rede: o orq roda o `git fetch` antes de uma execução de escrita (`network = false`); cota lida dos arquivos de sessão (inclusive a janela de 30 dias do plano free) |
+| Codex | `codex` | conductor, implement, review | sandbox sem rede: o orq roda o `git fetch` antes de uma execução de escrita (`network = false`); `--net` liga a rede do sandbox numa execução; cota lida dos arquivos de sessão (inclusive a janela de 30 dias do plano free) |
 | OpenCode | `opencode` | conductor, implement, review | qualquer provider (ex.: MiniMax); na MiniMax, cota pela API do Token Plan com a sua chave |
 | Antigravity | `agy` | review (implement com allowlist) | em modo headless nega comandos fora da allowlist: faz a review lendo o diff anexado; não consegue commitar, então o orq commita as execuções de escrita dele (`commit = false`). Para implementadores, comece por [`examples/agy-impl.json`](examples/agy-impl.json); as regras amplas e os limites estão documentados lá. |
 | GitHub Copilot | `copilot` | segunda opinião | cota pequena em alguns planos: uso ocasional |
@@ -160,6 +160,7 @@ ok_exit = [0, 1]                         # exit 1 = findings, still a verdict
 no_review = "Nothing to review"          # matched on the answer's first line (or a short answer): not a verdict, status=fail
 # commit = false                         # can't git commit: orq commits a write run's changes
 # network = false                        # no network: orq fetches origin before a write run
+# net = "--allow-network"               # how to give it network for one run (orq agent --net / orq pick --net); in {net} or at the end
 # base_commit = false                    # can't review `-b <sha>` (default for a tool): pick skips it on a round delta, agent falls back to the branch base
 # filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
 # list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it (antigravity: `agy models`)

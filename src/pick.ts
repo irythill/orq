@@ -19,7 +19,7 @@
 // can't be projected) ÷ that window's pick limit; × weights.shared on accounts shared with the conductors (agents.<name>.shared,
 // true or a list of accounts; default: the conductor's agent). scarcity = (min(pressure, 2) ÷ 2)², so it stays near 0 for
 // a quiet account and reaches 1 at twice the limit. An agent with several accounts takes the least scarce one.
-import { agentDef, baseCommit, usesPrompt } from "./agents.js";
+import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
 import { humanReset } from "./quota.js";
@@ -36,6 +36,7 @@ export type WindowMap = Record<string, { five?: number; week?: number; resetFive
 
 export interface PickInput {
   commitBase?: boolean; // the review base is a commit (a round delta): agents with base_commit = false are out
+  net?: boolean; // the task needs the network (an API, a VPN): agents that can't get it (network = false, no net) are out
   cfg: Obj; role: PickRole; level: string; implVendor?: string; implAgent?: string; exclude: Set<string>;
   reviewAgents?: Set<string> /* watchdog: the agents that reviewed the issue */;
   missing?: Map<string, string> /* agent → why its CLI does not resolve */;
@@ -169,6 +170,11 @@ function takesBaseCommit(cfg: Obj, name: string): boolean {
   try { return baseCommit(agentDef(cfg, name)); } catch { return false; }
 }
 
+/** The merged definition (built-in + config) can reach the network in a run; an agent that can't be resolved can't. */
+function takesNet(cfg: Obj, name: string): boolean {
+  try { return canNet(agentDef(cfg, name)); } catch { return false; }
+}
+
 /** The merged definition (built-in + config) takes a prompt; an agent that can't be resolved doesn't. */
 function takesPrompt(cfg: Obj, name: string): boolean {
   try { return usesPrompt(agentDef(cfg, name)); } catch { return false; }
@@ -269,6 +275,7 @@ function pickOnce(inp: PickInput): PickResult {
     if (role === "review" && inp.commitBase && !takesBaseCommit(cfg, name)) {
       out(name, m("can't review a commit base (base_commit = false)", "não revisa uma base que é commit (base_commit = false)")); continue;
     }
+    if (inp.net && !takesNet(cfg, name)) { out(name, m("no network (network = false, no net)", "sem rede (network = false, sem net)")); continue; }
     if (role === "watchdog" && !takesPrompt(cfg, name)) { out(name, m("ignores prompts (a review tool)", "ignora prompts (ferramenta de revisão)")); continue; }
     const configured = modelsFor(a, role, level);
     if (!configured) { out(name, m(`no model for ${role}/${level}`, `sem modelo para ${role}/${level}`)); continue; }
