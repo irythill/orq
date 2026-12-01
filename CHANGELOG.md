@@ -9,6 +9,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ### Added
 - `orq agent --net` and `orq pick --net` for a task that needs the network (an external API, a VPN). A new `agents.<name>.net` says how to give a `network = false` agent network for one run (built in for Codex: `-c sandbox_workspace_write.network_access=true`, the file sandbox stays); `orq pick --net` leaves out agents that can't get it and prints `--net` for `orq agent`, which refuses an agent with no way to get it. A redone review keeps it.
 
+## [0.15.0] — 2026-12-01
+
 ### Fixed
 - OpenCode reviews no longer end as `no-verdict` when OpenCode itself fails mid-run. Each OpenCode run gets its own database (`OPENCODE_DB=<prefix>.opencode.db`, new `{prefix}` placeholder): parallel runs used to share one SQLite file and fail with `database is locked`. On the screen (`-T`), orq's plugin now passes how the run ended: a failure on OpenCode's side is resumed in the same session by typing a "continue" into the screen (up to 2 times, with an `[ORQ AGENT WARN]` notice), then reported as `reason=agent-error` with the error in the answer; an interrupted run is `reason=interrupted`.
 - `orq agent` without `-m` runs the model configured for the run's role (`[agents.<agent>.models.<role>]`, by `--level`) instead of the CLI's default, as `orq pick` would. The role comes from the new `--role`, else from the prefix (`review*`, `fix*`/`-R`, otherwise impl). `<prefix>.job.json` records the role, model and effort that ran (#44).
