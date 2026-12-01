@@ -1583,6 +1583,18 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
   turn(undefined, "opencode", "ses_4", join(root, "turn.md"));
   check("done D", "ses_4");
   assert.equal(existsSync(join(root, "turn.md")), false);
+  // OpenCode failing by itself is not a review without a verdict: with no screen to resume in, it is reported as such.
+  writeFileSync(join(root, "turn.md"), "I'll start by reading the files.");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "failed", "database is locked");
+  check("I'll start by reading the files.\n\n[orq] OpenCode stopped with an error before finishing: database is locked\n", "ses_4", "fail");
+  assert.match(readFileSync(`${O}.done`, "utf8"), / reason=agent-error /);
+  writeFileSync(join(root, "turn.md"), "half");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "interrupted");
+  check("half", "ses_4", "fail");
+  assert.match(readFileSync(`${O}.done`, "utf8"), / reason=interrupted /);
+  writeFileSync(join(root, "turn.md"), "done E");
+  turn(undefined, "opencode", "ses_4", join(root, "turn.md"), "succeeded", "");
+  check("done E", "ses_4");
   turn("  \n", "text", "s5"); // a blank answer is a failure
   check("  \n", "s5", "fail");
   assert.equal(turn(undefined, "codex", "not json").status, 0); // never fails the agent
@@ -1598,6 +1610,85 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
 });
 
 const hasTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
+test("agent --turn: OpenCode failing by itself is resumed in its open screen, then reported once the resumes are used up", { skip: !hasTmux && "no tmux" }, () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const sock = join(root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "200", "-y", "30", "cat"], { env }).status, 0);
+  try {
+    Object.assign(env, { TMUX: `${sock},0,0` });
+    const pane = spawnSync("tmux", ["display-message", "-p", "-t", "t", "#{pane_id}"], { env, encoding: "utf8" }).stdout.trim();
+    const O = join(root, "t"), job = `${O}.job.json`, f = join(root, "turn.md");
+    writeFileSync(job, JSON.stringify({ prefix: O, agent: "opencode", title: "T", parent: "", review: true }));
+    writeFileSync(`${O}.pane`, `tmux:${pane}\n`);
+    // A pane whose runner is gone (e.g. a kept tab now holding a shell) never gets the text: the failure is reported.
+    writeFileSync(`${O}.pid`, "999999999");
+    writeFileSync(f, "x");
+    spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "boom"], { env });
+    assert.match(readFileSync(`${O}.done`, "utf8"), /reason=agent-error/);
+    assert.equal(existsSync(`${O}.resumes`), false);
+    rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+    writeFileSync(`${O}.pid`, String(process.pid)); // the runner: alive
+    const fail = () => {
+      writeFileSync(f, "I'll start by reading the files.");
+      return spawnSync(process.execPath, [CLI, "agent", "--turn", job, "opencode", "ses_1", f, "failed", "database is locked"], { env, encoding: "utf8" });
+    };
+    for (const n of [1, 2]) {
+      assert.equal(fail().status, 0);
+      assert.equal(existsSync(`${O}.done`), false, `resume ${n} must not end the run`);
+      assert.equal(readFileSync(`${O}.resumes`, "utf8").trim().split("\n").length, n);
+    }
+    const screen = spawnSync("tmux", ["capture-pane", "-p", "-t", pane], { env, encoding: "utf8" }).stdout;
+    assert.match(screen, /Continue the task from where you stopped/);
+    fail();
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=0 reason=agent-error /);
+    assert.match(readFileSync(`${O}.out.md`, "utf8"), /database is locked/);
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); }
+});
+
+test("agent: -m is checked against the agent's list_models (cached, asked again before refusing)", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "ok.mjs"), list = join(root, "models.txt");
+  writeFileSync(tool, "console.log('APPROVED');\n");
+  writeFileSync(list, "lite-1\tLite One\nbig-2\tBig Two\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}' [--model {model}]`, write: false, mem_max: "off", list_models: `cat '${list}'`,
+    models: { review: { default: "lite-1" } } } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  let n = 0;
+  const go = (model: string) => run("agent", "-a", "mtool", "-m", model, "-t", "T", "-d", root, "-o", join(root, "out", `m${++n}`), "-r", "--", join(root, "p.md"));
+  const bad = go("gone-9");
+  assert.equal(bad.status, 2);
+  assert.match(bad.stderr, /mtool has no model gone-9 .*lite-1, big-2/);
+  assert.equal(existsSync(join(root, "out", `m${n}.job.json`)), false); // nothing started
+  assert.equal(go("lite-1").status, 0);
+  // The agent got updated: a model missing from the cached listing is looked up again before refusing.
+  writeFileSync(list, "new-3\tNew Three\n");
+  assert.equal(go("new-3").status, 0);
+  assert.match(go("lite-1").stderr, /has no model lite-1 .*: new-3\./);
+  assert.equal(go("auto").status, 0); // auto = the agent's own choice: nothing to check
+  // A failing listing doesn't block the run.
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { mtool: {
+    run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", list_models: "exit 1" } } }));
+  rmSync(join(env.XDG_STATE_HOME!, "orq", "models"), { recursive: true, force: true });
+  assert.equal(go("whatever").status, 0);
+});
+
+test("agent: {prefix} expands in an agent's env (OpenCode's per-run database)", () => {
+  const { root, env, run } = sandbox();
+  const tool = join(root, "env.mjs");
+  writeFileSync(tool, "console.log('DB=' + process.env.X_DB);\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { envtool: {
+    run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off", env: { X_DB: "{prefix}.opencode.db" } } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  const O = join(root, "out", "e");
+  const r = run("agent", "-a", "envtool", "-t", "T", "-d", root, "-o", O, "-r", "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal(readFileSync(`${O}.out.md`, "utf8").trim(), `DB=${O}.opencode.db`);
+});
 test("agent -T: a fake screen agent in tmux answers each turn; -R types the follow-up into the open screen", { skip: !hasTmux && "no tmux" }, async () => {
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "AGENT", "HERDR_AGENT_TUI"]) delete (env as Record<string, string | undefined>)[k];

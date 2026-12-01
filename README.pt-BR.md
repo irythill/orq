@@ -162,6 +162,7 @@ no_review = "Nothing to review"          # matched on the answer's first line (o
 # network = false                        # no network: orq fetches origin before a write run
 # base_commit = false                    # can't review `-b <sha>` (default for a tool): pick skips it on a round delta, agent falls back to the branch base
 # filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
+# list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it (antigravity: `agy models`)
 
 [conductor]
 handoff_at = 85                          # % da janela → o orq handoff move o conductor para outra conta
