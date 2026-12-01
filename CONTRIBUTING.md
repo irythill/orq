@@ -13,11 +13,11 @@
 - Comments: JSDoc on modules and important functions; inline comments only where the code is hard to follow.
 
 ## CI
-`ci` runs on every pull request and on pushes to `dev` and `main`: build, tests and an install from the packed tarball.
+`ci` runs on every pull request: build, tests and an install from the packed tarball.
 - A PR into `dev` runs Linux and Windows on Node 24; those two checks and `title` are required to merge.
-- A PR into `main`, a push to `dev` or `main` and a dispatch run the full matrix: Linux and Windows on Node 22, 24 and
-  26, macOS on Node 24. Every job of it, plus `version`, is required to merge into `main`, so a break on another OS
-  or Node version shows on `dev` right after the merge and blocks the release until fixed.
+- A PR into `main` and a dispatch run the full matrix: Linux and Windows on Node 22, 24 and 26, macOS on Node 24.
+  Every job of it, plus `version`, is required to merge into `main`. The `dev → main` PR is updated on every push to
+  `dev`, so a break on another OS or Node version shows there right after a merge and blocks the release until fixed.
 
 A PR title that isn't a Conventional Commit fails `title`.
 
