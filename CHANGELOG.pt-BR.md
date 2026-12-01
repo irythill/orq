@@ -10,6 +10,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 - Uma review headless que termina sem veredito (`status=fail`: comando negado pelo Antigravity, resposta vazia, `no-verdict`, sem quota) é refeita automaticamente (#186): o runner refaz o pick do revisor com as mesmas entradas, excluindo todo agente que já falhou, guarda a tentativa que falhou em `<prefixo>.try<n>.*` (o `orq stats` continua contando) e relança no mesmo prefixo, então o `orq wait` e o aviso DONE só trazem o veredito final; o conductor recebe uma linha informativa `[HERDR-AGENT RETRY]`. O `orq pick review` agora imprime `--impl-agent`/`--impl-vendor` e `--level`, que o `orq agent` aceita e usa no novo pick. `policy.review_retry` (padrão 1, `0` = desliga). Sem outro revisor, a falha é reportada como antes.
 - O `orq pick review` põe em pausa um revisor (agente + modelo) cujas últimas `policy.review_fail_streak` (padrão 2) reviews nas últimas `policy.review_fail_hours` (padrão 24) falharam: ele fica de fora, com uma nota no `--explain`, a não ser que ninguém mais possa revisar.
 
+### Corrigido
+- O `orq agent` sem `-m` roda o modelo configurado para o papel da execução (`[agents.<agente>.models.<papel>]`, pelo `--level`) em vez do padrão da CLI, como o `orq pick` faria. O papel vem do novo `--role`, senão do prefixo (`review*`, `fix*`/`-R`, senão impl). O `<prefix>.job.json` grava o papel, o modelo e o esforço que rodaram (#44).
+
 ## [0.14.0] — 2026-11-30
 
 ### Alterado

@@ -10,6 +10,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 - A headless review that ends without a verdict (`status=fail`: an Antigravity command denied, an empty answer, `no-verdict`, out of quota) is redone automatically (#186): the runner re-picks the reviewer with the same inputs, excluding every agent that already failed, keeps the failed try as `<prefix>.try<n>.*` (still counted by `orq stats`) and relaunches on the same prefix, so `orq wait` and the DONE notice only carry the final verdict; the conductor gets an informational `[HERDR-AGENT RETRY]` line. `orq pick review` now prints `--impl-agent`/`--impl-vendor` and `--level`, which `orq agent` accepts and uses for the re-pick. `policy.review_retry` (default 1, `0` = off). With no other reviewer, the failure is reported as before.
 - `orq pick review` cools down a reviewer (agent + model) whose last `policy.review_fail_streak` (default 2) reviews in the last `policy.review_fail_hours` (default 24) all failed: it is left out, with a note in `--explain`, unless nobody else can review.
 
+### Fixed
+- `orq agent` without `-m` runs the model configured for the run's role (`[agents.<agent>.models.<role>]`, by `--level`) instead of the CLI's default, as `orq pick` would. The role comes from the new `--role`, else from the prefix (`review*`, `fix*`/`-R`, otherwise impl). `<prefix>.job.json` records the role, model and effort that ran (#44).
+
 ## [0.14.0] — 2026-11-30
 
 ### Changed
