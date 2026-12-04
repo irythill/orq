@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.2] — 2026-12-04
+
 ### Corrigido
 - O `orq stats` conta tokens das execuções de tela do Claude (`-T`): elas não deixam stream, então os tokens vêm da
   transcrição da sessão e dos subagentes, só as mensagens dentro da execução. O eixo de economia do `orq pick` agora

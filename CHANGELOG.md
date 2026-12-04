@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.15.2] — 2026-12-04
+
 ### Fixed
 - `orq stats` counts tokens for Claude screen runs (`-T`): they leave no stream, so the tokens come from the session
   transcript and its subagents, only the messages within the run. `orq pick`'s economy axis now measures Claude instead
