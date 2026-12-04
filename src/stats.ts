@@ -6,6 +6,9 @@
 // Agent and model come from the job (<prefix>.job.json argv), then the pick (<prefix>.pick), then the log; a tool
 // without models (a review CLI) has model "-". Time runs to the first turn on a screen run (<prefix>.turns): later
 // turns wait on a person. Killed runs and older screen runs without .turns are counted but left out of the time median.
+// A run starts at its .run.sh's mtime (a follow-up typed into an open screen touches it); a resumed prefix keeps its
+// earlier turns in .turns, so the time runs to the first turn after that start. Claude's screen runs leave no stream:
+// their tokens come from the session transcript (and its subagents), counting only the messages within the run.
 // Looping (implementer, per issue): the issue's rounds (src/rounds.ts) hit max_rounds or repeated a heavy finding, or
 // needed a watchdog diagnosis. Hallucination: an implementer whose answer says the tests pass while `orq verify` of the
 // same commit has new failures, or whose answer names repo files that don't exist (<prefix>.refs, written by orq agent);
@@ -13,10 +16,11 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { argvModel, tokenize } from "./agents.js";
 import { doneStatus } from "./process.js";
 import { collectRounds, parseFindings, readInvalid } from "./rounds.js";
+import { claudeTranscript } from "./run-guard.js";
 
 export interface Run {
   issue: string; name: string; agent: string; model: string; role: string; ok: boolean;
@@ -115,6 +119,35 @@ export function tokens(agent: string, log: string, sid = ""): [number, number] {
   return [neu, tot];
 }
 
+/** [new, total] of the Claude messages in a transcript stamped within [from, to] (ms). The transcript repeats a message
+ *  per content block with the same usage: each message id counts once. */
+export function transcriptTokens(text: string, from: number, to: number): [number, number] {
+  const seen = new Set<string>();
+  let neu = 0, tot = 0;
+  for (const line of text.split("\n")) {
+    if (!line.includes('"usage"')) continue;
+    let e: any;
+    try { e = JSON.parse(line); } catch { continue; }
+    const u = e.type === "assistant" ? e.message?.usage : undefined, t = Date.parse(e.timestamp ?? "");
+    if (!u || !(t >= from && t <= to)) continue;
+    const id = e.message.id ?? e.uuid;
+    if (id) { if (seen.has(id)) continue; seen.add(id); }
+    const n = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
+    neu += n; tot += n + (u.cache_read_input_tokens ?? 0);
+  }
+  return [neu, tot];
+}
+
+/** The transcript files of a Claude session: the session's own and its subagents'. */
+function claudeFiles(cdir: string, sid: string): string[] {
+  const f = claudeTranscript(cdir, sid);
+  if (!f) return [];
+  const sub = join(dirname(f), sid, "subagents");
+  let extra: string[] = [];
+  try { extra = readdirSync(sub).filter((x) => x.endsWith(".jsonl")).map((x) => join(sub, x)); } catch { /* none */ }
+  return [f, ...extra];
+}
+
 /** Does an answer say the tests pass? (A child is told not to run them, so the claim is either false or unchecked.) */
 export function claimsPass(text: string): boolean {
   return text.split("\n").some((l) => /\b(?:tests?|specs?|test suite|jest|vitest|testes?)\b[^.\n]{0,40}?\b(?:pass(?:es|ed|ing)?|green|succeed(?:s|ed)?|passam|passaram|passando|verdes?)\b/i.test(l)
@@ -174,12 +207,12 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
       const txt = read(runF);
       if (txt.includes("herdr-verify") || txt.includes("herdr-baseline")) continue;
       const log = read(`${pre}.log`);
-      let job: { agent?: string; argv?: string[]; env?: Record<string, string> } | undefined;
+      let job: { agent?: string; argv?: string[]; env?: Record<string, string>; session?: string } | undefined;
       try { job = JSON.parse(read(`${pre}.job.json`)); } catch { /* older run */ }
       const [agent, model] = agentModel(txt, log, job, read(`${pre}.pick`));
-      const dt = read(done), turns = read(`${pre}.turns`).split("\n").filter(Boolean);
-      const first = turns.length ? Date.parse(turns[0]) : NaN;
-      const end = Number.isFinite(first) ? first : statSync(done).mtimeMs;
+      const dt = read(done), start = rs.mtimeMs, doneAt = statSync(done).mtimeMs;
+      const first = read(`${pre}.turns`).split("\n").map((l) => Date.parse(l)).find((t) => t >= start) ?? NaN;
+      const end = Number.isFinite(first) ? first : doneAt;
       const timed = Number.isFinite(first) || (!/\bmode=tui\b/.test(dt) && doneStatus(dt) !== "killed");
       const name = basename(pre);
       const rm = ROLE.exec(name);
@@ -188,9 +221,17 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
         : name.startsWith("fix") || txt.includes("-R ") || txt.includes(" resume ") || txt.includes("--resume") ? "fix"
           : name.startsWith("impl") ? "impl" : "other";
       const out = read(`${pre}.out.md`);
-      const [neu, tot] = tokens(agent, log, read(`${pre}.id`).trim());
+      const sid = read(`${pre}.id`).trim() || job?.session || "";
+      let [neu, tot] = tokens(agent, log, sid);
+      if (agent === "claude" && !tot && sid) {
+        const cdir = job?.env?.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+        for (const f of claudeFiles(cdir, sid)) {
+          const [a, b] = transcriptTokens(read(f), start, doneAt);
+          neu += a; tot += b;
+        }
+      }
       runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
-        secs: Math.max(0, Math.floor((end - rs.mtimeMs) / 1000)), timed, new: neu, tot, at: statSync(done).mtimeMs,
+        secs: Math.max(0, Math.floor((end - start) / 1000)), timed, new: neu, tot, at: doneAt,
         repo: name.includes("-") ? name.slice(name.indexOf("-") + 1) : "" });
     }
   }

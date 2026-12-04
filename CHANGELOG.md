@@ -6,6 +6,16 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq stats` counts tokens for Claude screen runs (`-T`): they leave no stream, so the tokens come from the session
+  transcript and its subagents, only the messages within the run. `orq pick`'s economy axis now measures Claude instead
+  of falling back to its prior (#197).
+- Fix runs no longer show 0 minutes: a resumed prefix keeps its earlier turns in `.turns`, and the time now runs to the
+  first turn after this run's start; a follow-up typed into an open screen marks its own start (#197).
+- `orq pick` weighs an old quota reading less: Codex's line (from its last session) and cached readings carry
+  `asof=<epoch>`, scarcity is projected from that time and fades toward the middle as the reading ages, and `--explain`
+  shows the age (#197).
+
 ## [0.15.1] — 2026-12-04
 
 ### Fixed

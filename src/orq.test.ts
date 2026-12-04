@@ -740,6 +740,19 @@ test("quota reset times: format adds them where parseQuota/parseWindows/board's 
   assert.deepEqual(parseWindows(halfReset).codex, { five: 50, week: 10, resetWeek: 3000 });
 });
 
+test("quota asof: an old reading carries its time; every parser still reads the line (#197)", async () => {
+  const { format } = await import("./quota.js");
+  const { parseQuota, parseWindows } = await import("./pick.js");
+  const { parseQuota: parseQuotaBoard } = await import("./commands/board.js");
+  const { humanizeQuotaLine } = await import("./commands/quota.js");
+  const line = format({ name: "codex", five: "-", week: 40, resetWeek: 2000, asOf: 1500, note: "from the last session, 969 min ago" });
+  assert.equal(line, "codex 5h=- week=40% resetweek=2000 asof=1500 [from the last session, 969 min ago]");
+  assert.deepEqual(parseQuota(line), { codex: 40 });
+  assert.deepEqual(parseWindows(line).codex, { five: undefined, week: 40, resetWeek: 2000, asOf: 1500, note: "from the last session, 969 min ago" });
+  assert.deepEqual(parseQuotaBoard(line), [{ name: "codex", five: "-", week: "40%", resetWeek: 2000, note: "from the last session, 969 min ago" }]);
+  assert.equal(humanizeQuotaLine("codex 5h=- week=40% asof=1500 [x]"), "codex 5h=- week=40% [x]");
+});
+
 test("humanReset: today's time, else weekday + time", async () => {
   const { humanReset } = await import("./quota.js");
   const now = Date.parse("2026-10-31T10:00:00");
@@ -1127,6 +1140,29 @@ test("pick: a '-' window (no such limit, e.g. copilot's monthly plan) is never o
   assert.equal(r.best, undefined);
   const { humanReset } = await import("./quota.js");
   assert.match(r.notes[0], new RegExp(`copilot=97 \\(back ${humanReset(1900100000).replace(/[:.]/g, "\\$&")}\\)`));
+});
+
+test("pick: an old quota reading fades toward the middle and --explain shows its age (#197)", async () => {
+  const { pick, parseWindows } = await import("./pick.js");
+  const now = 1_900_000_000;
+  const mk = (n: string) => ({ quota: [n], models: { impl: { default: "m" } } });
+  const cfg = { agents: { a: mk("a"), b: mk("b") }, roles: { primary: { pick: "auto", pool: ["a", "b"] } } };
+  const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], now };
+  // both read 85% of the week with 1 day left (85.7% elapsed → ≈ 99% projected, pressure ≈ 1.04 → scarcity ≈ 0.27)
+  const wk = (n: string, asof?: number) => `${n} 5h=- week=85% resetweek=${now + 86400}${asof ? ` asof=${asof}` : ""}`;
+  const fresh = pick({ ...base, cfg, role: "impl", quota: { a: 85, b: 85 }, windows: parseWindows(`${wk("a")}\n${wk("b")}`) });
+  assert.equal(fresh.cands[0].score, fresh.cands[1].score);
+  assert.doesNotMatch(fresh.cands.map((c) => c.why).join(), /reading=/);
+  // a's reading is 12 h old (two half-lives): projected from when it was read, and pulled toward the middle
+  const old = pick({ ...base, cfg, role: "impl", quota: { a: 85, b: 85 }, windows: parseWindows(`${wk("a", now - 12 * 3600)}\n${wk("b")}`) });
+  const a = old.cands.find((c) => c.agent === "a")!, b = old.cands.find((c) => c.agent === "b")!;
+  assert.ok(a.score > b.score);
+  assert.match(a.why, /scarcity=-0\.\d\d\(pace=1\d\d%,reading=12h old\)/);
+  assert.doesNotMatch(b.why, /reading=/);
+  // a quiet account read long ago: its scarcity grows toward the middle, never past it
+  const quiet = pick({ ...base, cfg: { agents: { a: mk("a") }, roles: { primary: { pick: "auto", pool: ["a"] } } }, role: "impl",
+    quota: { a: 0 }, windows: parseWindows(`a 5h=- week=0% asof=${now - 30 * 86400}`) });
+  assert.match(quiet.best!.why, /scarcity=-0\.04\(reading=720h old\)/);
 });
 
 test("pick: scarcity penalizes a projected overrun (soft); headroom and expired logins drop", async () => {
@@ -3748,6 +3784,47 @@ test("stats: agent and model always named; screen runs time to the first turn (#
     const a = rs.find((r) => r.name === "impl-a")!;
     assert.ok(a.secs >= 110 && a.secs <= 130, `${a.secs}`); // the first turn, not the next day's
     assert.equal(rows(rs)[0].min, 2);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("stats: Claude screen runs count the transcript's tokens; resumed runs time from their own start (#197)", async () => {
+  const { collectRuns, rows, transcriptTokens } = await import("./stats.js");
+  const { utimesSync } = await import("node:fs");
+  const at = (ms: number) => new Date(ms).toISOString();
+  const msg = (id: string, t: number, u: object) => JSON.stringify({ type: "assistant", timestamp: at(t), message: { id, usage: u } });
+  const u = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5 };
+  // one count per message id (the transcript repeats it per content block); messages outside the run are left out
+  assert.deepEqual(transcriptTokens([msg("m1", 500, u), msg("m1", 500, u), msg("m2", 900, u), msg("m0", 50, u), "{bad"].join("\n"), 100, 1000),
+    [230, 2230]);
+
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-")), d = join(ws, ".orquestra", "X-1"), cdir = join(ws, "claude");
+  const tdir = join(cdir, "projects", "-w");
+  mkdirSync(d, { recursive: true }); mkdirSync(join(tdir, "s-1", "subagents"), { recursive: true });
+  const now = Date.now(), start = now - 3600_000;
+  const run = (name: string, job: object, done: string, turns: number[], at0 = start) => {
+    writeFileSync(join(d, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+    writeFileSync(join(d, `${name}.job.json`), JSON.stringify(job));
+    writeFileSync(join(d, `${name}.out.md`), "ok");
+    writeFileSync(join(d, `${name}.done`), done);
+    writeFileSync(join(d, `${name}.turns`), turns.map(at).join("\n") + "\n");
+    utimesSync(join(d, `${name}.run.sh`), new Date(at0), new Date(at0));
+  };
+  // a screen run on a resumed session: the transcript holds an earlier run's messages, and a subagent's
+  writeFileSync(join(tdir, "s-1.jsonl"), [msg("old", start - 600_000, u), msg("a", start + 60_000, u), msg("b", start + 120_000, u)].join("\n") + "\n");
+  writeFileSync(join(tdir, "s-1", "subagents", "agent-x.jsonl"), msg("sub", start + 90_000, u) + "\n");
+  writeFileSync(join(d, "impl-api.id"), "s-1\n");
+  run("impl-api", { agent: "claude", argv: ["claude", "--resume", "s-1"], env: { CLAUDE_CONFIG_DIR: cdir }, tui: true },
+    "status=ok rc=0 mode=tui\n", [start - 500_000, start + 300_000, start + 900_000]);
+  // a screen run whose only turns are an earlier run's: no time can be told
+  run("impl-web", { agent: "codex", argv: ["codex", "resume", "x"] }, "status=ok rc=0 mode=tui\n", [start - 500_000]);
+  try {
+    const rs = collectRuns(ws, 30);
+    const api = rs.find((r) => r.name === "impl-api")!;
+    assert.deepEqual([api.new, api.tot], [3 * 115, 3 * 1115]);
+    assert.ok(api.timed && api.secs >= 299 && api.secs <= 301, `${api.secs}`); // its own first turn, not the earlier one
+    assert.equal(rs.find((r) => r.name === "impl-web")!.timed, false);
+    const row = rows(rs).find((r) => r.agent === "claude")!;
+    assert.deepEqual([row.min, row.new, row.tot], [5, 345, 3345]);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
