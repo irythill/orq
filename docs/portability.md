@@ -118,10 +118,14 @@ agent_mem_max = "5G"       # default for every agent; "off" disables; node tools
 test_mem_max  = "6G"
 mem_enforce   = "auto"     # auto | kernel | watchdog | off
 agent_priority = "low"     # low | idle | normal: agents yield CPU/IO to the desktop when the machine is busy
-tui_idle_close_min = 30    # minutes a finished -T agent waits for a follow-up before closing; 0 = never
+tui_idle_close_min = 30    # minutes a finished -T agent waits, or an unstarted one runs before failing; 0 = never
+tui_start_timeout_min = 10 # warn if a -T prompt has not started; fail as reason=not-started at tui_idle_close_min; 0 = off
 [agents.codex]
 mem_max = "6G"             # per-agent override
 ```
+
+The start check reads herdr panes and tmux screens (`capture-pane`); screen changes count as activity even in a read-only
+turn. If the screen cannot be read, the start check only warns and never fails the run as `reason=not-started`.
 
 | OS | `auto` enforces with |
 |---|---|
