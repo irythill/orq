@@ -188,8 +188,9 @@ becomes `agent = ...`; the rest stays `auto`.
 **Presets** for those who skip the questions: `economy`, `quality`, `single-agent`.
 
 **6. Learn from use.** Setup values are only the `prior`s. `orq stats` already measures delivery, tokens and time per
-agent; after N runs `orq status` suggests changes ("OpenCode spent 10x the tokens implementing — keep it for review
-only?"). The user accepts or not; nothing changes by itself.
+agent; run it in a workspace with `.orquestra/` history, or use `-w` to choose one. If the selected folder has no history,
+it lists recent workspaces with runs and exits instead of showing an empty scoreboard. After N runs `orq status` suggests
+changes ("OpenCode spent 10x the tokens implementing — keep it for review only?"). The user accepts or not; nothing changes by itself.
 
 The maintainer's config stays an **example**, labelled as one person's choices.
 
@@ -210,7 +211,8 @@ remaining bash/Python scripts keep working until ported; old names stay as thin 
    `herdr-verify`, `herdr-baseline` (landed with step 10: `orq verify`, `orq baseline`).
 8. ✅ **`orq agent` + `orq wait`:** port `herdr-agent` on AgentDef, Notifier and TerminalHost (herdr, tmux, plain); the
    `/issue` instructions use `orq wait` outside herdr.
-9. ✅ **Board:** `orq board` from orq's own state, no `/proc` or systemd.
+9. ✅ **Board:** `orq board` from orq's own state, no `/proc` or systemd. Without `-w`, conductor scanning includes workspaces
+   of running agents; the header lists the effective scope and the scoreboard uses the first workspace. Explicit `-w` stays scoped.
 10. ✅ **Keyring and install:** `@napi-rs/keyring`; `npm i -g @irythill/orq` + `orq setup` on all OSes; `install.sh` and
     `herdr.service` become optional Linux extras; shell completions.
 

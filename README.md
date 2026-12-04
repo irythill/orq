@@ -214,8 +214,11 @@ shared   = 1.50                          # an account shared with the conductors
 orq pick review --impl-agent codex --explain     # every candidate's score and who was left out, and why
 orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
 orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
+orq block list                                   # list active blocks; `ls` and `-l` are aliases
 orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
 ```
+`orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
+workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
 ### Runtime guard: loops, budget and runaway tokens
 `orq pick` judges a run only after it ends. While it runs, the runner watches it: every 30 s it reads the agent's own
@@ -316,7 +319,8 @@ test queue, running agents (model, memory against the cap, last action), conduct
 CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
 its exit code doesn't; quota of an account no agent uses shows as off, and per-model and per-group rows (`antigravity/<group>`) fold
 into their agent's unless one is at 70% or more. `--once` prints it once (collecting CI first for a workspace never
-collected), `--json` for scripts.
+collected), `--json` for scripts. Without `-w`, the board also scans workspaces of running agents for conductors; the
+header lists every scanned workspace, and the scoreboard uses the first one. Explicit `-w` limits the scan to those workspaces.
 A `-T` agent on herdr whose end-of-turn hook never fires is signalled after its screen stays quiet (idle in herdr, no
 subagent or background task on its status line, screen and worktree unchanged) for `agents.<name>.no_hook_grace`
 seconds (default 90), as a tentative `status=unconfirmed reason=no-hook` with the screen's tail as the answer; a late

@@ -8,12 +8,12 @@ import { writeAtomic } from "../fsutil.js";
 import { loginId } from "../identity.js";
 import { m } from "../i18n.js";
 import { stateDir } from "../paths.js";
-import { getPath, loadConfig } from "../config.js";
+import { getPath, loadConfig, type Obj } from "../config.js";
 import { collect, type Source } from "../quota.js";
 
 export const USAGE = `orq block <agent|account> [--until YYYY-MM-DD[THH:MM] | --days N | --quota] [--reason "text"]   default: 7 days; --quota: until the quota window resets
 orq block -r <agent|account>       unblock early
-orq block -l                       list active blocks (expired ones disappear by themselves)`;
+orq block -l | list | ls           list active blocks (expired ones disappear by themselves)`;
 
 interface Block { until: number; reason?: string; acct?: string }
 type Blocks = Record<string, Block>;
@@ -23,6 +23,22 @@ const now = () => Date.now() / 1000;
 const pad = (n: number) => String(n).padStart(2, "0");
 const fmt = (d: Date) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+
+function configuredNames(): string[] {
+  const cfg = loadConfig().cfg;
+  const names = new Set<string>();
+  const agents = getPath(cfg, "agents") as Obj | undefined;
+  for (const [name, value] of Object.entries(agents ?? {})) {
+    names.add(name);
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const quota = (value as Obj).quota;
+    if (typeof quota === "string") names.add(quota);
+    else if (Array.isArray(quota)) quota.forEach((x) => { if (typeof x === "string") names.add(x); });
+  }
+  const quota = getPath(cfg, "quota") as Obj | undefined;
+  Object.keys(quota ?? {}).forEach((name) => names.add(name));
+  return [...names].sort();
+}
 
 export function load(): Blocks {
   let b: Blocks = {};
@@ -59,19 +75,26 @@ export function quotaUntil(line: string): number | undefined {
 export async function block(argv: string[]): Promise<number> {
   const b = load();
   if (!argv.length || argv[0] === "-h" || argv[0] === "--help") { console.log(USAGE); return 0; }
-  if (argv[0] === "-l") {
+  if (["-l", "list", "ls"].includes(argv[0])) {
+    if (argv.length !== 1) { console.error(USAGE); return 2; }
     for (const k of Object.keys(b).sort())
       console.log(`${k.padEnd(14)} ${m("until", "até")} ${fmt(new Date(b[k].until * 1000))}  ${b[k].reason ?? ""}`);
     if (!Object.keys(b).length) console.log(m("no active blocks", "nenhum bloqueio ativo"));
     return 0;
   }
   if (argv[0] === "-r") {
-    if (!argv[1]) { console.error(USAGE); return 2; }
+    if (!argv[1] || argv.length !== 2) { console.error(USAGE); return 2; }
     delete b[argv[1]]; save(b);
     console.log(`${argv[1]} ${m("unblocked", "liberado")}`);
     return 0;
   }
   const [name, ...rest] = argv;
+  const valid = configuredNames();
+  if (!valid.includes(name)) {
+    console.error(m(`unknown agent or account ${name}; valid names: ${valid.join(", ") || "none configured"}`,
+      `agente ou conta desconhecido: ${name}; nomes válidos: ${valid.join(", ") || "nenhum configurado"}`));
+    return 2;
+  }
   let until = new Date(Date.now() + 7 * 86400_000), reason = "", byQuota = false;
   while (rest.length) {
     const o = rest.shift();
@@ -79,6 +102,7 @@ export async function block(argv: string[]): Promise<number> {
     else if (o === "--days") until = new Date(Date.now() + Number(rest.shift()) * 86400_000);
     else if (o === "--reason") reason = rest.shift() ?? "";
     else if (o === "--quota") byQuota = true;
+    else { console.error(USAGE); return 2; }
   }
   if (byQuota) {
     const sources = (getPath(loadConfig().cfg, "quota") ?? {}) as Record<string, Source>;

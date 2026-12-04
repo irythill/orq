@@ -217,8 +217,11 @@ shared   = 1.50                          # conta dividida com os conductors cont
 orq pick review --impl-agent codex --explain     # every candidate's score and who was left out, and why
 orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
 orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
+orq block list                                   # listar bloqueios ativos; `ls` e `-l` também funcionam
 orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
 ```
+`orq block` aceita nomes de agentes e de contas/cotas configurados. Se `orq stats` não encontrar `.orquestra/` no
+workspace escolhido, ele encerra com uma dica dos workspaces recentes que têm execuções; passe um deles com `-w`.
 
 ### Guarda em execução: loops, orçamento e tokens descontrolados
 O `orq pick` só julga uma execução depois que ela termina. Enquanto ela roda, o runner a acompanha: a cada 30 s lê o
@@ -319,7 +322,9 @@ Para ver tudo de uma vez, deixe o **`orq board`** aberto numa aba ou janela (qua
 suas issues, memória, quota, CI/CD de cada issue reivindicada, bloqueios e o placar de 7 dias. Um run que falhou mostra
 o motivo (`no-verdict`, `empty`...) quando o código de saída não diz; a quota de uma conta que nenhum agente usa aparece
 como desligada, e as linhas por modelo e por grupo (`antigravity/<grupo>`) se juntam à do agente, a não ser que uma esteja em 70% ou
-mais. `--once` imprime uma vez (coletando antes o CI de uma workspace nunca coletada), `--json` para scripts.
+mais. `--once` imprime uma vez (coletando antes o CI de uma workspace nunca coletada), `--json` para scripts. Sem `-w`,
+o painel também procura conductors nas workspaces dos agentes em execução; o cabeçalho lista todas as workspaces e o placar
+usa a primeira. Com `-w` explícito, a busca fica limitada às workspaces indicadas.
 Um agente `-T` no herdr cujo hook de fim de turno nunca dispara é sinalizado depois que a tela fica quieta (ociosa no
 herdr, nenhum subagente ou tarefa em background na linha de status, tela e worktree sem mudança) por
 `agents.<nome>.no_hook_grace` segundos (padrão 90), como um `status=unconfirmed reason=no-hook` provisório com o fim da
