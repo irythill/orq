@@ -516,22 +516,25 @@ export async function board(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   const cfg = () => loadConfig().cfg;
-  if (!wss.length) {
-    wss.push(resolve((getPath(cfg(), "_workspace") as string | null) ?? process.cwd()));
-    const active = agentStateWorkspaces().filter((a) => !["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid));
-    for (const { workspace } of active) if (!wss.includes(workspace)) wss.push(workspace);
-  } else {
-    for (let i = 0; i < wss.length; i++) wss[i] = resolve(wss[i]);
-  }
+  const implicit = !wss.length;
+  if (implicit) wss.push(resolve((getPath(cfg(), "_workspace") as string | null) ?? process.cwd()));
+  // Without -w, the workspaces of running agents join the scope on every refresh, so a conductor started later shows up.
+  const scope = () => {
+    if (!implicit) return wss;
+    const out = [...wss];
+    for (const a of agentStateWorkspaces())
+      if (!["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid) && !out.includes(a.workspace)) out.push(a.workspace);
+    return out;
+  };
   let theme = process.env.ORQ_THEME || String(getPath(cfg(), "ui.theme") ?? "gunmetal");
   if (!THEMES.includes(theme)) theme = "gunmetal";
 
   // One-shot render: a workspace never collected is collected now, else it would only ever show "collecting...".
-  if (!json && (once || !process.stdout.isTTY)) { const miss = wss.filter((w) => collectedAt(w) === undefined); if (miss.length) collectCiAll(miss); }
-  if (json) { console.log(JSON.stringify(await snapshot(wss, await processTableAsync()), null, 2)); return 0; }
+  if (!json && (once || !process.stdout.isTTY)) { const miss = scope().filter((w) => collectedAt(w) === undefined); if (miss.length) collectCiAll(miss); }
+  if (json) { console.log(JSON.stringify(await snapshot(scope(), await processTableAsync()), null, 2)); return 0; }
   const tty = Boolean(process.stdout.isTTY);
   if (once || !tty) {
-    const lines = render(await snapshot(wss, await processTableAsync()), theme, process.stdout.columns ?? 100, colorMode(), hideHours());
+    const lines = render(await snapshot(scope(), await processTableAsync()), theme, process.stdout.columns ?? 100, colorMode(), hideHours());
     const c = inks(theme);
     process.stdout.write(lines.map((l) => c.base + l + (c.base ? "\x1b[K" : "")).join("\n") + (c.base ? "\x1b[0m" : "") + "\n");
     return 0;
@@ -545,7 +548,7 @@ export async function board(argv: string[]): Promise<number> {
     if (drawing) { again = true; return; }
     drawing = true;
     try {
-      const c = inks(theme), lines = render(await snapshot(wss, table), theme, out.columns ?? 100, colorMode(), hideHours());
+      const c = inks(theme), lines = render(await snapshot(scope(), table), theme, out.columns ?? 100, colorMode(), hideHours());
       out.write(`${c.base}\x1b[H` + lines.map((l) => c.base + l + "\x1b[K").join("\n") + `${c.base}\x1b[J`);
     } finally { drawing = false; }
     if (again) { again = false; void draw(); }
