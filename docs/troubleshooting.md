@@ -27,6 +27,7 @@
 | Everything dies at once under memory pressure | `systemd-oomd` kills the parent of all sessions | children without MCP, `--maxWorkers=2`, one suite at a time; herdr server with `ManagedOOMPreference=avoid` |
 | A runaway process eats a core for days | a child left a process behind after its worktree was deleted | `orq board` lists an agent whose runner died without finishing as "runner gone" and flags agents running for over 3 h |
 | Conductor says "running" when the agent already finished | `pgrep -f` matches its own command line | finished = `<prefix>.done` exists; never `pgrep`/`ps` |
+| `orq agent` exits 3: "<prefix> is being started by another orq agent" | another dispatch on the same prefix is between its check and its runner's start (it holds `<prefix>.lock`) | wait for it (`orq wait <prefix>`) or use another prefix; a lock left by a launch whose runner never started frees itself after 60 s |
 | Reviewer can't read the criteria in `.orquestra/` | sandbox only sees the `-d` folder | `orq agent -i <file>` appends the content to the prompt; `-b <base>` appends the diff |
 | Codex review can't run tests (`EROFS` on jest's cache) | the read-only sandbox can't even write to `/tmp` | `-a codex -r` runs `workspace-write` on a **throwaway worktree**, removed at the end |
 | Stale branch → rebase pain, huge lockfile diff, "base" failure already fixed | worktree cut before a merge on the base | implementer runs `fetch && rebase origin/<base>` before its final answer; conductor checks `merge-base --is-ancestor` before reviewing |
