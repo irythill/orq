@@ -1748,7 +1748,7 @@ test("agent -T -R refuses a session held by another prefix and releases the new 
   const server = spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env, encoding: "utf8" });
   assert.equal(server.status, 0, server.error?.message || server.stderr);
   try {
-    const opened = spawnSync("tmux", ["-S", sock, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t", "-n", "holder", "sleep 60"], { env, encoding: "utf8" });
+    const opened = spawnSync("tmux", ["-S", sock, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t:", "-n", "holder", "sleep 60"], { env, encoding: "utf8" });
     assert.equal(opened.status, 0, opened.stderr);
     const pane = opened.stdout.trim(), folder = join(root, "ws", ".orquestra", "ORQ-205"), sibling = join(folder, "impl-x"), candidate = join(folder, "impl-xb");
     const repo = join(root, "repo");
