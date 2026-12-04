@@ -1,0 +1,71 @@
+**English** · [Português](pt-BR/pick.md)
+
+# How orq picks agents
+
+## How `orq pick` chooses
+
+1. **Filters:** only agents with that role whose CLI is on the PATH, under the quota limit, not blocked (`orq block`)
+   and, for reviews, from a vendor other than the implementer's (and, for a round's delta, able to review a commit:
+   `base_commit`). With several accounts, it takes the least scarce one, then the least used.
+2. **Scores:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
+   − rotation × recent picks − scarcity × account scarcity`. The numbers come from the history (`orq stats`); an agent with few runs uses the config's
+   `prior` and gets an exploration bonus. **Economy** compares new tokens per approved delivery (the median run ÷ the
+   share of runs approved on the first review, or answered for reviewers), so a cheap run that often fails isn't cheap. **Looping** (implementers): the share of their issues that reached `max_rounds`,
+   repeated a heavy finding across reviews or needed `orq rounds --diagnose`. **Hallucination**: an implementer whose
+   answer says the tests pass while `orq verify` of the same commit has new failures, or names repo files that don't
+   exist (`orq agent` checks them at the end of a write run, in `<prefix>.refs`); a reviewer with a finding the conductor
+   marked wrong (`orq rounds <ID> --invalid <review> <n>`).
+3. **Account scarcity:** each window's usage at the pace so far (used ÷ elapsed share; the reading itself early in the
+   window) divided by that window's pick limit, the highest of the two. Accounts shared with the conductors
+   (`agents.<name>.shared = true`, or a list of accounts; the active conductor's agent by default) count it × `weights.shared`.
+   The penalty is `scarcity × (min(pressure, 2) ÷ 2)²`: near zero for a quiet account, 0.15 for one about to reach the
+   limit by its reset, the full weight at twice the limit. It never drops an agent; the quota limits still do.
+   A reading that isn't fresh (Codex's last session, a cached reading: `asof=` on its quota line) is projected from when
+   it was taken and its pressure fades toward 0.5 with a 6 h half-life; `--explain` shows its age (`reading=16h old`).
+   `reserve` and `policy.pacing_penalty` are retired: `orq pick` warns, and reads `reserve` as `shared`.
+4. **The watchdog** (`orq rounds --diagnose`), without a `[roles.watchdog]`, scores the opinion and review pools together: opinion agents get
+   a `weights.prefer` bonus (0.30), so a single opinion agent out of quota doesn't leave the diagnosis without an agent. It is neither the
+   implementer nor the issue's reviewer (`--review-agent`) while someone else can take it.
+
+```bash
+orq pick review --impl-agent codex --explain     # every candidate's score and who was left out, and why
+orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
+orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
+orq block list                                   # list active blocks; `ls` and `-l` are aliases
+orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
+```
+`orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
+workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
+
+## Runtime guard: loops, budget and runaway tokens
+
+`orq pick` judges a run only after it ends. While it runs, the runner watches it: every 30 s it reads the agent's own
+event stream (headless Claude and OpenCode) or Claude's transcript on disk (`-T`), and checks it against `[policy.budget]`.
+Other agents get no readings (nothing is guessed), and a reading the stream doesn't carry (tokens, context) is left out.
+
+| check | config (defaults) | at the limit |
+|---|---|---|
+| turns, new tokens (input + cache writes + output), context re-sent per turn | `turns = [400, 1000]`, `tokens = [3_000_000, 10_000_000]`, `context = [300_000, 600_000]` (`[soft, hard]`) | soft: one `[ORQ AGENT WARN]` line to the conductor; hard: stop, `reason=budget` |
+| the same file edited N times | `same_file_edits = 40` | stop, `reason=loop` |
+| the same command run N times with no edit between | `same_command = 8` | stop, `reason=loop` |
+| the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop` |
+| N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop` |
+| a follow-up (`-R`) that names many files the run never touched | `scope_new_files = 6` | warning at launch: a separate agent may fit better |
+| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | warning at launch: a fresh agent with a summary costs less |
+| an answer naming repo files that don't exist | always | `refs-missing=N` in `.done` and the done line |
+| an answer saying the tests pass while `orq verify` fails on the same commit | always | `claimed-pass=<prefix>` in the verify's `.done`, its report and the done line |
+
+A stop is `status=fail rc=3 reason=budget|loop`: the work stays in the worktree and the session, `<prefix>.out.md`
+says why and with which readings, and `<prefix>.guard` logs every warning and stop. Re-plan rather than repeat the same
+instructions with `-R`. `orq board` shows each run's turns, tokens and context (`412t 1.2M 180k ctx`) and its latest
+warning; `<prefix>.meter.json` keeps the readings. `0` turns one check off, `policy.guard = false` all of them;
+`[policy.budget.impl]`, `[policy.budget.review]` (read only runs) and `[policy.budget.<level>]` (`orq agent --level <level>`)
+override the base values.
+
+```toml
+[policy.budget]
+same_file_edits = 60
+no_progress_turns = 0       # off
+[policy.budget.review]
+turns = [150, 400]
+```

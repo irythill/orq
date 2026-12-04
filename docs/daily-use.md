@@ -1,0 +1,92 @@
+**English** · [Português](pt-BR/daily-use.md)
+
+# Daily use
+
+## The flow of an issue
+
+- **Every step in its own tab or window.** In herdr or tmux you watch it live and the tab closes when it's done;
+  without them the step runs in the background (`orq board` shows it). Results stay in
+  `.orquestra/<ID>/` (`.out.md`, `.log`, `.done`).
+- **Fixed order every round:** implementer ok → tests with no new failure → review. Only a `[blocker]` with
+  `file:line` and a concrete failure becomes a fix round; the rest goes into the Plane comment (configurable maximum).
+- **Fix rounds converge.** A fix continues the implementer's session on the same model (`orq pick fix --same`, effort
+  one level up), fixes only the listed blockers with a test each, and the next review, by the same reviewer, checks
+  those blockers and the fix's own diff instead of starting over. The implementer ends with a `## Decisions` section, so
+  a deliberate choice doesn't come back as a blocker.
+- **Nobody picks an agent by gut feeling.** `orq pick` decides from data: what each agent delivered in the history,
+  how many tokens it spent, how long it took, the current quota, and a rotation so no agent gets all the work.
+- **The machine stays up.** Each agent runs under its own memory cap; tests wait in a queue.
+
+When a step ends, the conductor gets `[HERDR-AGENT DONE] ...` typed into its herdr pane, or `orq wait` prints `[ORQ AGENT DONE] ...`.
+
+## Opening the conductor
+
+Open the conductor in any terminal, in your workspace folder (the one `orq setup` prepared):
+```bash
+cd ~/Code/<workspace> && orq conductor [agent] [account|-] [model]   # any terminal: loads the conductor instructions, the workspace ORQ.md and the /issue skill
+```
+Choose the conductor with `orq setup --workspace <folder> --conductor codex`, then run `orq conductor` in that folder.
+`orq conductor codex - <model>` overrides the choice for one session; `-r <id>` resumes it. Claude Code is also a
+tested conductor; the old `orq conductor <Claude account> <model>` syntax still works. If an account and an agent
+have the same name, use `--agent <name>` to select the agent explicitly. The `herdr-conductor` wrapper keeps opening Claude.
+
+`ORQ.md` holds the workspace map. Setup preserves an existing `CLAUDE.md`, copying it into `ORQ.md` on migration;
+otherwise it creates a `CLAUDE.md` pointer. `AGENTS.md` points to the map and holds the generated issue playbook,
+preserving text outside the generated block. Edit `ORQ.md` after migration. With no background commands, the conductor
+uses `orq wait` in the foreground. `orq handoff` still moves Claude accounts only.
+
+Defaults live in `[roles.conductor]` (`agent`, `account`, `model`). Interactive templates are separate from worker
+templates, keeping MCPs and normal permission prompts enabled. Override any built-in or add another CLI:
+
+```toml
+[agents.codex.conductor]
+run = "codex [-m {model}] -C {dir} {prompt_text}"
+resume = "codex resume {session} [-m {model}] -C {dir} {prompt_text}"
+models = { fast = "your-model-id" }
+accounts = { work = { CODEX_HOME = "/path/to/codex-work" } }
+
+[conductor]
+headroom = 25 # percentage points kept for whichever agent conducts
+```
+
+Templates accept `{dir}`, `{instructions}` (file path), `{prompt_text}` (read-instructions prompt), `{model}`,
+`{account}`, `{session}` and `{name}`. Account entries and `env` are environment-variable maps. The running conductor
+exports `ORQ_CONDUCTOR_AGENT`, so `orq pick` treats that agent's accounts as shared and applies `[conductor].headroom` to it,
+even after a session override. Explicit `agents.<name>.shared` and `headroom` take precedence.
+
+With several conductors, give each a fixed name (`export ORQ_CONDUCTOR_ID=<name>`; in herdr, the workspace label is
+used) so `orq claim` can tell them apart: the Claude session is named `conductor-<workspace>:<name>`, and
+`orq claim -l` ends each line with that `session=`, so conductors can message each other.
+Variants:
+- **herdr:** run `herdr` (the server runs as a service), then the same `orq conductor` in a pane (`herdr-conductor` still works).
+- **tmux:** run `orq conductor` in a pane; children open as tmux windows.
+- **Neither:** children run in the background and the conductor waits with `orq wait`.
+
+In the conductor: **`/issue DEMO-123`**. It answers in one line and moves on by itself at every completion signal
+(`[HERDR-AGENT DONE]` in a herdr pane, otherwise the `[ORQ AGENT DONE]` line printed by `orq wait`).
+You only come back when it asks for a decision or says it's done.
+
+To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it):
+test queue, running agents (model, memory against the cap, last action), conductors and their issues, memory, quota,
+CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
+its exit code doesn't; quota of an account no agent uses shows as off, and per-model and per-group rows (`antigravity/<group>`) fold
+into their agent's unless one is at 70% or more. `--once` prints it once (collecting CI first for a workspace never
+collected), `--json` for scripts. Without `-w`, the board also scans workspaces of running agents for conductors; the
+header lists every scanned workspace, and the scoreboard uses the first one. Explicit `-w` limits the scan to those workspaces.
+A `-T` agent on herdr whose end-of-turn hook never fires is signalled after its screen stays quiet (idle in herdr, no
+subagent or background task on its status line, screen and worktree unchanged) for `agents.<name>.no_hook_grace`
+seconds (default 90), as a tentative `status=unconfirmed reason=no-hook` with the screen's tail as the answer; a late
+hook still sends the final line, and `orq wait` holds the prefix until it arrives or the agent closes.
+A failure (tests red, agent `status=fail`, CI red) is also **loud**: besides the line typed into the conductor's pane
+(delivered by orq with retries and a log, `orq notice`), you get a `✗` title on the conductor's pane (herdr) and, on
+Linux, a desktop notification (`[ui] desktop_notify = false` turns that one off; needs `notify-send`). Successes are
+quiet. The board's red top line lists failures from the last hour whose notice was not delivered or that the conductor
+has not yet acted on (it clears when the conductor runs `orq wait`, `orq verify` or `orq agent` for the issue).
+`orq quota --line` prints quota in one line for any status bar. `orq ci` shows checks and the latest bot review for each
+open PR on an issue worktree, including after the issue claim is released; a review is marked `head` or `older commit`.
+It reads `gh` live while the board reads its cache, and sends a failure or new head review to the live owner or last
+owner once per commit/review. The board CI column stays narrow and marks a head review with `R`. After merges,
+`orq gc` lists and removes the issue worktrees left behind.
+
+Several issues at once: one conductor per issue (ideally on different accounts). `orq claim` (`herdr-claim`) keeps two
+conductors off the same issue.
