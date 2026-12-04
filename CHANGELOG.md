@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.15.3] — 2026-12-04
+
 ### Fixed
 - `orq agent -T` warns once when a prompt has no start signal and fails as `reason=not-started` at the idle limit. A
   `-T -R` follow-up refuses to open the same session on a second live prefix; a completed screen gets a short chance to close.
