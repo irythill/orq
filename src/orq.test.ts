@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { merge } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
-import { parseLocal, quotaUntil } from "./commands/block.js";
+import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { reviewStem } from "./commands/agent.js";
@@ -100,6 +100,86 @@ test("block: add, list, remove, expire", () => {
   assert.match(run("block", "-r", "copilot").stdout, /copilot unblocked/);
   assert.match(run("block", "-l").stdout, /no active blocks/);
   assert.equal(run("block", "x", "--until", "garbage").status, 2);
+});
+
+test("block: list aliases, configured names, unknown removal and option errors", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-block-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_STATE_HOME = join(root, "state"); process.env.XDG_CONFIG_HOME = join(root, "cfg");
+  const logs: string[] = [], errors: string[] = [], log = console.log, error = console.error;
+  console.log = (s: string) => logs.push(s); console.error = (s: string) => errors.push(s);
+  try {
+    assert.equal(await runBlock(["list"]), 0);
+    assert.match(logs.pop() ?? "", /no active blocks/);
+    assert.equal(await runBlock(["ls"]), 0);
+    assert.match(logs.pop() ?? "", /no active blocks/);
+    assert.equal(await runBlock(["stale-agent"]), 2);
+    assert.match(errors.pop() ?? "", /valid names:.*(claude|codex|copilot)/);
+    assert.equal(await runBlock(["-r", "stale-agent"]), 0);
+    logs.pop();
+    assert.equal(await runBlock(["codex", "--day", "2"]), 2);
+    assert.match(errors.pop() ?? "", /orq block <agent\|account>/);
+  } finally {
+    console.log = log; console.error = error;
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("agent prefixes resolve workspaces across POSIX and Windows separators", async () => {
+  const { workspaceOfPrefix } = await import("./paths.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-prefix-"));
+  try {
+    assert.equal(workspaceOfPrefix(join(root, ".orquestra", "I-1", "impl")), root);
+    assert.equal(workspaceOfPrefix("C:\\work\\repo\\.orquestra\\I-1\\impl"), "C:\\work\\repo");
+    assert.equal(workspaceOfPrefix(join(root, "runs", "impl")), undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("board: implicit conductor scope includes workspaces of running agents", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-board-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME, oldCwd = process.cwd();
+  const ws = join(root, "agent-workspace"), issue = join(ws, ".orquestra", "GH-131");
+  mkdirSync(issue, { recursive: true });
+  writeFileSync(join(issue, "owner"), `pane=c1 kind=plain account=codex at=${new Date().toISOString()} name=Conductor\n`);
+  const stateHome = join(root, "state"), agents = join(stateHome, "orq", "agents"); mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, "running.json"), JSON.stringify({ prefix: join(issue, "impl"), pid: process.pid, status: "running", at: new Date().toISOString() }));
+  const { board } = await import("./commands/board.js");
+  const log = console.log, logs: string[] = [];
+  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); process.chdir(tmpdir()); console.log = (s: string) => logs.push(s);
+  try {
+    assert.equal(await board(["--json"]), 0);
+    const snapshot = JSON.parse(logs.pop() ?? "") as { workspaces: string[]; conductors: { issues: string[] }[] };
+    assert.ok(snapshot.workspaces.includes(ws));
+    assert.ok(snapshot.conductors.some((c) => c.issues.includes("GH-131")));
+    assert.equal(await board(["-w", root, "--json"]), 0);
+    assert.deepEqual((JSON.parse(logs.pop() ?? "") as { workspaces: string[] }).workspaces, [root]);
+  } finally {
+    console.log = log; process.chdir(oldCwd);
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    // The board starts detached collectors that write to the state dir; Windows keeps it locked until they exit.
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});
+
+test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-stats-missing-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME;
+  const ws = join(root, "empty-workspace"); mkdirSync(ws, { recursive: true });
+  const stateHome = join(root, "state"), state = join(stateHome, "orq", "agents"); mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "recent.json"), JSON.stringify({ prefix: join(root, "has-runs", ".orquestra", "I-1", "impl"), at: new Date().toISOString() }));
+  const { stats } = await import("./commands/stats.js");
+  const errors: string[] = [], error = console.error;
+  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); console.error = (s: string) => errors.push(s);
+  try {
+    assert.equal(stats(["-w", ws, "--json"]), 1);
+    assert.ok(errors[0]?.includes(`no .orquestra/ folder in ${ws}`), errors[0]);
+    assert.match(errors[0] ?? "", /has-runs/);
+  } finally {
+    console.error = error;
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("block: dropped once the agent is logged into another account", () => {

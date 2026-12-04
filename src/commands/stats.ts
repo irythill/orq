@@ -1,10 +1,12 @@
 // orq stats [-w <workspace>] [--days N] [--json]   agent scoreboard from the .orquestra/ history (src/stats.ts)
+import { statSync } from "node:fs";
+import { join } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
-import { expand } from "../paths.js";
+import { expand, workspacesSeenInAgentState } from "../paths.js";
 import { collectRuns, rows } from "../stats.js";
 
-export const USAGE = "orq stats [-w <workspace>] [--days N] [--json]   scoreboard per agent and model: delivery, time, tokens, looping, hallucination";
+export const USAGE = "orq stats [-w <workspace>] [--days N] [--json]   scoreboard per agent and model; use -w for a workspace with .orquestra/ history";
 
 const k = (n: number | null) => (n === null ? "-" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const ORDER = ["impl", "fix", "review", "watchdog", "other"];
@@ -19,6 +21,14 @@ export function stats(argv: string[]): number {
   }
   // Default workspace: the config's (nearest .orq/ upwards), else the current folder.
   ws ??= (getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd();
+  let hasHistory = false;
+  try { hasHistory = statSync(join(ws, ".orquestra")).isDirectory(); } catch { /* no local run history */ }
+  if (!hasHistory) {
+    const seen = workspacesSeenInAgentState().slice(0, 5).map((x) => x.workspace);
+    console.error(m(`orq stats: no .orquestra/ folder in ${ws}; workspaces with runs: ${seen.join(", ") || "none found"}`,
+      `orq stats: não há pasta .orquestra/ em ${ws}; workspaces com execuções: ${seen.join(", ") || "nenhum encontrado"}`));
+    return 1;
+  }
   const runs = collectRuns(ws, days, Number(getPath(loadConfig(ws).cfg, "policy.max_rounds") ?? 2)), rs = rows(runs);
   if (json) { console.log(JSON.stringify(rs, null, 2)); return 0; }
   console.log(m(`Scoreboard for the last ${days} days in ${ws} (${runs.length} runs; medians per run)`,

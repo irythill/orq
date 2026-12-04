@@ -19,7 +19,7 @@ import { writeAtomic } from "../fsutil.js";
 import { m, setLang } from "../i18n.js";
 import { argvModel } from "../agents.js";
 import { alive, status as lockStatus } from "../lock.js";
-import { expand, stateDir } from "../paths.js";
+import { agentStateWorkspaces, expand, stateDir } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
 import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
@@ -30,7 +30,7 @@ import { load as loadBlocks } from "./block.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 
-export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--interval S]   live board: queue, agents, conductors, quota";
+export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const QTTL = 300_000, HIDE_H = 6; // finished/dead rows older than ui.board_hide_hours (default 6) are folded into a count
@@ -490,7 +490,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   out.push(s.quota.age === undefined ? ` ${c.mut}${m("collecting...", "coletando...")}${c.r}`
     : ` ${c.mut}${dur(Math.round(s.quota.age / 1000))} ${m("ago", "atrás")}${c.r}`);
 
-  section("CHARTS", m("scoreboard, 7 days", "placar, 7 dias"));
+  section("CHARTS", `${m("scoreboard, 7 days", "placar, 7 dias")} · ${s.workspaces[0] ?? "-"}`);
   const top = [...s.scoreboard].sort((a, b) => b.n - a.n).slice(0, 8);
   if (top.length) out.push(` ${c.mut}${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(12)} ${m("model", "modelo").padEnd(20)} ${"n".padStart(4)} ${"ok%".padStart(5)} ${m("approved%", "aprov%").padStart(10)} ${"min".padStart(6)}${c.r}`);
   for (const x of top)
@@ -516,16 +516,25 @@ export async function board(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   const cfg = () => loadConfig().cfg;
-  if (!wss.length) wss.push((getPath(cfg(), "_workspace") as string | null) ?? process.cwd());
+  const implicit = !wss.length;
+  if (implicit) wss.push(resolve((getPath(cfg(), "_workspace") as string | null) ?? process.cwd()));
+  // Without -w, the workspaces of running agents join the scope on every refresh, so a conductor started later shows up.
+  const scope = () => {
+    if (!implicit) return wss;
+    const out = [...wss];
+    for (const a of agentStateWorkspaces())
+      if (!["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid) && !out.includes(a.workspace)) out.push(a.workspace);
+    return out;
+  };
   let theme = process.env.ORQ_THEME || String(getPath(cfg(), "ui.theme") ?? "gunmetal");
   if (!THEMES.includes(theme)) theme = "gunmetal";
 
   // One-shot render: a workspace never collected is collected now, else it would only ever show "collecting...".
-  if (!json && (once || !process.stdout.isTTY)) { const miss = wss.filter((w) => collectedAt(w) === undefined); if (miss.length) collectCiAll(miss); }
-  if (json) { console.log(JSON.stringify(await snapshot(wss, await processTableAsync()), null, 2)); return 0; }
+  if (!json && (once || !process.stdout.isTTY)) { const miss = scope().filter((w) => collectedAt(w) === undefined); if (miss.length) collectCiAll(miss); }
+  if (json) { console.log(JSON.stringify(await snapshot(scope(), await processTableAsync()), null, 2)); return 0; }
   const tty = Boolean(process.stdout.isTTY);
   if (once || !tty) {
-    const lines = render(await snapshot(wss, await processTableAsync()), theme, process.stdout.columns ?? 100, colorMode(), hideHours());
+    const lines = render(await snapshot(scope(), await processTableAsync()), theme, process.stdout.columns ?? 100, colorMode(), hideHours());
     const c = inks(theme);
     process.stdout.write(lines.map((l) => c.base + l + (c.base ? "\x1b[K" : "")).join("\n") + (c.base ? "\x1b[0m" : "") + "\n");
     return 0;
@@ -539,7 +548,7 @@ export async function board(argv: string[]): Promise<number> {
     if (drawing) { again = true; return; }
     drawing = true;
     try {
-      const c = inks(theme), lines = render(await snapshot(wss, table), theme, out.columns ?? 100, colorMode(), hideHours());
+      const c = inks(theme), lines = render(await snapshot(scope(), table), theme, out.columns ?? 100, colorMode(), hideHours());
       out.write(`${c.base}\x1b[H` + lines.map((l) => c.base + l + "\x1b[K").join("\n") + `${c.base}\x1b[J`);
     } finally { drawing = false; }
     if (again) { again = false; void draw(); }

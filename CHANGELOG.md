@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq board` now scans running agents' workspaces for conductors when `-w` is omitted, while keeping the scoreboard on the first workspace; `orq stats` reports recent workspaces with runs when the selected workspace has no `.orquestra/` history. `orq block list` and `ls` list blocks, configured names are validated, and unknown options show usage (#131, #132).
+
 ## [0.15.0] — 2026-12-01
 
 ### Changed
