@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- O README agora é uma introdução curta: o que é o orq, instalação, um começo rápido e os comandos mais usados. Os
+  detalhes foram para `docs/`: `configuration.md`, `pick.md`, `daily-use.md`, `commands.md` e `install.md`, e os
+  extras do herdr para `docs/herdr.md` (nos dois idiomas).
+
 ## [0.15.2] — 2026-12-04
 
 ### Corrigido

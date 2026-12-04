@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- The README is now a short introduction: what orq is, install, a quick start and the most used commands. The
+  details moved to `docs/`: `configuration.md`, `pick.md`, `daily-use.md`, `commands.md` and `install.md`, and the
+  herdr extras to `docs/herdr.md` (both languages).
+
 ## [0.15.2] — 2026-12-04
 
 ### Fixed

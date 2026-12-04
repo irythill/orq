@@ -1,0 +1,72 @@
+[English](../pick.md) · **Português**
+
+# Como o orq escolhe os agentes
+
+## Como o `orq pick` escolhe
+
+1. **Filtros:** só agentes com aquele papel cuja CLI está no PATH, abaixo do limite de quota, não bloqueados
+   (`orq block`) e, para reviews, de um vendor diferente do implementador (e, para o delta de uma rodada, capazes de
+   revisar um commit: `base_commit`). Com várias contas, fica com a menos escassa e, como desempate, a menos usada.
+2. **Pontuação:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
+   − rotation × recent picks − scarcity × escassez da conta`. Os números vêm do histórico (`orq stats`); um agente com poucas execuções usa o `prior` da
+   config e ganha um bônus de exploração. **Looping** (implementadores): a fração das issues dele que chegou a `max_rounds`,
+   repetiu um achado grave entre revisões ou precisou de `orq rounds --diagnose`. **Alucinação**: um implementador cuja
+   resposta diz que os testes passam enquanto o `orq verify` do mesmo commit tem falhas novas, ou cita arquivos do repo que
+   não existem (o `orq agent` confere ao fim de uma execução de escrita, em `<prefix>.refs`); um revisor com um achado que o
+   conductor marcou como errado (`orq rounds <ID> --invalid <review> <n>`).
+3. **Escassez da conta:** o uso de cada janela no ritmo até agora (usado ÷ fração decorrida; a própria leitura no começo
+   da janela) dividido pelo limite do pick daquela janela, o maior dos dois. Contas divididas com os conductors
+   (`agents.<nome>.shared = true`, ou uma lista de contas; por padrão o agente do conductor ativo) contam isso × `weights.shared`.
+   A penalidade é `scarcity × (min(pressão, 2) ÷ 2)²`: perto de zero numa conta folgada, 0,15 numa que chega ao limite no
+   reset, o peso inteiro no dobro do limite. Nunca tira um agente; isso continua com os limites de cota.
+   Uma leitura que não é fresca (a última sessão do Codex, uma leitura em cache: `asof=` na linha de cota) é projetada a
+   partir de quando foi feita e sua pressão tende a 0,5 com meia-vida de 6 h; o `--explain` mostra a idade (`leitura=16h atrás`).
+   **Economia** compara tokens novos por entrega aprovada (a mediana por execução ÷ a fração aprovada na primeira revisão,
+   ou respondida para revisores). `reserve` e `policy.pacing_penalty` saíram: o `orq pick` avisa e lê `reserve` como `shared`.
+4. **O watchdog** (`orq rounds --diagnose`), sem `[roles.watchdog]`, pontua os pools de opinion e review juntos: agentes de opinion ganham um
+   bônus `weights.prefer` (0,30), então um único agente de opinion sem cota não deixa o diagnóstico sem agente. Ele não é o implementador
+   nem o revisor da issue (`--review-agent`) enquanto outro agente puder assumir.
+
+```bash
+orq pick review --impl-agent codex --explain     # every candidate's score and who was left out, and why
+orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
+orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
+orq block list                                   # listar bloqueios ativos; `ls` e `-l` também funcionam
+orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
+```
+`orq block` aceita nomes de agentes e de contas/cotas configurados. Se `orq stats` não encontrar `.orquestra/` no
+workspace escolhido, ele encerra com uma dica dos workspaces recentes que têm execuções; passe um deles com `-w`.
+
+## Guarda em execução: loops, orçamento e tokens descontrolados
+
+O `orq pick` só julga uma execução depois que ela termina. Enquanto ela roda, o runner a acompanha: a cada 30 s lê o
+stream de eventos do próprio agente (Claude e OpenCode headless) ou o transcript do Claude em disco (`-T`) e confere
+contra `[policy.budget]`. Os outros agentes ficam sem leituras (nada é estimado), e uma leitura que o stream não traz
+(tokens, contexto) fica de fora.
+
+| checagem | config (padrões) | no limite |
+|---|---|---|
+| turnos, tokens novos (entrada + escrita de cache + saída), contexto reenviado por turno | `turns = [400, 1000]`, `tokens = [3_000_000, 10_000_000]`, `context = [300_000, 600_000]` (`[soft, hard]`) | soft: uma linha `[ORQ AGENT WARN]` para o conductor; hard: para, `reason=budget` |
+| o mesmo arquivo editado N vezes | `same_file_edits = 40` | para, `reason=loop` |
+| o mesmo comando N vezes sem edição entre eles | `same_command = 8` | para, `reason=loop` |
+| o mesmo erro de ferramenta N vezes seguidas (números ignorados: um erro do tsc em outra linha conta igual) | `same_error = 6` | para, `reason=loop` |
+| N turnos sem mudança no worktree (execuções de escrita) | `no_progress_turns = 150` | para, `reason=loop` |
+| um follow-up (`-R`) que cita muitos arquivos que a execução nunca tocou | `scope_new_files = 6` | aviso no lançamento: um agente separado pode ser melhor |
+| `-R` numa sessão cujo último turno reenviou mais que o limite soft de `context` | (o soft de `context`) | aviso no lançamento: um agente novo com um resumo custa menos |
+| uma resposta que cita arquivos do repo que não existem | sempre | `refs-missing=N` no `.done` e na linha de término |
+| uma resposta dizendo que os testes passam enquanto o `orq verify` falha no mesmo commit | sempre | `claimed-pass=<prefixo>` no `.done` do verify, no relatório e na linha de término |
+
+Uma parada é `status=fail rc=3 reason=budget|loop`: o trabalho fica no worktree e na sessão, o `<prefixo>.out.md` diz o
+motivo e com quais leituras, e o `<prefixo>.guard` registra cada aviso e parada. Replaneje em vez de repetir as mesmas
+instruções com `-R`. O `orq board` mostra os turnos, tokens e contexto de cada execução (`412t 1.2M 180k ctx`) e o
+último aviso; o `<prefixo>.meter.json` guarda as leituras. `0` desliga uma checagem, `policy.guard = false` desliga
+todas; `[policy.budget.impl]`, `[policy.budget.review]` (execuções só leitura) e `[policy.budget.<nível>]`
+(`orq agent --level <nível>`) sobrescrevem os valores base.
+
+```toml
+[policy.budget]
+same_file_edits = 60
+no_progress_turns = 0       # desligado
+[policy.budget.review]
+turns = [150, 400]
+```

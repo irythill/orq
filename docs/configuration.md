@@ -1,0 +1,104 @@
+**English** · [Português](pt-BR/configuration.md)
+
+# Configuration
+
+## Supported agents
+
+| Agent | CLI | Possible roles | Notes |
+|---|---|---|---|
+| Claude Code | `claude` | conductor, implement, review | several accounts (`claude-accounts`); Claude as conductor |
+| Codex | `codex` | conductor, implement, review | sandbox without network: orq runs `git fetch` before a write run (`network = false`); `--net` turns the sandbox's network on for one run; quota from its session files (the free plan's 30-day window included) |
+| OpenCode | `opencode` | conductor, implement, review | any provider (e.g. MiniMax); on MiniMax, quota from the Token Plan API with your key |
+| Antigravity | `agy` | review (implement with an allowlist) | headless denies commands outside its allowlist: it reviews by reading the attached diff; it can't commit, so orq commits its write runs (`commit = false`). For implementers, start with [`examples/agy-impl.json`](../examples/agy-impl.json); its broad rules and limits are documented there. |
+| GitHub Copilot | `copilot` | second opinion | small allowances on some plans: occasional use |
+
+## Two files
+
+Two layers, to keep **your way of working** apart from **the team's project**:
+
+| File | Whose | What it holds |
+|---|---|---|
+| `~/.config/orq/config.toml` | yours, stays on your machine | agents, accounts, models per role and level, pick weights, memory limits |
+| `<workspace>/.orq/workspace.toml` | the team's, versioned | Plane (projects, issue standard), repos, base branch, verification, tests, dependencies |
+
+The more specific one wins, key by key. JSON works too (`config.json`). To see the merged result: `orq config`
+(everything), `orq config get policy.weights`, `orq config files`.
+
+## Example: personal config
+
+Complete, commented example: [`examples/irythill/config.toml`](../examples/irythill/config.toml). For Antigravity write runs, see its `write = "... --settings ..."` example and use [`examples/agy-impl.json`](../examples/agy-impl.json). The allowlist prevents accidental or unexpected commands in headless mode; it is not a sandbox against a determined agent. `/usr/bin/*` includes `sh`, `bash`, `awk`, `xargs` and `find`; `node`/`npx` allow `node -e`; `xargs`, `awk`, `find -exec` and `sh` can also bypass the intended restrictions. `/usr/bin/*` also permits `rm`, `mv` and `cp` on any path the user can write, so the worktree is not a filesystem boundary. The real barriers are review, the memory cap and the user's own file permissions and backups. A denial is recorded in `.done` and the notice; if the worktree changed, the run remains `ok` and keeps its changes for review. The essentials:
+
+```toml
+[agents.codex]
+vendor = "openai"
+roles  = ["impl", "fix", "review"]
+quota  = ["codex"]                       # name in agent-quota's output
+[agents.codex.models.impl]
+simple = "gpt-6-sol@low"                 # model@effort, per issue level
+medium = ["gpt-6-sol@medium", "gpt-6-luna@medium"]  # several: each (agent, model) pair is scored on its own history
+heavy  = "gpt-6.1-sol@high"
+[agents.codex.models.review]
+simple  = "gpt-6-sol@low"                # reviews scale with the issue too
+default = "gpt-6-sol@medium"
+heavy   = "gpt-6-sol@high"
+
+[agents.opencode]
+vendor = "minimax"
+roles  = ["review"]                      # here it only reviews; for someone else it may implement
+[agents.opencode.models.review]
+default = "minimax/MiniMax-M3"
+
+[agents.revtool]                          # a review tool, not a chat: no prompt, no session
+vendor  = "minimax"                      # the vendor of the model it runs, for the cross-vendor rule
+roles   = ["review"]
+run     = "revtool --markdown -b {base}"  # {base} = orq agent -b; it reads the diff itself
+write   = false
+ok_exit = [0, 1]                         # exit 1 = findings, still a verdict
+no_review = "Nothing to review"          # matched on the answer's first line (or a short answer): not a verdict, status=fail
+# commit = false                         # can't git commit: orq commits a write run's changes
+# network = false                        # no network: orq fetches origin before a write run
+# net = "--allow-network"               # how to give it network for one run (orq agent --net / orq pick --net); in {net} or at the end
+# base_commit = false                    # can't review `-b <sha>` (default for a tool): pick skips it on a round delta, agent falls back to the branch base
+# filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
+# list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it (antigravity: `agy models`)
+
+[conductor]
+handoff_at = 85                          # % of the window → orq handoff moves the conductor to another account
+max_per_account = 2                      # an account already holding this many conductors is never a handoff target
+reset_grace_min = 15                     # every window over the trigger resetting within this many minutes skips the move
+
+[git]
+issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Branch/worktree name → issue ID, for `orq gc` and `orq ci` — default shown; regex, named group `issue` (else group 1)
+
+[policy]
+quota_week = 95                          # ≥ 95% of the week → agent out
+quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
+review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
+review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
+review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
+# [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
+[policy.weights]
+quality  = 0.40                          # did it deliver? (impl: approved on the first review)
+tokens   = 0.45                          # did it spend little? (new tokens per approved delivery)
+speed    = 0.15
+looping  = 0.20                          # did its issues converge? (no max_rounds hit, no repeated blocker, no watchdog)
+hallucination = 0.20                     # were its claims true? (tests it said pass, files it named, findings marked invalid)
+rotation = 0.20                          # penalty for having been picked recently
+scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
+shared   = 1.50                          # an account shared with the conductors counts its usage × this
+```
+
+## Language and theme
+
+orq speaks English and Portuguese: CLI messages, `orq board`, notices and `install.sh`. It follows
+`[ui] lang` in your config (`"auto"` = system locale, `"en"`, `"pt"`), or the `ORQ_LANG` environment variable.
+Switch it any time:
+- `orq lang pt` / `orq lang en` / `orq lang toggle` (`orq lang` alone shows the current one);
+- `l` inside `orq board`;
+- in herdr, a key for it: see [With herdr](herdr.md#orq-extras-in-herdr).
+
+`orq board` has its own look, from the [SYNTH.DECK](https://github.com/irythill/synth-deck-portfolio)
+portfolio: `[ui] theme = "gunmetal"` (default, dark graphite), `"chrome"` (light silver), `"lcd"` (phosphor green) or
+`"terminal"` (your terminal's colors). `t` inside the board cycles through them (`ORQ_THEME` overrides).
+
+Whatever is already running keeps its language. Conductors always talk to you in your own language.

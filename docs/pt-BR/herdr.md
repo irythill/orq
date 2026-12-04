@@ -92,3 +92,15 @@ delivery = "system"     # off | herdr (inside herdr) | terminal | system
 Depois: `herdr server reload-config`. Os avisos do orq aparecem como "✓ <ID> <step> <repo>" ou
 "✗ ..." com o arquivo de resposta no corpo. No WSL, o pop-up depende de o herdr conseguir chegar ao Windows; se nada
 aparecer, use `delivery = "herdr"` (aviso dentro da janela do herdr).
+
+## Extras do orq no herdr
+
+O herdr é opcional, mas é com ele que o orq fica mais redondo: filhos em abas próprias, avisos digitados no pane do
+conductor e alguns extras:
+- `orq conductor` (ou `herdr-conductor`) num pane do herdr também dá o nome "conductor" ao pane.
+- `ui.toast.delivery = "system"` na config do herdr faz cada etapa concluída gerar uma notificação nativa do sistema;
+  falhas também geram uma notificação do herdr com som, e um CI que fica verde ou vermelho também gera uma.
+- O `orq quota --line` cabe na barra de abas do herdr (uma entrada `command` no `tab_bar_right`,
+  [acima](#cota-na-barra-de-abas)).
+- Uma tecla para o idioma: o `install.sh` liga o plugin `orq` do herdr; associe a ação `orq.lang-toggle` (trecho pronto
+  em `herdr-plugin/herdr-plugin.toml`) — por exemplo, `prefix+shift+l` — e a `orq.board` para abrir o painel por cima.

@@ -1,0 +1,27 @@
+**English** · [Português](pt-BR/commands.md)
+
+# Commands
+
+| Command | What it does |
+|---|---|
+| `orq agent -a <agent> ...` (`herdr-agent`) | Runs an agent with a memory cap in a herdr tab, a tmux window or the background; `-r` read only, `-R <id>` continue the session, `-i` attach a file, `-b <base>` attach the diff, without `-m`, the model configured for the run's role and `--level` (`--role`, else from the prefix: `review*` → review, `fix*` or `-R` → fix, otherwise impl; `-r` → review) and recorded in `<prefix>.job.json`, the CLI's default when none is; `-T` the agent's own screen (herdr or tmux; `-R` with it open types the follow-up into it; a finished screen closes after `[machine] tui_idle_close_min` minutes without a follow-up, default 30, `0` = never) |
+| `orq instructions claude\|agents` | Writes the `/issue` playbook as `SKILL.md` (Claude Code) or into `AGENTS.md` (Codex, OpenCode…) |
+| `orq notice [--list] [-n N]` | The delivery log of notices to conductors: each attempt, retry and failure (`<state>/notices.jsonl`) |
+| `orq wait <prefix>...` | Blocks until those agents finish; prints `status=` and the answer file (any conductor, any terminal) |
+| `orq verify ...` (`herdr-verify`) | Tests related to the diff, queued and memory-capped; failures that also fail on the base count as pre-existing |
+| `orq board` (`herdr-board`) | Live board: queue, agents, conductors, quota, blocks, scoreboard |
+| `orq conductor [agent] [account|-] [model] [-r <id>]` (`herdr-conductor`) | Opens the configured conductor in the current terminal with its instructions, account and model; `-r` resumes a session |
+| `orq claim` (`herdr-claim`) | Owner of each issue among conductors |
+| `orq deps` (`herdr-deps`) | Links the worktree's dependencies to the main repo's (no reinstall) |
+| `orq baseline ...` (`herdr-baseline`) | Manual snapshot of the tests failing on the base (outside the flow) |
+| `orq gc [-w <workspace>] [--yes] [--days N] [--json]` | Lists issue worktrees that are safe to remove (PR merged, or content already in the base, squash merges included); `--yes` removes them. Never touches uncommitted work, unpushed commits, an open PR, a live claim or a running agent; unmerged branches without an open PR show as `STALE` with why (no PR, PR closed, PR lookup failed) and last-commit age. Optional daily `orq-gc.timer` |
+| `orq ci [-w <workspace>] [--json]` | CI checks and latest bot review per open PR on an issue worktree, whether claimed or released; review includes whether it covers the head. The board reads the same cached data and marks a head review `R`. Failure and new head review notices go to the live or last owner |
+| `orq rounds <ID> [-w <workspace>] [--json] [--diagnose] [--invalid <review> [<n>...] [--why <text>]]` | `--invalid` marks findings of `review-<...>.out.md` wrong (no `<n>`: lists them numbered), which counts against the reviewer in `orq stats`/`orq pick`. Watchdog: `--diagnose` (warn/stop only) has a cheap read only agent of another vendor (pick role `watchdog`, else the `opinion` and `review` pools with opinion preferred; not the issue's implementer or reviewer while another agent can) diagnose why rounds don't converge → `.orquestra/<ID>/diagnosis-<n>.md`, advisory; `orq agent -R -F` past `max_rounds` needs it (`-F -F` bypasses). Without it, no LLM: fix rounds vs `policy.max_rounds`, time per round, reviewer findings repeated across rounds, alert ok / warn / stop. The board marks each issue (`r2/2 ⚠`) |
+| `orq quota --line` | One line of quota for a status bar (`work 64 · home 94! · codex 81`), from the board's cache, never the network |
+| `orq setup` | First configuration and install: environment, skills for Claude, config, conductor workspace |
+| `orq completion bash\|zsh\|fish\|powershell` | Prints the shell completion script (see Install) |
+| `orq <config\|set\|lang\|block\|quota>` | The cross-platform CLI (TypeScript); the `orq-*` and `agent-quota` names below call it |
+| `agent-quota` | Current quota of each agent and account; on a failed reading, the last good one until its window resets |
+| `orq-config` · `orq-pick` · `orq-stats` · `orq-block` | Configuration, agent pick, scoreboard, manual blocks |
+| `orq-lang` | Shows or switches the language of orq's messages (en/pt) |
+| `orq-set <section> <key> <value>` | Writes one value into your orq config (e.g. `orq-set ui theme lcd`) |
