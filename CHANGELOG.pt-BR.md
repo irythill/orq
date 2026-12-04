@@ -12,6 +12,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
   `orq pick` usa tokens ponderados na economia quando todos os candidatos com dados de tokens têm uma divisão. Caso
   contrário, usa tokens novos em toda a escolha (#198).
 
+## [0.15.3] — 2026-12-04
+
 ### Corrigido
 - `orq agent -T` avisa uma vez quando o prompt não dá sinal de início e falha como `reason=not-started` no limite de
   inatividade. Um follow-up `-T -R` não abre a mesma sessão em outro prefixo vivo; uma tela concluída tem um prazo curto para fechar.
