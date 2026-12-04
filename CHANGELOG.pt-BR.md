@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.1] — 2026-12-04
+
 ### Corrigido
 - `orq board`, sem `-w`, agora procura conductors nas workspaces dos agentes em execução e mantém o placar na primeira workspace; `orq stats` indica workspaces recentes com execuções se a workspace escolhida não tiver histórico `.orquestra/`. `orq block list` e `ls` listam bloqueios, nomes configurados são validados e opções desconhecidas mostram o uso (#131, #132).
 
