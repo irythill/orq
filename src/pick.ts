@@ -19,6 +19,8 @@
 // can't be projected) ÷ that window's pick limit; × weights.shared on accounts shared with the conductors (agents.<name>.shared,
 // true or a list of accounts; default: the conductor's agent). scarcity = (min(pressure, 2) ÷ 2)², so it stays near 0 for
 // a quiet account and reaches 1 at twice the limit. An agent with several accounts takes the least scarce one.
+// A reading that isn't fresh (asof on its quota line: Codex's last session, a cached reading) is projected from when it
+// was taken, and its pressure fades toward 0.5 with a half-life of 6 h: what the account did since is unknown.
 import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
@@ -32,7 +34,7 @@ export type QuotaMap = Record<string, number | null>;
 /** name → each window's %; absent = the QuotaMap figure counts for both windows. resetFive/resetWeek (epoch seconds)
  *  come along when the quota line carries them. */
 export type WindowMap = Record<string, { five?: number; week?: number; resetFive?: number; resetWeek?: number;
-  spanFive?: number; spanWeek?: number; expired?: string; note?: string }>;
+  spanFive?: number; spanWeek?: number; asOf?: number; expired?: string; note?: string }>;
 
 export interface PickInput {
   commitBase?: boolean; // the review base is a commit (a round delta): agents with base_commit = false are out
@@ -67,13 +69,13 @@ export function parseWindows(text: string): WindowMap {
   const out: WindowMap = {};
   const num = (v?: string) => (v && /^\d+%$/.test(v) ? Number(v.slice(0, -1)) : undefined);
   for (const l of text.split(/\r?\n/)) {
-    const r = /^(\S+) 5h=(\S+) week=(\S+)(?: reset5h=(\d+))?(?: resetweek=(\d+))?(?: span5h=(\d+))?(?: spanweek=(\d+))?/.exec(l.trim());
+    const r = /^(\S+) 5h=(\S+) week=(\S+)(?: reset5h=(\d+))?(?: resetweek=(\d+))?(?: span5h=(\d+))?(?: spanweek=(\d+))?(?: asof=(\d+))?/.exec(l.trim());
     if (!r) continue;
     // "[login expired: run `agy models`; last reading, 5 min ago]" → the part before the first ";" (the fix to show)
     const note = /\[([^\]]*)\]\s*$/.exec(l)?.[1].split(";")[0].trim();
     out[r[1]] = { five: num(r[2]), week: num(r[3]), ...(r[4] ? { resetFive: Number(r[4]) } : {}),
       ...(r[5] ? { resetWeek: Number(r[5]) } : {}), ...(r[6] ? { spanFive: Number(r[6]) } : {}),
-      ...(r[7] ? { spanWeek: Number(r[7]) } : {}), ...(note && EXPIRED.test(note) ? { expired: note } : note ? { note } : {}) };
+      ...(r[7] ? { spanWeek: Number(r[7]) } : {}), ...(r[8] ? { asOf: Number(r[8]) } : {}), ...(note && EXPIRED.test(note) ? { expired: note } : note ? { note } : {}) };
   }
   return out;
 }
@@ -84,6 +86,11 @@ const IDLE = /token idle|token ocioso/i;
 const EXPIRED = /login expired|login expirado|not logged in|no agy login|sem login/i;
 /** Window lengths in seconds, unless the quota line publishes another (span5h/spanweek, minutes). */
 const WINDOW_S = { five: 5 * 3600, week: 7 * 86400 };
+/** An old reading's pressure fades toward this, halving its distance every STALE_HALF_S. */
+const STALE_PRESSURE = 0.5, STALE_HALF_S = 6 * 3600;
+
+/** "16h", "45m": the age of a reading in --explain. */
+const ageText = (s: number) => (s >= 5400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 60)}m`);
 
 /** Usage at the window's reset if the pace so far continues (used ÷ elapsed share); undefined when it can't be told:
  *  no figure or reset time, or under 10% of the window elapsed (too early to project). */
@@ -250,7 +257,7 @@ function pickOnce(inp: PickInput): PickResult {
   const names = res.mode === "fixed" ? res.order : res.pool;
   const notes: string[] = [];
   const out = (n: string, why: string) => { notes.push(`${n}: ${why}`); };
-  const pass: (Omit<Candidate, "score" | "why"> & { a: Obj; st?: Row; judged: Row[]; scarcity: number; pace?: number; shared: boolean })[] = [];
+  const pass: (Omit<Candidate, "score" | "why"> & { a: Obj; st?: Row; judged: Row[]; scarcity: number; pace?: number; age?: number; shared: boolean })[] = [];
 
   // Only with someone else to ask: a single agent must still be able to review.
   const someoneElse = names.some((n) => n !== inp.implAgent && agents[n]);
@@ -324,13 +331,15 @@ function pickOnce(inp: PickInput): PickResult {
     const sharedSpec = a.shared ?? a.reserve ?? name === conductor;
     const isShared = (n: string) => (Array.isArray(sharedSpec) ? sharedSpec.map(String).includes(n) : Boolean(sharedSpec));
     const scarcityOf = (n: string, v: number) => {
-      const q = inp.windows?.[n];
-      const p5 = projected(q?.five, q?.resetFive, (q?.spanFive ? q.spanFive * 60 : WINDOW_S.five), now);
-      const pw = projected(q?.week, q?.resetWeek, (q?.spanWeek ? q.spanWeek * 60 : WINDOW_S.week), now);
+      const q = inp.windows?.[n], at = Math.min(q?.asOf ?? now, now), age = now - at;
+      const p5 = projected(q?.five, q?.resetFive, (q?.spanFive ? q.spanFive * 60 : WINDOW_S.five), at);
+      const pw = projected(q?.week, q?.resetWeek, (q?.spanWeek ? q.spanWeek * 60 : WINDOW_S.week), at);
       const five = p5 ?? (q ? q.five : v), week = pw ?? (q ? q.week : v);
       const ratios = [[five, limit5], [week, limitWeek]].filter(([x, l]) => x !== undefined && x >= 0 && l! > 0).map(([x, l]) => x! / l!);
-      const pressure = (ratios.length ? Math.max(...ratios) : 0) * (isShared(n) ? w.shared : 1);
-      return { scarcity: (Math.min(pressure, 2) / 2) ** 2, pace: Math.max(p5 ?? 0, pw ?? 0) || undefined, shared: isShared(n) };
+      const trust = 0.5 ** (age / STALE_HALF_S), read = ratios.length ? Math.max(...ratios) : 0;
+      const pressure = (trust * read + (1 - trust) * STALE_PRESSURE) * (isShared(n) ? w.shared : 1);
+      return { scarcity: (Math.min(pressure, 2) / 2) ** 2, pace: Math.max(p5 ?? 0, pw ?? 0) || undefined, shared: isShared(n),
+        age: age >= 60 ? age : undefined };
     };
     const ranked = usable.map(([n, v]) => ({ n, v: v!, ...scarcityOf(n, v!) }))
       .sort((x, y) => (w.scarcity > 0 ? x.scarcity - y.scarcity : 0) || x.v - y.v);
@@ -376,7 +385,7 @@ function pickOnce(inp: PickInput): PickResult {
       const st = stOf(statRole) ?? (role === "watchdog" ? stOf("review") : undefined); // no watchdog runs yet: its review record
       // Looping/hallucination of an implementer sit on its impl and fix rows (a fix round reuses the impl prefix).
       const judged = (statRole === "impl" ? [st, stOf("fix")] : [st]).filter((r): r is Row => Boolean(r));
-      pass.push({ agent: name, model, effort, acct, a, st, judged, scarcity: chosen?.scarcity ?? 0, pace: chosen?.pace,
+      pass.push({ agent: name, model, effort, acct, a, st, judged, scarcity: chosen?.scarcity ?? 0, pace: chosen?.pace, age: chosen?.age,
         shared: chosen ? chosen.shared : isShared(name) });
     }
     if (res.mode === "fixed") break; // the first that passes wins
@@ -434,14 +443,14 @@ function pickOnce(inp: PickInput): PickResult {
     const capped = few(c.st) && streak >= w.explore_streak;
     const explore = few(c.st) && !capped ? w.explore * (k - n) / k : 0;
     const scarce = w.scarcity * c.scarcity;
-    const tags = [c.pace ? `${m("pace", "ritmo")}=${Math.round(c.pace)}%` : "", c.shared ? m("shared", "compartilhada") : ""]
-      .filter(Boolean).join(",");
+    const tags = [c.pace ? `${m("pace", "ritmo")}=${Math.round(c.pace)}%` : "", c.shared ? m("shared", "compartilhada") : "",
+      c.age ? `${m("reading", "leitura")}=${ageText(c.age)} ${m("old", "atrás")}` : ""].filter(Boolean).join(",");
     const preferred = Boolean(res.mode === "auto" && res.prefer?.includes(c.agent)) && w.prefer > 0;
     const score = w.quality * d.v + w.tokens * t.v + w.speed * s.v + w.looping * (lp?.v ?? 0) + w.hallucination * (hl?.v ?? 0)
       - w.rotation * used
       - scarce + (preferred ? w.prefer : 0) + explore;
     const why = `${d.txt} ${t.txt} ${s.txt} ${lp ? `${lp.txt} ` : ""}${hl ? `${hl.txt} ` : ""}${m("rotation", "rodízio")}=-${used} `
-      + (scarce >= 0.005 || c.shared ? `${m("scarcity", "escassez")}=-${scarce.toFixed(2)}${tags ? `(${tags})` : ""} ` : "")
+      + (scarce >= 0.005 || c.shared || c.age ? `${m("scarcity", "escassez")}=-${scarce.toFixed(2)}${tags ? `(${tags})` : ""} ` : "")
       + (preferred ? `${m("opinion", "opinião")}=+${w.prefer.toFixed(2)} ` : "")
       + (explore ? `${m("explore", "explorar")}=+${explore.toFixed(2)} ` : "")
       + (capped ? `${m("explore capped", "exploração limitada")}(${streak}x) ` : "")

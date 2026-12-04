@@ -205,6 +205,8 @@ shared   = 1.50                          # an account shared with the conductors
    (`agents.<name>.shared = true`, or a list of accounts; the active conductor's agent by default) count it × `weights.shared`.
    The penalty is `scarcity × (min(pressure, 2) ÷ 2)²`: near zero for a quiet account, 0.15 for one about to reach the
    limit by its reset, the full weight at twice the limit. It never drops an agent; the quota limits still do.
+   A reading that isn't fresh (Codex's last session, a cached reading: `asof=` on its quota line) is projected from when
+   it was taken and its pressure fades toward 0.5 with a 6 h half-life; `--explain` shows its age (`reading=16h old`).
    `reserve` and `policy.pacing_penalty` are retired: `orq pick` warns, and reads `reserve` as `shared`.
 4. **The watchdog** (`orq rounds --diagnose`), without a `[roles.watchdog]`, scores the opinion and review pools together: opinion agents get
    a `weights.prefer` bonus (0.30), so a single opinion agent out of quota doesn't leave the diagnosis without an agent. It is neither the

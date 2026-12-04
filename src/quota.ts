@@ -10,10 +10,11 @@
 //   false                left out of the list entirely
 //   "none"               no collector: never skipped for quota; use `orq block` when it runs out
 //   { command = "..." }  any command printing lines "<name> 5h=NN% week=NN% [note]"
-// Output line (read by orq-pick and the board): "<name> 5h=NN% week=NN% [reset5h=epoch] [resetweek=epoch] [note]".
+// Output line (read by orq-pick and the board): "<name> 5h=NN% week=NN% [reset5h=epoch] [resetweek=epoch] [asof=epoch] [note]".
 //   -  = the plan has no such window (not limiting);  ? = no data (expired login, collector failed).
 //   reset5h/resetweek (epoch seconds, optional) sit between the windows and the note: whichever window's reset time
-//   the collector could read, when it's known.
+//   the collector could read, when it's known. asof (epoch seconds): when the figures were read, on a line that is not
+//   a fresh reading (Codex's last session, a cached reading); orq pick weighs an old one less.
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -29,7 +30,7 @@ import { modelKey } from "./pick.js";
 
 export type Pct = number | "-" | "?";
 /** span5h/spanWeek: the window's length in minutes when it is not the usual 5 h / 7 days (Codex free's 30 days, Copilot's month). */
-export interface QuotaLine { name: string; five: Pct; week: Pct; reset5h?: number; resetWeek?: number; span5h?: number; spanWeek?: number; note?: string }
+export interface QuotaLine { name: string; five: Pct; week: Pct; reset5h?: number; resetWeek?: number; span5h?: number; spanWeek?: number; asOf?: number; note?: string }
 export type Source = "builtin" | "none" | false | { command: string };
 
 const show = (p: Pct) => (typeof p === "number" ? `${Math.floor(p)}%` : p);
@@ -38,7 +39,7 @@ const show = (p: Pct) => (typeof p === "number" ? `${Math.floor(p)}%` : p);
 export const format = (q: QuotaLine) => `${q.name} 5h=${show(q.five)} week=${show(q.week)}`
   + (q.reset5h !== undefined ? ` reset5h=${q.reset5h}` : "") + (q.resetWeek !== undefined ? ` resetweek=${q.resetWeek}` : "")
   + (q.span5h !== undefined ? ` span5h=${q.span5h}` : "") + (q.spanWeek !== undefined ? ` spanweek=${q.spanWeek}` : "")
-  + (q.note ? ` [${q.note}]` : "");
+  + (q.asOf !== undefined ? ` asof=${q.asOf}` : "") + (q.note ? ` [${q.note}]` : "");
 const noData = (name: string, note: string): QuotaLine => ({ name, five: "?", week: "?", note });
 
 const WD: [string, string][] = [["Sun", "dom"], ["Mon", "seg"], ["Tue", "ter"], ["Wed", "qua"], ["Thu", "qui"], ["Fri", "sex"], ["Sat", "sáb"]];
@@ -86,7 +87,7 @@ export function fromCache(name: string, why: string, now = Date.now(), acct?: st
       const min = Math.round((now - c.at) / 60_000);
       const r5 = resetOf(c.five), rw = resetOf(c.week);
       return { name, five, week, ...(r5 !== undefined && r5 * 1000 > now ? { reset5h: r5 } : {}),
-        ...(rw !== undefined && rw * 1000 > now ? { resetWeek: rw } : {}),
+        ...(rw !== undefined && rw * 1000 > now ? { resetWeek: rw } : {}), asOf: Math.floor(c.at / 1000),
         note: `${why}; ` + m(`last reading, ${min} min ago`, `última leitura, há ${min} min`) };
     }
   } catch { /* no cache */ }
@@ -185,10 +186,10 @@ export function codexQuota(): QuotaLine {
   if (!f) return noData("codex", m("no Codex session yet", "nenhuma sessão do Codex ainda"));
   const q = codexFromSession(readFileSync(f, "utf8"), Date.now() / 1000);
   if (!q) return noData("codex", m("no limit data", "sem dados de limite"));
-  const age = Math.round((Date.now() - statSync(f).mtimeMs) / 60_000);
+  const at = statSync(f).mtimeMs, age = Math.round((Date.now() - at) / 60_000);
   const { span, span5, ...pcts } = q;
   const d = span && Math.round(span / 1440);
-  return { name: "codex", ...pcts, ...(span5 ? { span5h: span5 } : {}), ...(span ? { spanWeek: span } : {}), note: (d ? m(`${d}-day window in the week slot; `, `janela de ${d} dias no lugar da semana; `) : "")
+  return { name: "codex", ...pcts, ...(span5 ? { span5h: span5 } : {}), ...(span ? { spanWeek: span } : {}), asOf: Math.floor(at / 1000), note: (d ? m(`${d}-day window in the week slot; `, `janela de ${d} dias no lugar da semana; `) : "")
     + m(`from the last session, ${age} min ago`, `da última sessão, há ${age} min`) };
 }
 
