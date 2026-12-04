@@ -19,7 +19,7 @@ import { writeAtomic } from "../fsutil.js";
 import { m, setLang } from "../i18n.js";
 import { argvModel } from "../agents.js";
 import { alive, status as lockStatus } from "../lock.js";
-import { expand, stateDir } from "../paths.js";
+import { agentStateWorkspaces, expand, stateDir } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
 import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
@@ -30,7 +30,7 @@ import { load as loadBlocks } from "./block.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 
-export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--interval S]   live board: queue, agents, conductors, quota";
+export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const QTTL = 300_000, HIDE_H = 6; // finished/dead rows older than ui.board_hide_hours (default 6) are folded into a count
@@ -490,7 +490,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   out.push(s.quota.age === undefined ? ` ${c.mut}${m("collecting...", "coletando...")}${c.r}`
     : ` ${c.mut}${dur(Math.round(s.quota.age / 1000))} ${m("ago", "atrás")}${c.r}`);
 
-  section("CHARTS", m("scoreboard, 7 days", "placar, 7 dias"));
+  section("CHARTS", `${m("scoreboard, 7 days", "placar, 7 dias")} · ${s.workspaces[0] ?? "-"}`);
   const top = [...s.scoreboard].sort((a, b) => b.n - a.n).slice(0, 8);
   if (top.length) out.push(` ${c.mut}${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(12)} ${m("model", "modelo").padEnd(20)} ${"n".padStart(4)} ${"ok%".padStart(5)} ${m("approved%", "aprov%").padStart(10)} ${"min".padStart(6)}${c.r}`);
   for (const x of top)
@@ -516,7 +516,13 @@ export async function board(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   const cfg = () => loadConfig().cfg;
-  if (!wss.length) wss.push((getPath(cfg(), "_workspace") as string | null) ?? process.cwd());
+  if (!wss.length) {
+    wss.push(resolve((getPath(cfg(), "_workspace") as string | null) ?? process.cwd()));
+    const active = agentStateWorkspaces().filter((a) => !["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid));
+    for (const { workspace } of active) if (!wss.includes(workspace)) wss.push(workspace);
+  } else {
+    for (let i = 0; i < wss.length; i++) wss[i] = resolve(wss[i]);
+  }
   let theme = process.env.ORQ_THEME || String(getPath(cfg(), "ui.theme") ?? "gunmetal");
   if (!THEMES.includes(theme)) theme = "gunmetal";
 
