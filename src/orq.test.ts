@@ -145,7 +145,7 @@ test("board: implicit conductor scope includes workspaces of running agents", as
   writeFileSync(join(agents, "running.json"), JSON.stringify({ prefix: join(issue, "impl"), pid: process.pid, status: "running", at: new Date().toISOString() }));
   const { board } = await import("./commands/board.js");
   const log = console.log, logs: string[] = [];
-  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); process.chdir(root); console.log = (s: string) => logs.push(s);
+  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); process.chdir(tmpdir()); console.log = (s: string) => logs.push(s);
   try {
     assert.equal(await board(["--json"]), 0);
     const snapshot = JSON.parse(logs.pop() ?? "") as { workspaces: string[]; conductors: { issues: string[] }[] };
@@ -157,7 +157,8 @@ test("board: implicit conductor scope includes workspaces of running agents", as
     console.log = log; process.chdir(oldCwd);
     if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
     if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
-    rmSync(root, { recursive: true, force: true });
+    // The board starts detached collectors that write to the state dir; Windows keeps it locked until they exit.
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
 });
 
