@@ -6,6 +6,19 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.15.2] — 2026-12-04
+
+### Corrigido
+- O `orq stats` conta tokens das execuções de tela do Claude (`-T`): elas não deixam stream, então os tokens vêm da
+  transcrição da sessão e dos subagentes, só as mensagens dentro da execução. O eixo de economia do `orq pick` agora
+  mede o Claude em vez de cair no prior (#197).
+- Execuções de fix não mostram mais 0 minutos: um prefixo retomado guarda os turnos anteriores em `.turns`, e o tempo
+  agora vai até o primeiro turno depois do início desta execução; um follow-up digitado numa tela aberta marca o próprio
+  início (#197).
+- O `orq pick` pesa menos uma leitura de cota antiga: a linha do Codex (da última sessão) e leituras em cache trazem
+  `asof=<epoch>`, a escassez é projetada a partir dessa hora e tende ao meio conforme a leitura envelhece, e o
+  `--explain` mostra a idade (#197).
+
 ## [0.15.1] — 2026-12-04
 
 ### Corrigido

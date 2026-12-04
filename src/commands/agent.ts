@@ -14,7 +14,7 @@
 // the --impl-agent/--impl-vendor that `orq pick review` prints): the failed try stays as <prefix>.try<n>.*.
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
@@ -243,6 +243,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
+    try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     releaseClaim(O, held.claim.token);

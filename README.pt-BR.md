@@ -207,6 +207,8 @@ shared   = 1.50                          # conta dividida com os conductors cont
    (`agents.<nome>.shared = true`, ou uma lista de contas; por padrão o agente do conductor ativo) contam isso × `weights.shared`.
    A penalidade é `scarcity × (min(pressão, 2) ÷ 2)²`: perto de zero numa conta folgada, 0,15 numa que chega ao limite no
    reset, o peso inteiro no dobro do limite. Nunca tira um agente; isso continua com os limites de cota.
+   Uma leitura que não é fresca (a última sessão do Codex, uma leitura em cache: `asof=` na linha de cota) é projetada a
+   partir de quando foi feita e sua pressão tende a 0,5 com meia-vida de 6 h; o `--explain` mostra a idade (`leitura=16h atrás`).
    **Economia** compara tokens novos por entrega aprovada (a mediana por execução ÷ a fração aprovada na primeira revisão,
    ou respondida para revisores). `reserve` e `policy.pacing_penalty` saíram: o `orq pick` avisa e lê `reserve` como `shared`.
 4. **O watchdog** (`orq rounds --diagnose`), sem `[roles.watchdog]`, pontua os pools de opinion e review juntos: agentes de opinion ganham um
