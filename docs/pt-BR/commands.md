@@ -2,9 +2,12 @@
 
 # Comandos
 
+Na checagem de início do `-T`, o orq lê a tela no herdr e no tmux, então um turno pode mostrar atividade sem editar arquivos.
+Se a tela não puder ser lida, essa checagem só avisa; ela não encerra a execução com `reason=not-started`.
+
 | Comando | O que faz |
 |---|---|
-| `orq agent -a <agent> ...` (`herdr-agent`) | Roda um agente com limite de memória numa aba do herdr, numa janela do tmux ou em segundo plano; `-r` só leitura, `-R <id>` continua a sessão, `-i` anexa um arquivo, `-b <base>` anexa o diff, sem `-m`, o modelo configurado para o papel da execução e o `--level` (`--role`, senão pelo prefixo: `review*` → review, `fix*` ou `-R` → fix, senão impl; `-r` → review), gravado em `<prefix>.job.json`, e o padrão da CLI quando não há nenhum; `-T` a tela do próprio agente (herdr ou tmux; `-R` com ela aberta digita o follow-up nela; a tela que terminou fecha após `[machine] tui_idle_close_min` minutos sem follow-up, padrão 30, `0` = nunca) |
+| `orq agent -a <agent> ...` (`herdr-agent`) | Roda um agente com limite de memória numa aba do herdr, numa janela do tmux ou em segundo plano; `-r` só leitura, `-R <id>` continua a sessão, `-i` anexa um arquivo, `-b <base>` anexa o diff, sem `-m`, o modelo configurado para o papel da execução e o `--level` (`--role`, senão pelo prefixo: `review*` → review, `fix*` ou `-R` → fix, senão impl; `-r` → review), gravado em `<prefix>.job.json`, e o padrão da CLI quando não há nenhum; `-T` a tela do próprio agente (herdr ou tmux; `-R` com ela aberta digita só na tela daquele prefixo; uma tela concluída em outro prefixo tem até `close_tab_after + 5` segundos, no máximo 30, para fechar antes de o follow-up da mesma sessão ser recusado; prompts sem sinal de início avisam após `[machine] tui_start_timeout_min` minutos, padrão 10, e falham com `reason=not-started` após `[machine] tui_idle_close_min`, padrão 30; `tui_start_timeout_min = 0` desliga essa checagem) |
 | `orq instructions claude\|agents` | Escreve o playbook do `/issue` como `SKILL.md` (Claude Code) ou dentro do `AGENTS.md` (Codex, OpenCode…) |
 | `orq notice [--list] [-n N]` | O log de entrega dos avisos aos conductors: cada tentativa, nova tentativa e falha (`<state>/notices.jsonl`) |
 | `orq wait <prefixo>...` | Bloqueia até esses agentes terminarem; imprime `status=` e o arquivo da resposta (qualquer conductor, qualquer terminal) |

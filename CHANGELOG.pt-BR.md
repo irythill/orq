@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- `orq agent -T` avisa uma vez quando o prompt não dá sinal de início e falha como `reason=not-started` no limite de
+  inatividade. Um follow-up `-T -R` não abre a mesma sessão em outro prefixo vivo; uma tela concluída tem um prazo curto para fechar.
+  A detecção de início lê mudanças de tela no herdr e no tmux, inclusive em turnos só de leitura; telas ilegíveis só geram aviso.
+  Após confirmar o início, a consulta à tela e ao worktree para, exceto quando o herdr precisa dela para detectar hooks ausentes.
+
 ### Alterado
 - O README agora é uma introdução curta: o que é o orq, instalação, um começo rápido e os comandos mais usados. Os
   detalhes foram para `docs/`: `configuration.md`, `pick.md`, `daily-use.md`, `commands.md` e `install.md`, e os
