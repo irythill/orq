@@ -77,7 +77,7 @@ export async function pick(argv: string[]): Promise<number> {
   }
   const w = ((cfg.policy ?? {}) as Obj);
   const runs = collectRuns((ws ?? cfg._workspace ?? process.cwd()) as string, Number(w.history_days ?? 30), Number(w.max_rounds ?? 2));
-  const stats = rows(runs);
+  const stats = rows(runs, cfg);
   const cooling = role === "review" ? coolingDown(runs, Number(w.review_fail_streak ?? 2), Number(w.review_fail_hours ?? 24)) : undefined;
   const picksF = join(stateDir(), "picks.jsonl");
   const window = Number((((w.weights ?? {}) as Obj).window) ?? 6);

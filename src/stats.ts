@@ -1,7 +1,8 @@
 // Agent scoreboard from the .orquestra/ history: what each agent delivered and what it cost (port of orq-stats).
 // Per run (<prefix>.run.sh + .log + .done + .out.md): agent, model, role (impl | fix | review | other), status,
-// duration, tokens. "New" tokens = excluding cache reads (what actually weighs on quota); Codex without a session
-// file only reports the total. Implementation delivery = the first review of the same repo in the issue said APPROVED.
+// duration, tokens. "New" tokens = excluding cache reads (what runtime budgets and quota totals use); weighted medians
+// use the reported split when available. Codex without a session file only reports the total. Implementation delivery = the
+// first review of the same repo in the issue said APPROVED.
 // Limitation: follow-ups (-R) reuse the implementation prefix, so the "impl" row shows the last round of that prefix.
 // Agent and model come from the job (<prefix>.job.json argv), then the pick (<prefix>.pick), then the log; a tool
 // without models (a review CLI) has model "-". Time runs to the first turn on a screen run (<prefix>.turns): later
@@ -18,6 +19,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { argvModel, tokenize } from "./agents.js";
+import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
 import { collectRounds, parseFindings, readInvalid } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
@@ -25,12 +27,17 @@ import { claudeTranscript } from "./run-guard.js";
 export interface Run {
   issue: string; name: string; agent: string; model: string; role: string; ok: boolean;
   secs: number; timed: boolean; new: number; tot: number; repo: string; approved?: boolean; at: number /* .done mtime, ms */;
+  split?: TokenSplit;
   loop?: boolean; halluc?: boolean; // undefined = nothing to judge it by
 }
 export interface Row {
   role: string; agent: string; model: string; n: number; ok: number; approved: number | null; n_appr: number;
-  min: number | null; new: number | null; tot: number | null;
+  min: number | null; new: number | null; tot: number | null; wtok: number | null;
   loop?: number | null; n_loop?: number; halluc?: number | null; n_halluc?: number; // % of the runs that could be judged
+}
+
+export interface TokenSplit {
+  input: number; cache_write: number; cache_read: number; output: number; reasoning: number;
 }
 
 const ROLE = /^(impl|fix\d*|review\d*|[a-z]+-review\d*|watchdog\d*)-?/;
@@ -80,23 +87,49 @@ function codexSession(sid: string): string | undefined {
   }
 }
 
-/** [new, total] — new excludes cache reads. */
-export function tokens(agent: string, log: string, sid = ""): [number, number] {
+type TokenCounts = [number, number, TokenSplit?];
+const numeric = (v: unknown) => typeof v === "number" && Number.isFinite(v) ? v : 0;
+const has = (o: object, k: string) => Object.prototype.hasOwnProperty.call(o, k);
+const split = (input: unknown, cacheWrite: unknown, cacheRead: unknown, output: unknown, reasoning: unknown = 0): TokenSplit =>
+  ({ input: numeric(input), cache_write: numeric(cacheWrite), cache_read: numeric(cacheRead), output: numeric(output), reasoning: numeric(reasoning) });
+const addSplit = (a: TokenSplit, b: TokenSplit): void => {
+  a.input += b.input; a.cache_write += b.cache_write; a.cache_read += b.cache_read; a.output += b.output; a.reasoning += b.reasoning;
+};
+
+/** Weighted token count from reported usage, merging agent overrides over policy weights. */
+export function weightedTokens(usage: TokenSplit, cfg: Obj = DEFAULTS, agent = ""): number {
+  const defaults = (DEFAULTS.policy as Obj).token_weights as Obj;
+  const policy = ((cfg.policy as Obj | undefined)?.token_weights as Obj | undefined) ?? {};
+  const agentWeights = ((((cfg.agents as Obj | undefined)?.[agent]) as Obj | undefined)?.token_weights as Obj | undefined) ?? {};
+  const w = { ...defaults, ...policy, ...agentWeights };
+  return usage.input * numeric(w.in ?? 1) + usage.cache_write * numeric(w.cache_write ?? 1.25)
+    + usage.cache_read * numeric(w.cache_read ?? 0.1) + (usage.output + usage.reasoning) * numeric(w.out ?? 4);
+}
+
+/** [new, total, split?] — new excludes cache reads; split is present only when the agent reports token categories. */
+export function tokens(agent: string, log: string, sid = ""): TokenCounts {
   let neu = 0, tot = 0;
   if (agent === "codex") {
     const f = sid && codexSession(sid);
     if (f) {
       const last = read(f).split("\n").filter((l) => l.includes('"total_token_usage"')).pop();
-      const u = last && /"total_token_usage":(\{[^}]*\})/.exec(last);
+      const u = last && /"total_token_usage"\s*:\s*(\{[^}]*\})/.exec(last);
       if (u) {
         const j = JSON.parse(u[1]);
-        return [j.total_tokens - (j.cached_input_tokens ?? 0), j.total_tokens];
+        const input = numeric(j.input_tokens), cacheRead = numeric(j.cached_input_tokens), cacheWrite = numeric(j.cache_write_input_tokens);
+        const hasSplit = has(j, "input_tokens") && has(j, "output_tokens");
+        const usage = hasSplit ? split(Math.max(0, input - cacheRead - cacheWrite), cacheWrite, cacheRead,
+          Math.max(0, numeric(j.output_tokens) - numeric(j.reasoning_output_tokens)), j.reasoning_output_tokens) : undefined;
+        const counts: TokenCounts = [numeric(j.total_tokens) - cacheRead, numeric(j.total_tokens)];
+        if (usage) counts.push(usage);
+        return counts;
       }
     }
     const all = [...log.matchAll(/tokens used\s*\n\s*([\d,]+)/g)];
     if (all.length) tot = neu = Number(all[all.length - 1][1].replace(/,/g, ""));
     return [neu, tot];
   }
+  let usageSplit: TokenSplit | undefined, splitKnown = true;
   for (const line of log.split("\n")) {
     if (!line.startsWith("{")) continue;
     let e: any;
@@ -105,25 +138,39 @@ export function tokens(agent: string, log: string, sid = ""): [number, number] {
       const u = e.usage ?? {};
       const n = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
       [neu, tot] = [n, n + (u.cache_read_input_tokens ?? 0)];
+      usageSplit = has(u, "input_tokens") || has(u, "cache_creation_input_tokens") || has(u, "cache_read_input_tokens") || has(u, "output_tokens")
+        ? split(u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens, u.output_tokens) : undefined;
     } else if (agent === "opencode" && e.type === "step_finish") {
       const t = e.part?.tokens ?? {};
       // Newer opencode has no total: input + output + reasoning + cache.
       const all = t.total ?? (t.input ?? 0) + (t.output ?? 0) + (t.reasoning ?? 0) + (t.cache?.read ?? 0) + (t.cache?.write ?? 0);
       neu += all - (t.cache?.read ?? 0);
       tot += all;
+      const hasSplit = ["input", "output", "reasoning"].some((k) => has(t, k)) || (t.cache && typeof t.cache === "object");
+      if (hasSplit) {
+        usageSplit ??= split(0, 0, 0, 0);
+        addSplit(usageSplit, split(t.input, t.cache?.write, t.cache?.read, t.output, t.reasoning));
+      } else if (t.total !== undefined) splitKnown = false;
     } else if (agent === "antigravity" && e.event === "result") {
       const u = e.result?.usage ?? {};
       [neu, tot] = [u.total_tokens ?? 0, (u.total_tokens ?? 0) + (u.cache_read_tokens ?? 0)]; // agy's total excludes cache
+      if (has(u, "input_tokens") && has(u, "output_tokens"))
+        usageSplit = split(u.input_tokens, u.cache_write_input_tokens ?? u.cache_creation_input_tokens,
+          u.cache_read_tokens ?? u.cache_read_input_tokens, u.output_tokens);
     }
   }
-  return [neu, tot];
+  const counts: TokenCounts = [neu, tot];
+  if (splitKnown && usageSplit) counts.push(usageSplit);
+  return counts;
 }
 
 /** [new, total] of the Claude messages in a transcript stamped within [from, to] (ms). The transcript repeats a message
  *  per content block with the same usage: each message id counts once. */
-export function transcriptTokens(text: string, from: number, to: number): [number, number] {
+export function transcriptTokens(text: string, from: number, to: number): TokenCounts {
   const seen = new Set<string>();
   let neu = 0, tot = 0;
+  const usageSplit = split(0, 0, 0, 0);
+  let hasUsage = false;
   for (const line of text.split("\n")) {
     if (!line.includes('"usage"')) continue;
     let e: any;
@@ -134,8 +181,12 @@ export function transcriptTokens(text: string, from: number, to: number): [numbe
     if (id) { if (seen.has(id)) continue; seen.add(id); }
     const n = (u.input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0) + (u.output_tokens ?? 0);
     neu += n; tot += n + (u.cache_read_input_tokens ?? 0);
+    addSplit(usageSplit, split(u.input_tokens, u.cache_creation_input_tokens, u.cache_read_input_tokens, u.output_tokens));
+    hasUsage ||= has(u, "input_tokens") || has(u, "cache_creation_input_tokens") || has(u, "cache_read_input_tokens") || has(u, "output_tokens");
   }
-  return [neu, tot];
+  const counts: TokenCounts = [neu, tot];
+  if (hasUsage) counts.push(usageSplit);
+  return counts;
 }
 
 /** The transcript files of a Claude session: the session's own and its subagents'. */
@@ -222,17 +273,24 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
           : name.startsWith("impl") ? "impl" : "other";
       const out = read(`${pre}.out.md`);
       const sid = read(`${pre}.id`).trim() || job?.session || "";
-      let [neu, tot] = tokens(agent, log, sid);
+      let [neu, tot, runSplit] = tokens(agent, log, sid);
       if (agent === "claude" && !tot && sid) {
         const cdir = job?.env?.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+        const transcriptSplit = split(0, 0, 0, 0);
+        let sawTranscriptTokens = false, allTranscriptSplits = true;
         for (const f of claudeFiles(cdir, sid)) {
-          const [a, b] = transcriptTokens(read(f), start, doneAt);
+          const [a, b, s] = transcriptTokens(read(f), start, doneAt);
           neu += a; tot += b;
+          if (b) {
+            sawTranscriptTokens = true;
+            if (s) addSplit(transcriptSplit, s); else allTranscriptSplits = false;
+          }
         }
+        runSplit = sawTranscriptTokens && allTranscriptSplits ? transcriptSplit : undefined;
       }
       runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
         secs: Math.max(0, Math.floor((end - start) / 1000)), timed, new: neu, tot, at: doneAt,
-        repo: name.includes("-") ? name.slice(name.indexOf("-") + 1) : "" });
+        repo: name.includes("-") ? name.slice(name.indexOf("-") + 1) : "", split: runSplit });
     }
   }
   // Implementation delivery: the first review of the same repo in the issue.
@@ -290,7 +348,8 @@ const median = (xs: number[]) => {
   return s.length % 2 ? s[h] : (s[h - 1] + s[h]) / 2;
 };
 
-export function rows(runs: Run[]): Row[] {
+/** Groups run history into per-agent medians, including weighted usage only from runs with a reported split. */
+export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
   const groups = new Map<string, Run[]>();
   for (const r of runs) {
     const k = JSON.stringify([r.role, r.agent, r.model]);
@@ -306,6 +365,7 @@ export function rows(runs: Run[]): Row[] {
       min: rs.some((r) => r.timed) ? Math.round(median(rs.filter((r) => r.timed).map((r) => r.secs)) / 6) / 10 : null,
       new: withTok.length ? Math.floor(median(withTok.map((r) => r.new))) : null,
       tot: withTok.length ? Math.floor(median(withTok.map((r) => r.tot))) : null,
+      wtok: rs.some((r) => r.split) ? median(rs.filter((r) => r.split).map((r) => weightedTokens(r.split!, cfg, r.agent))) : null,
       loop: pct(lp), n_loop: lp.length, halluc: pct(hl), n_halluc: hl.length };
   });
 }

@@ -6,8 +6,8 @@
 //     − scarcity * account scarcity + prefer (a watchdog from the opinion pool) + explore (fewer than `min_samples` runs, fading with n, none after
 //     `explore_streak` picks in a row) + looping * loop-free + hallucination * grounded (1 − the rates orq stats measures:
 //     looping for impl/fix/worker on its impl and fix rows; hallucination also for review/opinion/watchdog).
-//     Each axis is (prior·k + observed·n)/(k + n), k = min_samples. Economy compares new tokens per approved delivery
-//     (median per run ÷ approval rate; answered rate for roles without a verdict), not per run.
+//     Each axis is (prior·k + observed·n)/(k + n), k = min_samples. Economy compares weighted tokens per approved
+//     delivery when all passing candidates with token data have a split; otherwise every candidate uses new tokens.
 // Filters: --exclude-agent, orq block, a CLI that doesn't resolve on PATH, nobody reviews their own code (unless no other agent can),
 // a watchdog is neither the implementer nor the issue's reviewer (unless no other agent can), cross-vendor rule, a model for the role/level,
 // quota under the limits: policy.quota_week (95) on the weekly window, and on the 5h one policy.quota_5h per level
@@ -413,8 +413,14 @@ function pickOnce(inp: PickInput): PickResult {
   // Delivery: implementers by first-review approval once 3 verdicts exist, everyone else by answered runs.
   const approvedOf = (st?: Row) => role === "impl" && st?.approved != null && st.n_appr >= 3;
   const successOf = (st?: Row) => (st ? (approvedOf(st) ? st.approved! : st.ok) / 100 : undefined);
-  // New tokens per approved delivery: the median run ÷ the share of runs that deliver (floored, so 0% isn't infinite).
-  const costOf = (st?: Row) => (st?.new ? st.new / Math.max(successOf(st)!, 0.1) : undefined);
+  // Compare one token measure across the whole pick; otherwise the larger weighted values unfairly lose to raw counts.
+  const measuredTokens = pass.filter((c) => c.st?.new != null || c.st?.wtok != null);
+  const weighted = measuredTokens.length > 0 && measuredTokens.every((c) => c.st?.wtok != null);
+  // Median run tokens ÷ the share of runs that deliver (floored, so 0% isn't infinite).
+  const costOf = (st?: Row) => {
+    const tokens = weighted ? st?.wtok : st?.new;
+    return tokens == null ? undefined : tokens / Math.max(successOf(st) ?? 0, 0.1);
+  };
   const refTok = best(pass.filter((c) => costOf(c.st)).map((c) => ({ v: costOf(c.st)!, solid: !few(c.st) })));
   const refMin = best(pass.filter((c) => c.st?.min).map((c) => ({ v: Math.max(c.st!.min!, 0.1), solid: !few(c.st) })));
   const axis = (label: string, prior: number, obs: number | undefined, n: number) => {
@@ -426,6 +432,7 @@ function pickOnce(inp: PickInput): PickResult {
     const appr = approvedOf(c.st), cost = costOf(c.st);
     const d = axis(m("delivery", "entrega"), prior, successOf(c.st), appr ? c.st!.n_appr : n);
     const t = axis(m("economy", "economia"), prior, cost && refTok ? Math.min(1, refTok / cost) : undefined, n);
+    const economy = `${t.txt} (${weighted ? m("weighted tokens", "tokens ponderados") : m("new tokens", "tokens novos")})`;
     const s = axis(m("speed", "rapidez"), prior, c.st?.min && refMin ? Math.min(1, refMin / Math.max(c.st.min, 0.1)) : undefined, n);
     // Share of judged runs without the failure, over the rows that measured it.
     const clean = (key: "loop" | "halluc") => {
@@ -449,7 +456,7 @@ function pickOnce(inp: PickInput): PickResult {
     const score = w.quality * d.v + w.tokens * t.v + w.speed * s.v + w.looping * (lp?.v ?? 0) + w.hallucination * (hl?.v ?? 0)
       - w.rotation * used
       - scarce + (preferred ? w.prefer : 0) + explore;
-    const why = `${d.txt} ${t.txt} ${s.txt} ${lp ? `${lp.txt} ` : ""}${hl ? `${hl.txt} ` : ""}${m("rotation", "rodízio")}=-${used} `
+    const why = `${d.txt} ${economy} ${s.txt} ${lp ? `${lp.txt} ` : ""}${hl ? `${hl.txt} ` : ""}${m("rotation", "rodízio")}=-${used} `
       + (scarce >= 0.005 || c.shared || c.age ? `${m("scarcity", "escassez")}=-${scarce.toFixed(2)}${tags ? `(${tags})` : ""} ` : "")
       + (preferred ? `${m("opinion", "opinião")}=+${w.prefer.toFixed(2)} ` : "")
       + (explore ? `${m("explore", "explorar")}=+${explore.toFixed(2)} ` : "")

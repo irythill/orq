@@ -21,8 +21,10 @@
    reset, o peso inteiro no dobro do limite. Nunca tira um agente; isso continua com os limites de cota.
    Uma leitura que não é fresca (a última sessão do Codex, uma leitura em cache: `asof=` na linha de cota) é projetada a
    partir de quando foi feita e sua pressão tende a 0,5 com meia-vida de 6 h; o `--explain` mostra a idade (`leitura=16h atrás`).
-   **Economia** compara tokens novos por entrega aprovada (a mediana por execução ÷ a fração aprovada na primeira revisão,
-   ou respondida para revisores). `reserve` e `policy.pacing_penalty` saíram: o `orq pick` avisa e lê `reserve` como `shared`.
+   **Economia** compara tokens ponderados por entrega aprovada quando todo candidato com dados de tokens tem a divisão
+   (mediana ponderada por execução ÷ a fração aprovada na primeira revisão, ou respondida para revisores). Se algum
+   candidato medido não tiver a divisão, a escolha inteira usa tokens novos. `--explain` indica qual contagem foi usada.
+   `reserve` e `policy.pacing_penalty` saíram: o `orq pick` avisa e lê `reserve` como `shared`.
 4. **O watchdog** (`orq rounds --diagnose`), sem `[roles.watchdog]`, pontua os pools de opinion e review juntos: agentes de opinion ganham um
    bônus `weights.prefer` (0,30), então um único agente de opinion sem cota não deixa o diagnóstico sem agente. Ele não é o implementador
    nem o revisor da issue (`--review-agent`) enquanto outro agente puder assumir.

@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq stats --json` informa medianas ponderadas de tokens a partir das divisões de entrada, cache, saída e raciocínio
+  fornecidas pelos agentes. `[policy.token_weights]` define os pesos relativos, com sobrescritas parciais por agente;
+  `orq pick` usa tokens ponderados na economia quando todos os candidatos com dados de tokens têm uma divisão. Caso
+  contrário, usa tokens novos em toda a escolha (#198).
+
 ### Corrigido
 - `orq agent -T` avisa uma vez quando o prompt não dá sinal de início e falha como `reason=not-started` no limite de
   inatividade. Um follow-up `-T -R` não abre a mesma sessão em outro prefixo vivo; uma tela concluída tem um prazo curto para fechar.

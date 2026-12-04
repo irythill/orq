@@ -79,7 +79,7 @@ review_fail_hours = 24                   # … contando só as reviews das últi
 # [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
-tokens   = 0.45                          # gastou pouco? (tokens novos por entrega aprovada)
+tokens   = 0.45                          # gastou pouco? (tokens ponderados quando disponíveis; senão, novos por entrega aprovada)
 speed    = 0.15
 looping  = 0.20                          # did its issues converge? (no max_rounds hit, no repeated blocker, no watchdog)
 hallucination = 0.20                     # were its claims true? (tests it said pass, files it named, findings marked invalid)
@@ -87,6 +87,25 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalidade para a conta que está acabando (ritmo vs reset, contra o limite do pick); 0 = desliga
 shared   = 1.50                          # conta dividida com os conductors conta o uso × isto
 ```
+
+O eixo de economia usa `[policy.token_weights]` para estimar o custo relativo de cada tipo de token informado. As tabelas
+dos agentes sobrescrevem parcialmente os valores da política; chaves omitidas mantêm o valor da política.
+
+```toml
+[policy.token_weights]
+in = 1
+cache_write = 1.25
+cache_read = 0.1
+out = 4
+
+[agents.codex.token_weights]
+out = 5                              # muda só o peso de saída deste agente
+```
+
+A contagem ponderada é `entrada × in + escrita de cache × cache_write + leitura de cache × cache_read + (saída + raciocínio) × out`.
+Execuções sem divisão informada não têm contagem ponderada; se algum candidato medido não tiver esse valor, o `orq pick`
+usa tokens novos para todos os candidatos. `orq stats --json` informa a mediana ponderada por execução como `wtok` (`null`
+quando nenhuma execução tem a divisão). As colunas `tok novos` e `tok total` mantêm as contagens atuais.
 
 ## Idioma e tema
 
