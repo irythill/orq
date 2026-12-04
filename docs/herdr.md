@@ -89,3 +89,15 @@ delivery = "system"     # off | herdr (inside herdr) | terminal | system
 Then: `herdr server reload-config`. orq notices show up as "✓ <ID> <step> <repo>" or "✗ ..." with the
 answer file in the body. On WSL the pop-up depends on herdr reaching Windows; if nothing shows, use
 `delivery = "herdr"` (notice inside the herdr window).
+
+## orq extras in herdr
+
+herdr is optional, but it gives orq the most polish: children in their own tabs, notices typed into the conductor's
+pane, and a few extras:
+- `orq conductor` (or `herdr-conductor`) in a herdr pane also names the pane "conductor".
+- `ui.toast.delivery = "system"` in herdr's config makes each finished step pop up a native OS notification; failures
+  also get a herdr notification with sound, and a CI run turning red or green pops one too.
+- `orq quota --line` fits herdr's tab bar (a `tab_bar_right` command entry,
+  [above](#quota-in-the-tab-bar)).
+- A key for the language: `install.sh` links the `orq` herdr plugin; bind its `orq.lang-toggle` action (snippet in
+  `herdr-plugin/herdr-plugin.toml`) — e.g. `prefix+shift+l` — and `orq.board` to open the board as an overlay.
