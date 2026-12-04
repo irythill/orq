@@ -4011,6 +4011,10 @@ test("stats: weighted token count merges defaults, policy weights and partial ag
   assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } } }), 210);
   assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } },
     agents: { a: { token_weights: { in: 0.5, cache_write: 2 } } } }, "a"), 195);
+  // A weight that isn't a number falls through to the next level, not to 0.
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { out: "4x" } } }), 218);
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } },
+    agents: { a: { token_weights: { out: "high" } } } }, "a"), 210);
 });
 
 test("stats: weighted row median uses only runs with a split", async () => {

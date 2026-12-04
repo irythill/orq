@@ -96,14 +96,15 @@ const addSplit = (a: TokenSplit, b: TokenSplit): void => {
   a.input += b.input; a.cache_write += b.cache_write; a.cache_read += b.cache_read; a.output += b.output; a.reasoning += b.reasoning;
 };
 
-/** Weighted token count from reported usage, merging agent overrides over policy weights. */
+/** Weighted token count from reported usage: per weight, the agent's override, else the policy's, else the built-in;
+ *  a value that isn't a finite number is skipped. */
 export function weightedTokens(usage: TokenSplit, cfg: Obj = DEFAULTS, agent = ""): number {
   const defaults = (DEFAULTS.policy as Obj).token_weights as Obj;
   const policy = ((cfg.policy as Obj | undefined)?.token_weights as Obj | undefined) ?? {};
   const agentWeights = ((((cfg.agents as Obj | undefined)?.[agent]) as Obj | undefined)?.token_weights as Obj | undefined) ?? {};
-  const w = { ...defaults, ...policy, ...agentWeights };
-  return usage.input * numeric(w.in ?? 1) + usage.cache_write * numeric(w.cache_write ?? 1.25)
-    + usage.cache_read * numeric(w.cache_read ?? 0.1) + (usage.output + usage.reasoning) * numeric(w.out ?? 4);
+  const w = (k: string) => numeric([agentWeights[k], policy[k], defaults[k]].find((v) => typeof v === "number" && Number.isFinite(v)));
+  return usage.input * w("in") + usage.cache_write * w("cache_write")
+    + usage.cache_read * w("cache_read") + (usage.output + usage.reasoning) * w("out");
 }
 
 /** [new, total, split?] — new excludes cache reads; split is present only when the agent reports token categories. */
@@ -365,7 +366,7 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
       min: rs.some((r) => r.timed) ? Math.round(median(rs.filter((r) => r.timed).map((r) => r.secs)) / 6) / 10 : null,
       new: withTok.length ? Math.floor(median(withTok.map((r) => r.new))) : null,
       tot: withTok.length ? Math.floor(median(withTok.map((r) => r.tot))) : null,
-      wtok: rs.some((r) => r.split) ? median(rs.filter((r) => r.split).map((r) => weightedTokens(r.split!, cfg, r.agent))) : null,
+      wtok: rs.some((r) => r.split) ? Math.floor(median(rs.filter((r) => r.split).map((r) => weightedTokens(r.split!, cfg, r.agent)))) : null,
       loop: pct(lp), n_loop: lp.length, halluc: pct(hl), n_halluc: hl.length };
   });
 }
