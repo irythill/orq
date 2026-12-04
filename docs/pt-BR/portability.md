@@ -117,7 +117,8 @@ agent_mem_max = "5G"       # padrão para todo agente; "off" desliga; ferramenta
 test_mem_max  = "6G"
 mem_enforce   = "auto"     # auto | kernel | watchdog | off
 agent_priority = "low"     # low | idle | normal: agentes cedem CPU/disco ao desktop quando a máquina está ocupada
-tui_idle_close_min = 30    # minutos que um agente -T que terminou espera por follow-up antes de fechar; 0 = nunca
+tui_idle_close_min = 30    # minutos de espera após um turno ou até falhar se o prompt não começar; 0 = nunca
+tui_start_timeout_min = 10 # avisa se um prompt -T não começar; falha como reason=not-started em tui_idle_close_min; 0 = desliga
 [agents.codex]
 mem_max = "6G"             # sobrescreve só para este agente
 ```

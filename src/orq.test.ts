@@ -62,6 +62,7 @@ test("config: defaults, layers, get, files", () => {
   const all = JSON.parse(run("config", "-w", join(root, "ws")).stdout);
   assert.equal(all.machine.agent_mem_max, "8G");
   assert.equal(all.machine.test_slots, 1);
+  assert.equal(all.machine.tui_start_timeout_min, 10);
   assert.equal(all.policy.max_rounds, 3);
   assert.equal(all._workspace, join(root, "ws"));
   assert.equal(run("config", "get", "nope.nothing").status, 1);
@@ -1740,6 +1741,33 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
 });
 
 const hasTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
+test("agent -T -R refuses a session held by another prefix and releases the new prefix claim", { skip: !hasTmux && "no tmux" }, () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "AGENT", "HERDR_AGENT_TUI"]) delete (env as Record<string, string | undefined>)[k];
+  const sock = join(root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env }).status, 0);
+  try {
+    const opened = spawnSync("tmux", ["-S", sock, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t", "-n", "holder", "sleep 60"], { env, encoding: "utf8" });
+    assert.equal(opened.status, 0, opened.stderr);
+    const pane = opened.stdout.trim(), folder = join(root, "ws", ".orquestra", "ORQ-205"), sibling = join(folder, "impl-x"), candidate = join(folder, "impl-xb");
+    mkdirSync(folder, { recursive: true }); mkdirSync(join(root, "repo"));
+    Object.assign(env, { TMUX: `${sock},0,0`, ORQ_TERMINAL: "tmux", HERDR_CLOSE_DELAY: "0" });
+    mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+    writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+      run: "true", tui: "true", tui_resume: "true", mem_max: "off" } } }));
+    writeFileSync(join(root, "p.md"), "follow up\n");
+    writeFileSync(`${sibling}.id`, "session-205\n");
+    writeFileSync(`${sibling}.pid`, String(process.pid));
+    writeFileSync(`${sibling}.pane`, `tmux:${pane}\n`);
+    const refused = run("agent", "-a", "fake", "-T", "-R", "session-205", "-t", "follow-up", "-d", join(root, "repo"), "-o", candidate, "--", join(root, "p.md"));
+    assert.equal(refused.status, 3, refused.stdout + refused.stderr);
+    assert.ok(refused.stderr.includes("impl-x"));
+    assert.ok(refused.stderr.includes(`orq wait ${sibling}`));
+    assert.ok(refused.stderr.includes(`-o ${sibling}`));
+    assert.ok(!existsSync(`${candidate}.job.json`), "nothing started");
+    assert.ok(!existsSync(`${candidate}.lock`), "the early refusal released the prefix claim");
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"], { env }); }
+});
 test("agent --turn: OpenCode failing by itself is resumed in its open screen, then reported once the resumes are used up", { skip: !hasTmux && "no tmux" }, () => {
   const { root, env } = sandbox();
   delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
@@ -1955,6 +1983,45 @@ test("missedTurn: a -T turn without its hook is one seen busy after the last .do
   assert.equal(missedTurn(d, now - 200_000, now - 90_000, 60_000, now), true); // .done from an earlier turn
   utimesSync(d, new Date(now - 100_000), new Date(now - 100_000));
   assert.equal(missedTurn(d, now - 200_000, now - 90_000, 60_000, now), false); // the hook wrote it
+});
+
+test("tui start check: signals, one warning, idle failure, and timeout off", async () => {
+  const { tuiStarted, tuiStartDecision } = await import("./commands/agent.js");
+  const launchAt = 1_000, before = { screen: "prompt", tree: "HEAD\n" }, same = { ...before };
+  const signal = (extra = {}, current = same) => tuiStarted({ launchAt, before, current, ...extra });
+  assert.equal(signal(), false, "no signal yet");
+  assert.equal(signal({ busyAt: launchAt + 1 }), true, "herdr saw working/blocked");
+  assert.equal(signal({ doneAt: launchAt + 1 }), true, ".done followed launch");
+  assert.equal(signal({ hookAt: launchAt + 1 }), true, "turn hook followed launch");
+  assert.equal(signal({}, { screen: "changed", tree: before.tree }), true, "screen changed");
+  assert.equal(signal({}, { screen: before.screen, tree: "changed" }), true, "worktree changed");
+
+  const base = { launchAt, timeoutMs: 10 * 60_000, idleMs: 30 * 60_000, started: false, warned: false };
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 9 * 60_000 }), "wait");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 10 * 60_000 }), "warn");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 11 * 60_000, warned: true }), "wait", "warning only once");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 12 * 60_000, started: true }), "wait", "started runs do not warn");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 30 * 60_000, warned: true }), "fail");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 60 * 60_000, timeoutMs: 0 }), "wait", "0 disables the check");
+});
+
+test("findSessionHolder: only a live open sibling with the same .id holds the session", async () => {
+  const { findSessionHolder } = await import("./commands/agent.js");
+  const { utimesSync } = await import("node:fs");
+  const folder = mkdtempSync(join(tmpdir(), "orq-session-holder-")), sibling = join(folder, "impl-x");
+  writeFileSync(`${sibling}.id`, "session-1\n");
+  writeFileSync(`${sibling}.pid`, "123\n");
+  writeFileSync(`${sibling}.pane`, "tmux:%1\n");
+  const live = (pid: number) => pid === 123, open = (pane: string) => pane === "tmux:%1";
+  assert.deepEqual(findSessionHolder(folder, "session-1", "", live, open), { prefix: sibling, pid: 123, pane: "tmux:%1", finished: false });
+  writeFileSync(`${sibling}.run.sh`, "launch\n"); writeFileSync(`${sibling}.done`, "status=ok\n");
+  utimesSync(`${sibling}.run.sh`, new Date(1_000), new Date(1_000));
+  utimesSync(`${sibling}.done`, new Date(2_000), new Date(2_000));
+  assert.equal(findSessionHolder(folder, "session-1", "", live, open)?.finished, true, ".done after launch is waiting to close");
+  assert.equal(findSessionHolder(folder, "different", "", live, open), undefined);
+  assert.equal(findSessionHolder(folder, "session-1", "", () => false, open), undefined, "dead runner is ignored");
+  assert.equal(findSessionHolder(folder, "session-1", "", live, () => false), undefined, "closed screen is ignored");
+  assert.equal(findSessionHolder(folder, "session-1", sibling, live, open), undefined, "the current prefix is excluded");
 });
 
 test("hookWatch: no signal while a subagent runs or the screen/worktree moves; a genuine missing hook is signalled", async () => {

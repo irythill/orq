@@ -8,7 +8,9 @@
 // -T (or machine.tui / HERDR_AGENT_TUI=1): the agent's own screen (its `tui` template) in a herdr tab or tmux window,
 // same cap and files. The agent calls `orq agent --turn <job> <kind>` at every end of turn, which writes .out.md/.id/
 // .done and notifies; the screen stays open (holding memory) until you close it. -T -R with the screen still open types
-// the follow-up into it; with the screen closed it reopens the session (tui_resume).
+// the follow-up into it; with the screen closed it reopens the session (tui_resume). A session already open on another
+// prefix is never reused: a completed screen gets a short chance to close, otherwise the follow-up is refused.
+// Prompts that never start warn after machine.tui_start_timeout_min and fail after machine.tui_idle_close_min.
 // A write run also leaves <prefix>.refs (HEAD and the files its answer names that don't exist) for orq stats.
 // A headless review that ends status=fail is retried with another reviewer on the same prefix (policy.review_retry, needs
 // the --impl-agent/--impl-vendor that `orq pick review` prints): the failed try stays as <prefix>.try<n>.*.
@@ -52,6 +54,7 @@ interface Job {
   session?: string; fromLog?: string; parent: string; host: Host; unit: string; cap?: number; swap?: number;
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
   okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean;
+  tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
 }
@@ -136,6 +139,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (badModel) { console.error(badModel); return 2; }
   if (acc && !def.accounts) { console.error(m(`-c only applies to agents with Claude accounts (claude)`, `-c só vale para agentes com contas Claude (claude)`)); return 2; }
   const mach = (cfg.machine ?? {}) as Obj;
+  const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const host = detectHost(cfg);
   // Screen by default (machine.tui, HERDR_AGENT_TUI=1) only where it can be: a terminal host and an agent with a screen.
   if (!tui && (process.env.HERDR_AGENT_TUI === "1" || mach.tui === true) && host !== "plain" && def.tui && (!resume || def.tui_resume)) tui = true;
@@ -250,6 +254,15 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
     return 0;
   }
+  if (tui && resume) {
+    const holder = await waitForSessionHolder(O, resume, closeAfter);
+    if (holder) {
+      const other = basename(holder.prefix);
+      console.error(m(`session ${resume} is still open on ${other}: wait for it with orq wait ${holder.prefix}, then retry, or follow up on that prefix with -o ${holder.prefix}. Nothing started.`,
+        `a sessão ${resume} ainda está aberta em ${other}: espere com orq wait ${holder.prefix} e tente de novo, ou continue nesse prefixo com -o ${holder.prefix}. Nada foi iniciado.`));
+      return 3;
+    }
+  }
   for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
@@ -319,7 +332,6 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       quotaGuard = guardFor(ac, limitsFor((cfg.policy ?? {}) as Obj, "high"), Number(ad.headroom ?? 0));
     }
   }
-  const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const unit = `herdr-agent-${Math.floor(Date.now() / 1000)}-${process.pid}`; // herdr-board lists herdr-agent-* scopes
   const prior = inheritedRetry();
   const retries = prior ? prior.left : Number(getPath(cfg, "policy.review_retry") ?? 1);
@@ -341,6 +353,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     // A review (-r, prefix review*) must end with a verdict; policy.review_verdict = false turns the check off.
     review: ro && /^review/i.test(basename(O)) && getPath(cfg, "policy.review_verdict") !== false,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
+    tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
   };
@@ -428,6 +441,46 @@ export function releaseClaim(O: string, token: string | undefined): void {
   if (!token) return;
   try { if ((JSON.parse(readFileSync(`${O}.lock`, "utf8")) as Claim).token === token) rmSync(`${O}.lock`, { force: true }); }
   catch { /* none, or not ours */ }
+}
+
+/** A live TUI holding a session through another prefix. `finished` means its current `.done` followed its last launch. */
+export interface SessionHolder { prefix: string; pid: number; pane: string; finished: boolean }
+
+/** Find a sibling screen for `session`; injected liveness checks keep the lookup testable without a terminal server. */
+export function findSessionHolder(folder: string, session: string, excludePrefix = "",
+  isAlive: (pid: number) => boolean = alive, isOpen: (pane: string) => boolean = screenOpen): SessionHolder | undefined {
+  let files: string[];
+  try { files = readdirSync(folder).filter((f) => f.endsWith(".id")); } catch { return undefined; }
+  for (const f of files) {
+    const prefix = join(folder, f.slice(0, -3));
+    if (excludePrefix && resolve(prefix) === resolve(excludePrefix)) continue;
+    let id = "", pid = 0, pane = "";
+    try { id = readFileSync(join(folder, f), "utf8").trim(); } catch { continue; }
+    if (!id || id !== session) continue;
+    try { pid = Number(readFileSync(`${prefix}.pid`, "utf8")); } catch { continue; }
+    if (!isAlive(pid)) continue;
+    try { pane = readFileSync(`${prefix}.pane`, "utf8").trim(); } catch { continue; }
+    if (!pane || !isOpen(pane)) continue;
+    let finished = false;
+    try { finished = statSync(`${prefix}.done`).mtimeMs >= statSync(`${prefix}.run.sh`).mtimeMs; } catch { /* current turn has not ended */ }
+    return { prefix, pid, pane, finished };
+  }
+  return undefined;
+}
+
+/** Wait briefly for a completed sibling screen to close; a running holder or timeout is returned for the refusal. */
+async function waitForSessionHolder(O: string, session: string, closeAfter: number): Promise<SessionHolder | undefined> {
+  let holder = findSessionHolder(dirname(O), session, O);
+  if (!holder || !holder.finished) return holder;
+  const deadline = Date.now() + Math.min(30_000, Math.max(0, closeAfter * 1000 + 5_000));
+  while (Date.now() < deadline) {
+    await sleep(Math.min(500, deadline - Date.now()));
+    const current = findSessionHolder(dirname(O), session, O);
+    if (!current) return undefined;
+    if (current.prefix !== holder.prefix || !current.finished) return current;
+    holder = current;
+  }
+  return findSessionHolder(dirname(O), session, O);
 }
 
 /** The previous run on prefix `O` is still going: its runner pid is alive, or (no pid file yet / runner gone) its systemd scope is. */
@@ -634,6 +687,21 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
  *  it, a turn's end rewrites it) and the screen was not seen busy (`busyAt`, epoch ms, from herdr's agent status). */
 export function idleExpired(done: string, idleMs: number, now = Date.now(), busyAt = 0): boolean {
   try { return idleMs > 0 && now - Math.max(statSync(done).mtimeMs, busyAt) >= idleMs; } catch { return false; }
+}
+
+/** Whether a TUI run has evidence of starting after launch: herdr busy, hook output, or a changed screen/worktree. */
+export function tuiStarted(o: { launchAt: number; busyAt?: number; doneAt?: number; hookAt?: number; before: Probe; current: Probe }): boolean {
+  return (o.busyAt ?? 0) >= o.launchAt || (o.doneAt ?? 0) >= o.launchAt || (o.hookAt ?? 0) >= o.launchAt
+    || o.before.screen !== o.current.screen || o.before.tree !== o.current.tree;
+}
+
+/** The start watchdog's next action; timeout 0 disables both its warning and its not-started failure. */
+export function tuiStartDecision(o: { launchAt: number; now: number; timeoutMs: number; idleMs: number; started: boolean; warned: boolean }): "wait" | "warn" | "fail" {
+  if (o.timeoutMs <= 0 || o.started) return "wait";
+  const elapsed = o.now - o.launchAt;
+  if (o.idleMs > 0 && elapsed >= o.idleMs) return "fail";
+  if (!o.warned && elapsed >= o.timeoutMs) return "warn";
+  return "wait";
 }
 
 /** A -T turn ended without its hook: the screen was seen busy (`busyAt`) after the last .done (if any), and has been
@@ -946,12 +1014,16 @@ async function runJob(file: string): Promise<number> {
       for (const k of j.unset) delete env[k];
       // Ctrl+C belongs to the agent (it reaches us too, as part of the terminal's foreground group). The screen going
       // away (tab or tmux server closed) still ends the agent and cleans up.
-      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, idleClosed = false;
+      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined;
+      let idleClosed = false, notStartedClosed = false;
       let run: ReturnType<typeof watchRun> | undefined;
       process.on("SIGINT", () => { /* the agent's */ });
       // The screen going away or being killed from outside: end the agent, and close the tab too (a dead tab stayed open).
       const gone = () => { if (child) killTree(child, false); end(129); closeOwnTab(j.host); process.exit(0); };
       for (const sig of ["SIGHUP", "SIGTERM"] as NodeJS.Signals[]) process.on(sig, gone);
+      const pane = j.host === "herdr" ? process.env.HERDR_PANE_ID : undefined;
+      const launchAt = Date.now();
+      const before: Probe = { screen: pane ? readPane(pane, 40) : "", tree: existsSync(j.dir) ? treeState(j.dir) : "" };
       rc = await runCapped(j.argv[0], j.argv.slice(1), { cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true, tty: true,
         onError: (e) => { tuiErr = e; writeFileSync(`${O}.out.md`, spawnFailText(j, e)); },
         onSpawn: (c) => {
@@ -971,20 +1043,41 @@ async function runJob(file: string): Promise<number> {
           // turn, kill it; the normal end below cleans up and closes the tab. "New turn" = .done removed (`-R` typed
           // into the screen removes it) or rewritten (the next end of turn), so idle = .done untouched that long.
           const idleMs = (j.idleCloseMin && !j.keep ? j.idleCloseMin : 0) * 60_000;
+          const startTimeoutMin = j.tuiStartTimeoutMin ?? 10;
+          const startTimeoutMs = startTimeoutMin * 60_000;
+          const startFailMs = (j.idleCloseMin ?? 30) * 60_000;
           // On herdr the pane's agent status also catches a turn typed straight into the screen (.done only changes
           // when it ends), and a turn whose hook never fired (busy, then quiet, .done not rewritten): that one is
           // signalled from here, tentatively (status=unconfirmed reason=no-hook), with the screen's tail as the answer.
           // herdr shows Claude idle while a subagent runs, so "quiet" also needs no busy marker on the screen and the
-          // screen and worktree unchanged. Elsewhere (tmux) only .done tells: a turn typed directly into the screen
-          // that runs longer than the timeout can still be closed.
-          const pane = j.host === "herdr" ? process.env.HERDR_PANE_ID : undefined;
-          if (!pane && idleMs <= 0) return;
+          // screen and worktree unchanged. Tmux has no pane reader here, so start detection there uses .done and the
+          // worktree. The start watchdog also recognizes herdr busy status and changes from this launch-time probe.
+          if (!pane && idleMs <= 0 && startTimeoutMs <= 0) return;
           const w = hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
             status: () => (pane ? paneStatus(pane) : undefined),
             probe: () => ({ screen: readPane(pane!, 40), tree: existsSync(j.dir) ? treeState(j.dir) : "" }) });
+          let started = false, warned = false;
           idleT = setInterval(() => {
             const now = Date.now();
             if (w.tick(now)) noHook(j, pane!);
+            const current: Probe = { screen: pane ? readPane(pane, 40) : "", tree: existsSync(j.dir) ? treeState(j.dir) : "" };
+            const mtime = (file: string): number => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+            started ||= tuiStarted({ launchAt, busyAt: w.busyAt, doneAt: mtime(`${O}.done`), hookAt: mtime(`${O}.turns`), before, current });
+            const decision = tuiStartDecision({ launchAt, now, timeoutMs: startTimeoutMs, idleMs: startFailMs, started, warned });
+            if (decision === "warn") {
+              warned = true;
+              if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} prompt not started after ${startTimeoutMin} min: ${basename(O)}`);
+            } else if (decision === "fail") {
+              clearInterval(idleT);
+              notStartedClosed = true;
+              const at = new Date().toISOString();
+              writeFileSync(`${O}.out.md`, m("The prompt did not start before the configured TUI idle timeout.", "O prompt não começou antes do limite de inatividade configurado para a TUI."));
+              writeAtomic(`${O}.done`, `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`);
+              if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`);
+              console.log(m("[orq agent] prompt did not start before the TUI idle timeout; stopping it", "[orq agent] o prompt não começou antes do limite de inatividade da TUI; parando"));
+              if (child) killTree(child, false);
+              return;
+            }
             if (!idleExpired(`${O}.done`, idleMs, now, w.busyAt)) return;
             clearInterval(idleT);
             console.log(m(`[orq agent] no follow-up for ${j.idleCloseMin} min: closing the finished agent`, `[orq agent] sem follow-up há ${j.idleCloseMin} min: fechando o agente que terminou`));
@@ -994,7 +1087,7 @@ async function runJob(file: string): Promise<number> {
           idleT.unref();
         } });
       clearInterval(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush();
-      if (idleClosed) rc = 0; // closed on purpose after a finished turn: not a kill
+      if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
     state({ status: st, rc, end: new Date().toISOString(), ...(reason ? { reason } : {}) });

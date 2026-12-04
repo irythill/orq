@@ -6,6 +6,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- `orq agent -T` avisa uma vez quando o prompt não dá sinal de início e falha como `reason=not-started` no limite de
+  inatividade. Um follow-up `-T -R` não abre a mesma sessão em outro prefixo vivo; uma tela concluída tem um prazo curto para fechar.
+
 ## [0.15.2] — 2026-12-04
 
 ### Corrigido

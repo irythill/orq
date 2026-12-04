@@ -19,7 +19,8 @@ export const DEFAULTS: Obj = {
     mem_enforce: "auto", // auto (kernel cap where possible, else watchdog) | kernel | watchdog | off
     test_slots: 1, // test suites in parallel on the machine
     close_tab_after: 20, // seconds until a finished child tab closes (0 = never)
-    tui_idle_close_min: 30, // minutes a finished -T agent waits for a follow-up before it is closed (0 = never)
+    tui_idle_close_min: 30, // minutes a finished -T agent waits, or an unstarted one fails (0 = never)
+    tui_start_timeout_min: 10, // warn when a -T prompt has not started; fail at tui_idle_close_min (0 = off)
     tui: false, // children in the agent's own screen (-T) by default
     terminal: "auto", // where children show their output: auto (herdr, else tmux, else plain) | herdr | tmux | plain
   },
