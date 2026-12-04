@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- Two `orq agent` dispatches on the same prefix at the same moment no longer both start (two agents on one prefix, a
+  false DONE): the launcher claims `<prefix>.lock` exclusively before its live-run check and the runner releases it
+  once its `.pid` is written. The loser exits 3, nothing started. A claim whose runner never started frees itself after 60 s.
+
 ## [0.15.0] — 2026-12-01
 
 ### Changed

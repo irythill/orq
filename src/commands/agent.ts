@@ -4,6 +4,7 @@
 // Returns at once; `orq wait <prefix>` blocks until .done. A conductor in herdr (HERDR_PANE_ID) also gets ONE line
 // "[HERDR-AGENT DONE] <title> status=... answer: <prefix>.out.md" typed into its pane by src/notice.ts.
 // The launcher writes <prefix>.job.json and starts `orq agent --run <job>` on the terminal host; that runner does the rest.
+// From its liveness check until the runner writes .pid, the launcher holds <prefix>.lock (created O_EXCL): one dispatch per prefix.
 // -T (or machine.tui / HERDR_AGENT_TUI=1): the agent's own screen (its `tui` template) in a herdr tab or tmux window,
 // same cap and files. The agent calls `orq agent --turn <job> <kind>` at every end of turn, which writes .out.md/.id/
 // .done and notifies; the screen stays open (holding memory) until you close it. -T -R with the screen still open types
@@ -52,7 +53,7 @@ interface Job {
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
   okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
-  quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string;
+  quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
 }
 
 /** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
@@ -85,6 +86,15 @@ const git = (dir: string, ...a: string[]) => {
 export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
+  const held: { prefix?: string; claim?: Claim } = {};
+  let rc = 1;
+  try { rc = await dispatch(argv, held); }
+  finally { if (rc !== 0 && held.claim) releaseClaim(held.prefix!, held.claim.token); }
+  return rc;
+}
+
+/** The launcher. A started run leaves its claim on the prefix (`held`) for its runner to release; any other end releases it. */
+async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
   let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
   const inc: string[] = [];
@@ -140,6 +150,13 @@ export async function agent(argv: string[]): Promise<number> {
   const repo = resolve(d), O = resolve(o);
   // A live run on this prefix owns its files: a second agent on the same files (and its .done) is how a false DONE happens.
   // Only a -T -R follow-up typed into that run's own open screen may reuse it.
+  // The check runs under an exclusive claim on the prefix, so two dispatches racing on it can't both pass.
+  held.prefix = O; held.claim = claimPrefix(O);
+  if (!held.claim) {
+    console.error(m(`${basename(O)} is being started by another orq agent right now: wait for it (orq wait ${O}) or use another prefix. Nothing started.`,
+      `${basename(O)} está sendo iniciado por outro orq agent agora: espere (orq wait ${O}) ou use outro prefixo. Nada foi iniciado.`));
+    return 3;
+  }
   let open = "", pid = 0;
   try { open = readFileSync(`${O}.pane`, "utf8").trim(); } catch { /* first run */ }
   try { pid = Number(readFileSync(`${O}.pid`, "utf8")); } catch { /* none or ended */ }
@@ -228,6 +245,7 @@ export async function agent(argv: string[]): Promise<number> {
     for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
+    releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
     return 0;
   }
@@ -323,7 +341,7 @@ export async function agent(argv: string[]): Promise<number> {
     review: ro && /^review/i.test(basename(O)) && getPath(cfg, "policy.review_verdict") !== false,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
-    role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined,
+    role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -372,6 +390,43 @@ function followUpWarnings(O: string, P: string, session: string, b: Budget): str
         `o follow-up cita ${wide.length} arquivos que a execução nunca tocou (${wide.slice(0, 5).join(", ")}${wide.length > 5 ? ", ..." : ""}): um agente separado pode ser melhor que continuar esta sessão`));
   }
   return out;
+}
+
+/** A launcher's claim on a prefix (<prefix>.lock), held from its liveness check until the runner has written .pid. */
+interface Claim { pid: number; at: number; token: string }
+
+/** How long a claim outlives its launcher: the time a launched runner gets to start and write its .pid. */
+export const CLAIM_GRACE_MS = 60_000;
+
+/** A claim (the lock's text, its mtime) no longer holds: its launcher is gone and the runner had its time to start. */
+export function staleClaim(text: string, mtimeMs: number, now = Date.now()): boolean {
+  let c: Partial<Claim> = {};
+  try { c = JSON.parse(text) as Claim; } catch { return now - mtimeMs > CLAIM_GRACE_MS; } // still being written
+  if (alive(Number(c.pid))) return false;
+  return now - (Number(c.at) || mtimeMs) > CLAIM_GRACE_MS;
+}
+
+/** Take the prefix's lock, created exclusively (O_EXCL, also on Windows); a stale one is replaced. Undefined: held. */
+export function claimPrefix(O: string, now = Date.now()): Claim | undefined {
+  const f = `${O}.lock`, c: Claim = { pid: process.pid, at: now, token: randomUUID() };
+  mkdirSync(dirname(f), { recursive: true });
+  for (let i = 0; i < 3; i++) {
+    try { writeFileSync(f, JSON.stringify(c), { flag: "wx" }); return c; } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+    }
+    let text: string, mt: number;
+    try { text = readFileSync(f, "utf8"); mt = statSync(f).mtimeMs; } catch { continue; } // released meanwhile
+    if (!staleClaim(text, mt, now)) return undefined;
+    try { if (readFileSync(f, "utf8") === text) rmSync(f, { force: true }); } catch { /* gone */ }
+  }
+  return undefined;
+}
+
+/** Drop the prefix's lock if it is still this claim's (a later dispatch may own it by now). */
+export function releaseClaim(O: string, token: string | undefined): void {
+  if (!token) return;
+  try { if ((JSON.parse(readFileSync(`${O}.lock`, "utf8")) as Claim).token === token) rmSync(`${O}.lock`, { force: true }); }
+  catch { /* none, or not ours */ }
 }
 
 /** The previous run on prefix `O` is still going: its runner pid is alive, or (no pid file yet / runner gone) its systemd scope is. */
@@ -825,6 +880,7 @@ function retryReview(j: Job, done: string): string | undefined {
 async function runJob(file: string): Promise<number> {
   const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
   writeFileSync(`${O}.pid`, String(process.pid));
+  releaseClaim(O, j.claim); // .pid now guards the prefix
   const stateF = join(stateDir(), "agents", `${j.unit}.json`);
   const at = new Date().toISOString();
   let meterState: Obj | undefined;

@@ -11,7 +11,7 @@ import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
-import { reviewStem } from "./commands/agent.js";
+import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { buildPrompt, diagnosisGate, recommendation, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -3442,6 +3442,50 @@ test("agent: refuses a prefix whose previous run is alive; a dead one has its st
   assert.equal(w.status, 0, w.stdout + w.stderr);
   assert.ok(!w.stdout.includes("at=old"));
   assert.match(readFileSync(`${O}.out.md`, "utf8"), /fresh answer/);
+});
+
+test("claimPrefix: one claim per prefix; a stale one (launcher gone, grace over) is taken over", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-test-")), O = join(root, "out", "p");
+  const c = claimPrefix(O);
+  assert.ok(c);
+  assert.equal(claimPrefix(O), undefined, "held by a live launcher");
+  releaseClaim(O, "someone-else");
+  assert.ok(existsSync(`${O}.lock`), "only the claim's own token releases it");
+  releaseClaim(O, c.token);
+  assert.ok(!existsSync(`${O}.lock`));
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid!, now = Date.now();
+  writeFileSync(`${O}.lock`, JSON.stringify({ pid: dead, at: now, token: "t" }));
+  assert.equal(claimPrefix(O, now + 1000), undefined, "launcher gone, but its runner may still be starting");
+  assert.ok(claimPrefix(O, now + CLAIM_GRACE_MS + 1), "past the grace: stale");
+  assert.equal(staleClaim("", now, now), false, "a lock still being written holds");
+  assert.equal(staleClaim("", now - CLAIM_GRACE_MS - 1, now), true);
+});
+
+test("agent: concurrent dispatches on one prefix start exactly one run; the others exit 3", async () => {
+  const { root, env } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "repo"), fake = join(root, "slow.mjs"), O = join(root, "out", "p");
+  mkdirSync(repo);
+  writeFileSync(fake, 'setTimeout(() => console.log("only answer"), 3000);\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: { run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off" } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  const args = [CLI, "agent", "-a", "fake", "-t", "p", "-d", repo, "-o", O, "--", join(root, "p.md")];
+  const one = () => new Promise<{ code: number | null; err: string }>((res) => {
+    const c = spawn(process.execPath, args, { env, cwd: root });
+    let err = "";
+    c.stderr.on("data", (d) => { err += d; });
+    c.on("close", (code) => res({ code, err }));
+  });
+  const all = await Promise.all(Array.from({ length: 6 }, one));
+  const codes = all.map((r) => r.code).sort();
+  assert.deepEqual(codes, [0, 3, 3, 3, 3, 3], all.map((r) => r.err).join("\n"));
+  for (const r of all.filter((x) => x.code === 3)) assert.match(r.err, /live run|being started/);
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "60", O], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.ok(!existsSync(`${O}.lock`), "the runner released the claim");
+  assert.equal(readFileSync(`${O}.out.md`, "utf8").match(/only answer/g)?.length, 1);
 });
 
 test("reviewStem: rounds and redos of a repo's review share a stem", () => {

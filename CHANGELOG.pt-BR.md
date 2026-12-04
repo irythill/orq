@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- Dois disparos de `orq agent` no mesmo prefixo ao mesmo tempo não iniciam mais os dois (dois agentes num prefixo, um
+  DONE falso): o launcher reivindica `<prefix>.lock` de forma exclusiva antes da checagem de execução viva e o runner o
+  libera assim que grava o `.pid`. O perdedor sai com 3, nada iniciado. Uma trava cujo runner nunca começou se libera após 60 s.
+
 ## [0.15.0] — 2026-12-01
 
 ### Alterado
