@@ -10,7 +10,8 @@
 // .done and notifies; the screen stays open (holding memory) until you close it. -T -R with the screen still open types
 // the follow-up into it; with the screen closed it reopens the session (tui_resume). A session already open on another
 // prefix is never reused: a completed screen gets a short chance to close, otherwise the follow-up is refused.
-// Prompts that never start warn after machine.tui_start_timeout_min and fail after machine.tui_idle_close_min.
+// Screen changes on either host count as a start. Prompts that never start warn after machine.tui_start_timeout_min
+// and fail after machine.tui_idle_close_min; if the screen cannot be read, the start check only warns.
 // A write run also leaves <prefix>.refs (HEAD and the files its answer names that don't exist) for orq stats.
 // A headless review that ends status=fail is retried with another reviewer on the same prefix (policy.review_retry, needs
 // the --impl-agent/--impl-vendor that `orq pick review` prints): the failed try stays as <prefix>.try<n>.*.
@@ -176,6 +177,15 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       `${sibling} ainda está revisando o mesmo repo: espere (orq wait ${join(dirname(O), sibling)}) ou pare antes de iniciar ${basename(O)}. Nada foi iniciado.`));
     return 3;
   }
+  if (tui && resume && !typed) {
+    const holder = await waitForSessionHolder(O, resume, closeAfter);
+    if (holder) {
+      const other = basename(holder.prefix);
+      console.error(m(`session ${resume} is still open on ${other}: wait for it with orq wait ${holder.prefix}, then retry, or follow up on that prefix with -o ${holder.prefix}. Nothing started.`,
+        `a sessão ${resume} ainda está aberta em ${other}: espere com orq wait ${holder.prefix} e tente de novo, ou continue nesse prefixo com -o ${holder.prefix}. Nada foi iniciado.`));
+      return 3;
+    }
+  }
   // Fix rounds: every -R on the same session counts, whatever the prefix is called. policy.max_rounds is enforced here,
   // not left to the conductor to remember (a 7-round fix loop is what burns the tokens). -F = the user said go on.
   // Only --reason review counts; every follow-up is logged. Written at launch, so a later refusal costs no round.
@@ -253,15 +263,6 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
     return 0;
-  }
-  if (tui && resume) {
-    const holder = await waitForSessionHolder(O, resume, closeAfter);
-    if (holder) {
-      const other = basename(holder.prefix);
-      console.error(m(`session ${resume} is still open on ${other}: wait for it with orq wait ${holder.prefix}, then retry, or follow up on that prefix with -o ${holder.prefix}. Nothing started.`,
-        `a sessão ${resume} ainda está aberta em ${other}: espere com orq wait ${holder.prefix} e tente de novo, ou continue nesse prefixo com -o ${holder.prefix}. Nada foi iniciado.`));
-      return 3;
-    }
   }
   for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
@@ -692,16 +693,24 @@ export function idleExpired(done: string, idleMs: number, now = Date.now(), busy
 /** Whether a TUI run has evidence of starting after launch: herdr busy, hook output, or a changed screen/worktree. */
 export function tuiStarted(o: { launchAt: number; busyAt?: number; doneAt?: number; hookAt?: number; before: Probe; current: Probe }): boolean {
   return (o.busyAt ?? 0) >= o.launchAt || (o.doneAt ?? 0) >= o.launchAt || (o.hookAt ?? 0) >= o.launchAt
-    || o.before.screen !== o.current.screen || o.before.tree !== o.current.tree;
+    || (o.before.screen !== undefined && o.current.screen !== undefined && o.before.screen !== o.current.screen)
+    || o.before.tree !== o.current.tree;
 }
 
-/** The start watchdog's next action; timeout 0 disables both its warning and its not-started failure. */
-export function tuiStartDecision(o: { launchAt: number; now: number; timeoutMs: number; idleMs: number; started: boolean; warned: boolean }): "wait" | "warn" | "fail" {
+/** The start watchdog's next action; timeout 0 disables it, and unreadable screens can only warn. */
+export function tuiStartDecision(o: { launchAt: number; now: number; timeoutMs: number; idleMs: number; started: boolean; warned: boolean; screenReadable: boolean }): "wait" | "warn" | "fail" {
   if (o.timeoutMs <= 0 || o.started) return "wait";
   const elapsed = o.now - o.launchAt;
-  if (o.idleMs > 0 && elapsed >= o.idleMs) return "fail";
+  if (o.screenReadable && o.idleMs > 0 && elapsed >= o.idleMs) return "fail";
   if (!o.warned && elapsed >= o.timeoutMs) return "warn";
   return "wait";
+}
+
+/** Poll active TUI watches at a bounded rate; 0 means no hook, idle close or unconfirmed start needs another tick. */
+export function tuiWatchDelay(o: { hookWatch: boolean; idleMs: number; startTimeoutMs: number; started: boolean }): number {
+  if (o.hookWatch) return 15_000;
+  const timeouts = [o.idleMs, o.started ? 0 : o.startTimeoutMs].filter((ms) => ms > 0);
+  return timeouts.length ? Math.min(30_000, Math.max(1_000, Math.min(...timeouts) / 2)) : 0;
 }
 
 /** A -T turn ended without its hook: the screen was seen busy (`busyAt`) after the last .done (if any), and has been
@@ -713,15 +722,15 @@ export function missedTurn(done: string, busyAt: number, idleSince: number, grac
 
 const NO_HOOK_GRACE_S = 90;
 
-/** What a -T screen looks like on one tick: its last lines and the worktree's state. */
-export interface Probe { screen: string; tree: string }
+/** What a -T screen looks like on one tick: its last lines (undefined when unreadable) and the worktree's state. */
+export interface Probe { screen: string | undefined; tree: string }
 
 /** Is the agent visibly still working although herdr shows it idle: a busy marker (`busy`, agents.<name>.tui_busy) in
  *  the screen's last lines (a subagent, a background task), or the screen or the worktree changed since `prev`? */
 export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
-  const tail = cur.screen.trimEnd().split("\n").slice(-8).join("\n");
+  const tail = (cur.screen ?? "").trimEnd().split("\n").slice(-8).join("\n");
   if (busy?.test(tail)) return true;
-  return Boolean(prev) && (prev!.screen !== cur.screen || prev!.tree !== cur.tree);
+  return Boolean(prev) && ((prev!.screen !== undefined && cur.screen !== undefined && prev!.screen !== cur.screen) || prev!.tree !== cur.tree);
 }
 
 /** Watches a -T turn on herdr for its missing hook. Each `tick` reads herdr's status for the pane (`status`) and, once
@@ -755,10 +764,18 @@ function treeState(dir: string): string {
   return `${head.trim()}\n${files.join("\n")}`;
 }
 
-const readPane = (pane: string, lines: number) => {
-  const r = spawnSync("herdr", ["pane", "read", pane, "--lines", String(lines), "--format", "text"], { encoding: "utf8", timeout: 5_000 });
-  return r.status === 0 ? r.stdout : "";
-};
+/** Read a herdr pane or `tmux:<target>` screen; undefined marks a failed read rather than an empty screen. */
+export function readPane(pane: string, lines: number,
+  run: (command: string, args: string[]) => { status: number | null; stdout: string; error?: unknown } =
+    (command, args) => spawnSync(command, args, { encoding: "utf8", timeout: 5_000 })): string | undefined {
+  if (!pane || pane.startsWith("pid:")) return undefined;
+  const tmux = pane.startsWith("tmux:");
+  try {
+    const r = run(tmux ? "tmux" : "herdr", tmux ? ["capture-pane", "-p", "-t", pane.slice(5), "-S", `-${lines}`]
+      : ["pane", "read", pane, "--lines", String(lines), "--format", "text"]);
+    return r.status === 0 && !r.error ? r.stdout : undefined;
+  } catch { return undefined; }
+}
 
 /** The agent's tui_busy regex; an invalid one is reported and ignored. */
 function busyRe(pattern: string | undefined): RegExp | undefined {
@@ -775,7 +792,7 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
 function noHook(j: Job, pane: string): void {
   const O = j.prefix;
   writeFileSync(`${O}.out.md`, `${m("The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:",
-    "O hook de fim de turno do agente não disparou; o turno parece terminado (a tela ficou quieta). Provisório: se o hook disparar depois, uma linha de conclusão final substitui esta. Últimas linhas da tela:")}\n\n${readPane(pane, 80)}`);
+    "O hook de fim de turno do agente não disparou; o turno parece terminado (a tela ficou quieta). Provisório: se o hook disparar depois, uma linha de conclusão final substitui esta. Últimas linhas da tela:")}\n\n${readPane(pane, 80) ?? ""}`);
   writeAtomic(`${O}.done`, `status=unconfirmed rc=0 reason=no-hook at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`);
 }
@@ -1021,9 +1038,15 @@ async function runJob(file: string): Promise<number> {
       // The screen going away or being killed from outside: end the agent, and close the tab too (a dead tab stayed open).
       const gone = () => { if (child) killTree(child, false); end(129); closeOwnTab(j.host); process.exit(0); };
       for (const sig of ["SIGHUP", "SIGTERM"] as NodeJS.Signals[]) process.on(sig, gone);
-      const pane = j.host === "herdr" ? process.env.HERDR_PANE_ID : undefined;
+      let pane = j.host === "tmux" ? (process.env.TMUX_PANE ? `tmux:${process.env.TMUX_PANE}` : undefined) : process.env.HERDR_PANE_ID;
+      if (!pane) { try { pane = readFileSync(`${O}.pane`, "utf8").trim(); } catch { /* launcher has not recorded it yet */ } }
+      const herdrPane = j.host === "herdr" ? pane : undefined;
+      const idleMs = (j.idleCloseMin && !j.keep ? j.idleCloseMin : 0) * 60_000;
+      const startTimeoutMin = j.tuiStartTimeoutMin ?? 10, startTimeoutMs = startTimeoutMin * 60_000;
+      const startFailMs = (j.idleCloseMin ?? 30) * 60_000;
+      const readProbe = (): Probe => ({ screen: pane ? readPane(pane, 40) : undefined, tree: existsSync(j.dir) ? treeState(j.dir) : "" });
       const launchAt = Date.now();
-      const before: Probe = { screen: pane ? readPane(pane, 40) : "", tree: existsSync(j.dir) ? treeState(j.dir) : "" };
+      const before: Probe = startTimeoutMs > 0 ? readProbe() : { screen: undefined, tree: "" };
       rc = await runCapped(j.argv[0], j.argv.slice(1), { cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true, tty: true,
         onError: (e) => { tuiErr = e; writeFileSync(`${O}.out.md`, spawnFailText(j, e)); },
         onSpawn: (c) => {
@@ -1042,51 +1065,57 @@ async function runJob(file: string): Promise<number> {
           // A finished agent waits for a follow-up forever and holds its memory: after the idle timeout without a new
           // turn, kill it; the normal end below cleans up and closes the tab. "New turn" = .done removed (`-R` typed
           // into the screen removes it) or rewritten (the next end of turn), so idle = .done untouched that long.
-          const idleMs = (j.idleCloseMin && !j.keep ? j.idleCloseMin : 0) * 60_000;
-          const startTimeoutMin = j.tuiStartTimeoutMin ?? 10;
-          const startTimeoutMs = startTimeoutMin * 60_000;
-          const startFailMs = (j.idleCloseMin ?? 30) * 60_000;
           // On herdr the pane's agent status also catches a turn typed straight into the screen (.done only changes
           // when it ends), and a turn whose hook never fired (busy, then quiet, .done not rewritten): that one is
           // signalled from here, tentatively (status=unconfirmed reason=no-hook), with the screen's tail as the answer.
           // herdr shows Claude idle while a subagent runs, so "quiet" also needs no busy marker on the screen and the
-          // screen and worktree unchanged. Tmux has no pane reader here, so start detection there uses .done and the
-          // worktree. The start watchdog also recognizes herdr busy status and changes from this launch-time probe.
-          if (!pane && idleMs <= 0 && startTimeoutMs <= 0) return;
-          const w = hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
-            status: () => (pane ? paneStatus(pane) : undefined),
-            probe: () => ({ screen: readPane(pane!, 40), tree: existsSync(j.dir) ? treeState(j.dir) : "" }) });
+          // screen and worktree unchanged. Both hosts detect starts through screen or worktree changes; only herdr
+          // has agent status for the missing-hook watch. Each tick shares a probe if both watches need one.
+          let currentProbe: Probe | undefined;
+          const probe = () => currentProbe ??= readProbe();
+          const w = herdrPane ? hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
+            status: () => paneStatus(herdrPane), probe }) : undefined;
           let started = false, warned = false;
-          idleT = setInterval(() => {
+          const tick = () => {
             const now = Date.now();
-            if (w.tick(now)) noHook(j, pane!);
-            const current: Probe = { screen: pane ? readPane(pane, 40) : "", tree: existsSync(j.dir) ? treeState(j.dir) : "" };
-            const mtime = (file: string): number => { try { return statSync(file).mtimeMs; } catch { return 0; } };
-            started ||= tuiStarted({ launchAt, busyAt: w.busyAt, doneAt: mtime(`${O}.done`), hookAt: mtime(`${O}.turns`), before, current });
-            const decision = tuiStartDecision({ launchAt, now, timeoutMs: startTimeoutMs, idleMs: startFailMs, started, warned });
-            if (decision === "warn") {
-              warned = true;
-              if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} prompt not started after ${startTimeoutMin} min: ${basename(O)}`);
-            } else if (decision === "fail") {
-              clearInterval(idleT);
-              notStartedClosed = true;
-              const at = new Date().toISOString();
-              writeFileSync(`${O}.out.md`, m("The prompt did not start before the configured TUI idle timeout.", "O prompt não começou antes do limite de inatividade configurado para a TUI."));
-              writeAtomic(`${O}.done`, `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`);
-              if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`);
-              console.log(m("[orq agent] prompt did not start before the TUI idle timeout; stopping it", "[orq agent] o prompt não começou antes do limite de inatividade da TUI; parando"));
+            currentProbe = undefined;
+            if (w?.tick(now)) noHook(j, herdrPane!);
+            if (!started && startTimeoutMs > 0) {
+              const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
+              const mtime = (file: string): number => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+              started = tuiStarted({ launchAt, busyAt: w?.busyAt, doneAt: mtime(`${O}.done`), hookAt: mtime(`${O}.turns`), before, current });
+              // A recovered reader first establishes a baseline; failure needs a later readable snapshot.
+              before.screen ??= current.screen;
+              const decision = tuiStartDecision({ launchAt, now, timeoutMs: startTimeoutMs, idleMs: startFailMs, started, warned, screenReadable });
+              if (decision === "warn") {
+                warned = true;
+                if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} prompt not started after ${startTimeoutMin} min: ${basename(O)}`);
+              } else if (decision === "fail") {
+                notStartedClosed = true;
+                const at = new Date().toISOString();
+                writeFileSync(`${O}.out.md`, m("The prompt did not start before the configured TUI idle timeout.", "O prompt não começou antes do limite de inatividade configurado para a TUI."));
+                writeAtomic(`${O}.done`, `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`);
+                if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`);
+                console.log(m("[orq agent] prompt did not start before the TUI idle timeout; stopping it", "[orq agent] o prompt não começou antes do limite de inatividade da TUI; parando"));
+                if (child) killTree(child, false);
+                return;
+              }
+            }
+            if (idleExpired(`${O}.done`, idleMs, now, w?.busyAt)) {
+              console.log(m(`[orq agent] no follow-up for ${j.idleCloseMin} min: closing the finished agent`, `[orq agent] sem follow-up há ${j.idleCloseMin} min: fechando o agente que terminou`));
+              idleClosed = true;
               if (child) killTree(child, false);
               return;
             }
-            if (!idleExpired(`${O}.done`, idleMs, now, w.busyAt)) return;
-            clearInterval(idleT);
-            console.log(m(`[orq agent] no follow-up for ${j.idleCloseMin} min: closing the finished agent`, `[orq agent] sem follow-up há ${j.idleCloseMin} min: fechando o agente que terminou`));
-            idleClosed = true;
-            if (child) killTree(child, false);
-          }, pane ? 15_000 : Math.min(30_000, Math.max(1_000, idleMs / 2)));
-          idleT.unref();
+            schedule();
+          };
+          const schedule = () => {
+            const delay = tuiWatchDelay({ hookWatch: Boolean(w), idleMs, startTimeoutMs, started });
+            if (delay) { idleT = setTimeout(tick, delay); idleT.unref(); }
+          };
+          schedule();
         } });
-      clearInterval(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush();
+      clearTimeout(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush();
       if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;

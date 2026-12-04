@@ -123,6 +123,9 @@ tui_start_timeout_min = 10 # avisa se um prompt -T não começar; falha como rea
 mem_max = "6G"             # sobrescreve só para este agente
 ```
 
+A checagem de início lê os painéis do herdr e as telas do tmux (`capture-pane`); mudanças na tela contam como atividade
+mesmo num turno só de leitura. Se a tela não puder ser lida, essa checagem só avisa e nunca encerra a execução com `reason=not-started`.
+
 | SO | `auto` impõe com |
 |---|---|
 | Linux com systemd | `systemd-run --user --scope` (o kernel mata só aquele agente) |

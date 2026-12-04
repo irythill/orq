@@ -124,6 +124,9 @@ tui_start_timeout_min = 10 # warn if a -T prompt has not started; fail as reason
 mem_max = "6G"             # per-agent override
 ```
 
+The start check reads herdr panes and tmux screens (`capture-pane`); screen changes count as activity even in a read-only
+turn. If the screen cannot be read, the start check only warns and never fails the run as `reason=not-started`.
+
 | OS | `auto` enforces with |
 |---|---|
 | Linux with systemd | `systemd-run --user --scope` (the kernel kills only that agent) |

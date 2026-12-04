@@ -1745,26 +1745,38 @@ test("agent -T -R refuses a session held by another prefix and releases the new 
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "AGENT", "HERDR_AGENT_TUI"]) delete (env as Record<string, string | undefined>)[k];
   const sock = join(root, "tmux.sock");
-  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env }).status, 0);
+  const server = spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env, encoding: "utf8" });
+  assert.equal(server.status, 0, server.error?.message || server.stderr);
   try {
     const opened = spawnSync("tmux", ["-S", sock, "new-window", "-d", "-P", "-F", "#{pane_id}", "-t", "t", "-n", "holder", "sleep 60"], { env, encoding: "utf8" });
     assert.equal(opened.status, 0, opened.stderr);
     const pane = opened.stdout.trim(), folder = join(root, "ws", ".orquestra", "ORQ-205"), sibling = join(folder, "impl-x"), candidate = join(folder, "impl-xb");
-    mkdirSync(folder, { recursive: true }); mkdirSync(join(root, "repo"));
+    const repo = join(root, "repo");
+    mkdirSync(folder, { recursive: true }); mkdirSync(repo);
+    for (const args of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"],
+      ["update-ref", "refs/remotes/origin/main", "HEAD"]]) {
+      const r = spawnSync("git", ["-C", repo, ...args], { env, encoding: "utf8" });
+      assert.equal(r.status, 0, r.stderr);
+    }
     Object.assign(env, { TMUX: `${sock},0,0`, ORQ_TERMINAL: "tmux", HERDR_CLOSE_DELAY: "0" });
     mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
     writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
       run: "true", tui: "true", tui_resume: "true", mem_max: "off" } } }));
     writeFileSync(join(root, "p.md"), "follow up\n");
+    writeFileSync(join(root, "attachment.md"), "attached context\n");
     writeFileSync(`${sibling}.id`, "session-205\n");
     writeFileSync(`${sibling}.pid`, String(process.pid));
     writeFileSync(`${sibling}.pane`, `tmux:${pane}\n`);
-    const refused = run("agent", "-a", "fake", "-T", "-R", "session-205", "-t", "follow-up", "-d", join(root, "repo"), "-o", candidate, "--", join(root, "p.md"));
+    const refused = run("agent", "-a", "fake", "-T", "-R", "session-205", "-t", "follow-up", "-d", repo, "-o", candidate,
+      "-b", "main", "-i", join(root, "attachment.md"), "--", join(root, "p.md"));
     assert.equal(refused.status, 3, refused.stdout + refused.stderr);
     assert.ok(refused.stderr.includes("impl-x"));
     assert.ok(refused.stderr.includes(`orq wait ${sibling}`));
     assert.ok(refused.stderr.includes(`-o ${sibling}`));
     assert.ok(!existsSync(`${candidate}.job.json`), "nothing started");
+    assert.ok(!existsSync(`${candidate}.diff`), "the refusal precedes diff assembly");
+    assert.ok(!existsSync(`${candidate}.prompt.md`), "the refusal precedes attachment assembly");
+    assert.ok(!existsSync(join(folder, ".rounds-session-205")), "the refusal does not count a round");
     assert.ok(!existsSync(`${candidate}.lock`), "the early refusal released the prefix claim");
   } finally { spawnSync("tmux", ["-S", sock, "kill-server"], { env }); }
 });
@@ -1995,14 +2007,55 @@ test("tui start check: signals, one warning, idle failure, and timeout off", asy
   assert.equal(signal({ hookAt: launchAt + 1 }), true, "turn hook followed launch");
   assert.equal(signal({}, { screen: "changed", tree: before.tree }), true, "screen changed");
   assert.equal(signal({}, { screen: before.screen, tree: "changed" }), true, "worktree changed");
+  assert.equal(tuiStarted({ launchAt, before, current: { ...same, screen: undefined } }), false, "a failed read is not activity");
+  assert.equal(tuiStarted({ launchAt, before: { ...before, screen: undefined }, current: same }), false, "a first readable screen needs a comparison");
 
-  const base = { launchAt, timeoutMs: 10 * 60_000, idleMs: 30 * 60_000, started: false, warned: false };
+  const base = { launchAt, timeoutMs: 10 * 60_000, idleMs: 30 * 60_000, started: false, warned: false, screenReadable: true };
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 9 * 60_000 }), "wait");
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 10 * 60_000 }), "warn");
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 11 * 60_000, warned: true }), "wait", "warning only once");
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 12 * 60_000, started: true }), "wait", "started runs do not warn");
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 30 * 60_000, warned: true }), "fail");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 30 * 60_000, screenReadable: false }), "warn", "an unreadable screen only warns");
+  assert.equal(tuiStartDecision({ ...base, now: launchAt + 60 * 60_000, screenReadable: false, warned: true }), "wait", "an unreadable screen never fails the run");
   assert.equal(tuiStartDecision({ ...base, now: launchAt + 60 * 60_000, timeoutMs: 0 }), "wait", "0 disables the check");
+});
+
+test("readPane: herdr and tmux output signal a read-only start; failures stay unreadable", async () => {
+  const { readPane, tuiStarted, tuiStartDecision } = await import("./commands/agent.js");
+  const calls: [string, string[]][] = [];
+  let output = "prompt\n";
+  const run = (command: string, args: string[]) => { calls.push([command, args]); return { status: 0, stdout: output }; };
+  assert.equal(readPane("pane-1", 40, run), output);
+  const before = { screen: readPane("tmux:%2", 40, run), tree: "HEAD\n" };
+  assert.deepEqual(calls, [["herdr", ["pane", "read", "pane-1", "--lines", "40", "--format", "text"]],
+    ["tmux", ["capture-pane", "-p", "-t", "%2", "-S", "-40"]]]);
+  output = "reading files\n";
+  const current = { screen: readPane("tmux:%2", 40, run), tree: before.tree };
+  const started = tuiStarted({ launchAt: 1_000, before, current });
+  assert.equal(started, true, "screen progress counts without worktree edits or a finished turn");
+  assert.equal(tuiStartDecision({ launchAt: 1_000, now: 3_601_000, timeoutMs: 600_000, idleMs: 1_800_000,
+    started, warned: false, screenReadable: true }), "wait", "a long read-only turn is not timed out");
+  for (const pane of ["pane-1", "tmux:%2"]) {
+    assert.equal(readPane(pane, 40, () => ({ status: 1, stdout: "error" })), undefined);
+    assert.equal(readPane(pane, 40, () => ({ status: null, stdout: "", error: new Error("could not spawn") })), undefined);
+    assert.equal(readPane(pane, 40, () => { throw new Error("unavailable"); }), undefined);
+    assert.equal(readPane(pane, 40, () => ({ status: 0, stdout: "" })), "", "a successfully read empty screen is readable");
+  }
+});
+
+test("tuiWatchDelay: polls active timeouts and stops when only the completed start check remains", async () => {
+  const { tuiWatchDelay } = await import("./commands/agent.js");
+  const base = { hookWatch: false, idleMs: 0, startTimeoutMs: 600_000, started: false };
+  assert.equal(tuiWatchDelay(base), 30_000, "idle close off does not cause a one-second scan");
+  assert.equal(tuiWatchDelay({ ...base, started: true }), 0, "confirmed start with no other watch clears the timer");
+  assert.equal(tuiWatchDelay({ ...base, startTimeoutMs: 0 }), 0, "all watches off");
+  assert.equal(tuiWatchDelay({ ...base, startTimeoutMs: 20_000 }), 10_000, "smallest active timeout determines the tick");
+  assert.equal(tuiWatchDelay({ ...base, idleMs: 10_000 }), 5_000);
+  assert.equal(tuiWatchDelay({ ...base, startTimeoutMs: 500 }), 1_000, "polls no faster than once a second");
+  assert.equal(tuiWatchDelay({ ...base, started: true, idleMs: 60_000 }), 30_000, "idle close keeps its timer");
+  assert.equal(tuiWatchDelay({ ...base, started: true, idleMs: 1_800_000, startTimeoutMs: 2_000 }), 30_000, "a confirmed start removes its short timeout from the polling rate");
+  assert.equal(tuiWatchDelay({ ...base, started: true, hookWatch: true }), 15_000, "herdr still watches hooks");
 });
 
 test("findSessionHolder: only a live open sibling with the same .id holds the session", async () => {

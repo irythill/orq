@@ -367,6 +367,9 @@ Day to day, shortcuts and several issues at once: [docs/herdr.md](docs/herdr.md)
 
 ## Commands
 
+The `-T` start check reads screen output on herdr and tmux, so a turn can show progress without editing files.
+If the screen cannot be read, this check only warns; it does not fail the run as `reason=not-started`.
+
 | Command | What it does |
 |---|---|
 | `orq agent -a <agent> ...` (`herdr-agent`) | Runs an agent with a memory cap in a herdr tab, a tmux window or the background; `-r` read only, `-R <id>` continue the session, `-i` attach a file, `-b <base>` attach the diff, without `-m`, the model configured for the run's role and `--level` (`--role`, else from the prefix: `review*` → review, `fix*` or `-R` → fix, otherwise impl; `-r` → review) and recorded in `<prefix>.job.json`, the CLI's default when none is; `-T` the agent's own screen (herdr or tmux; `-R` with it open types only into that prefix's screen; a completed screen on another prefix gets up to `close_tab_after + 5` seconds, capped at 30 seconds, to close before the same-session follow-up is refused; prompts with no start signal warn after `[machine] tui_start_timeout_min` minutes, default 10, then fail as `reason=not-started` after `[machine] tui_idle_close_min`, default 30; `tui_start_timeout_min = 0` disables this check) |

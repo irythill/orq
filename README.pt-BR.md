@@ -372,6 +372,9 @@ Dia a dia, atalhos e várias issues ao mesmo tempo: [docs/pt-BR/herdr.md](docs/p
 
 ## Comandos
 
+Na checagem de início do `-T`, o orq lê a tela no herdr e no tmux, então um turno pode mostrar atividade sem editar arquivos.
+Se a tela não puder ser lida, essa checagem só avisa; ela não encerra a execução com `reason=not-started`.
+
 | Comando | O que faz |
 |---|---|
 | `orq agent -a <agent> ...` (`herdr-agent`) | Roda um agente com limite de memória numa aba do herdr, numa janela do tmux ou em segundo plano; `-r` só leitura, `-R <id>` continua a sessão, `-i` anexa um arquivo, `-b <base>` anexa o diff, sem `-m`, o modelo configurado para o papel da execução e o `--level` (`--role`, senão pelo prefixo: `review*` → review, `fix*` ou `-R` → fix, senão impl; `-r` → review), gravado em `<prefix>.job.json`, e o padrão da CLI quando não há nenhum; `-T` a tela do próprio agente (herdr ou tmux; `-R` com ela aberta digita só na tela daquele prefixo; uma tela concluída em outro prefixo tem até `close_tab_after + 5` segundos, no máximo 30, para fechar antes de o follow-up da mesma sessão ser recusado; prompts sem sinal de início avisam após `[machine] tui_start_timeout_min` minutos, padrão 10, e falham com `reason=not-started` após `[machine] tui_idle_close_min`, padrão 30; `tui_start_timeout_min = 0` desliga essa checagem) |
