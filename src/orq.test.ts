@@ -8,10 +8,10 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { merge } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
-import { parseLocal, quotaUntil } from "./commands/block.js";
+import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
-import { reviewStem } from "./commands/agent.js";
+import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { buildPrompt, diagnosisGate, recommendation, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -100,6 +100,86 @@ test("block: add, list, remove, expire", () => {
   assert.match(run("block", "-r", "copilot").stdout, /copilot unblocked/);
   assert.match(run("block", "-l").stdout, /no active blocks/);
   assert.equal(run("block", "x", "--until", "garbage").status, 2);
+});
+
+test("block: list aliases, configured names, unknown removal and option errors", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-block-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_STATE_HOME = join(root, "state"); process.env.XDG_CONFIG_HOME = join(root, "cfg");
+  const logs: string[] = [], errors: string[] = [], log = console.log, error = console.error;
+  console.log = (s: string) => logs.push(s); console.error = (s: string) => errors.push(s);
+  try {
+    assert.equal(await runBlock(["list"]), 0);
+    assert.match(logs.pop() ?? "", /no active blocks/);
+    assert.equal(await runBlock(["ls"]), 0);
+    assert.match(logs.pop() ?? "", /no active blocks/);
+    assert.equal(await runBlock(["stale-agent"]), 2);
+    assert.match(errors.pop() ?? "", /valid names:.*(claude|codex|copilot)/);
+    assert.equal(await runBlock(["-r", "stale-agent"]), 0);
+    logs.pop();
+    assert.equal(await runBlock(["codex", "--day", "2"]), 2);
+    assert.match(errors.pop() ?? "", /orq block <agent\|account>/);
+  } finally {
+    console.log = log; console.error = error;
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("agent prefixes resolve workspaces across POSIX and Windows separators", async () => {
+  const { workspaceOfPrefix } = await import("./paths.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-prefix-"));
+  try {
+    assert.equal(workspaceOfPrefix(join(root, ".orquestra", "I-1", "impl")), root);
+    assert.equal(workspaceOfPrefix("C:\\work\\repo\\.orquestra\\I-1\\impl"), "C:\\work\\repo");
+    assert.equal(workspaceOfPrefix(join(root, "runs", "impl")), undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("board: implicit conductor scope includes workspaces of running agents", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-board-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME, oldCwd = process.cwd();
+  const ws = join(root, "agent-workspace"), issue = join(ws, ".orquestra", "GH-131");
+  mkdirSync(issue, { recursive: true });
+  writeFileSync(join(issue, "owner"), `pane=c1 kind=plain account=codex at=${new Date().toISOString()} name=Conductor\n`);
+  const stateHome = join(root, "state"), agents = join(stateHome, "orq", "agents"); mkdirSync(agents, { recursive: true });
+  writeFileSync(join(agents, "running.json"), JSON.stringify({ prefix: join(issue, "impl"), pid: process.pid, status: "running", at: new Date().toISOString() }));
+  const { board } = await import("./commands/board.js");
+  const log = console.log, logs: string[] = [];
+  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); process.chdir(tmpdir()); console.log = (s: string) => logs.push(s);
+  try {
+    assert.equal(await board(["--json"]), 0);
+    const snapshot = JSON.parse(logs.pop() ?? "") as { workspaces: string[]; conductors: { issues: string[] }[] };
+    assert.ok(snapshot.workspaces.includes(ws));
+    assert.ok(snapshot.conductors.some((c) => c.issues.includes("GH-131")));
+    assert.equal(await board(["-w", root, "--json"]), 0);
+    assert.deepEqual((JSON.parse(logs.pop() ?? "") as { workspaces: string[] }).workspaces, [root]);
+  } finally {
+    console.log = log; process.chdir(oldCwd);
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    // The board starts detached collectors that write to the state dir; Windows keeps it locked until they exit.
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+});
+
+test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-stats-missing-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME;
+  const ws = join(root, "empty-workspace"); mkdirSync(ws, { recursive: true });
+  const stateHome = join(root, "state"), state = join(stateHome, "orq", "agents"); mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "recent.json"), JSON.stringify({ prefix: join(root, "has-runs", ".orquestra", "I-1", "impl"), at: new Date().toISOString() }));
+  const { stats } = await import("./commands/stats.js");
+  const errors: string[] = [], error = console.error;
+  process.env.XDG_STATE_HOME = stateHome; process.env.XDG_CONFIG_HOME = join(root, "cfg"); console.error = (s: string) => errors.push(s);
+  try {
+    assert.equal(stats(["-w", ws, "--json"]), 1);
+    assert.ok(errors[0]?.includes(`no .orquestra/ folder in ${ws}`), errors[0]);
+    assert.match(errors[0] ?? "", /has-runs/);
+  } finally {
+    console.error = error;
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("block: dropped once the agent is logged into another account", () => {
@@ -3442,6 +3522,50 @@ test("agent: refuses a prefix whose previous run is alive; a dead one has its st
   assert.equal(w.status, 0, w.stdout + w.stderr);
   assert.ok(!w.stdout.includes("at=old"));
   assert.match(readFileSync(`${O}.out.md`, "utf8"), /fresh answer/);
+});
+
+test("claimPrefix: one claim per prefix; a stale one (launcher gone, grace over) is taken over", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-test-")), O = join(root, "out", "p");
+  const c = claimPrefix(O);
+  assert.ok(c);
+  assert.equal(claimPrefix(O), undefined, "held by a live launcher");
+  releaseClaim(O, "someone-else");
+  assert.ok(existsSync(`${O}.lock`), "only the claim's own token releases it");
+  releaseClaim(O, c.token);
+  assert.ok(!existsSync(`${O}.lock`));
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid!, now = Date.now();
+  writeFileSync(`${O}.lock`, JSON.stringify({ pid: dead, at: now, token: "t" }));
+  assert.equal(claimPrefix(O, now + 1000), undefined, "launcher gone, but its runner may still be starting");
+  assert.ok(claimPrefix(O, now + CLAIM_GRACE_MS + 1), "past the grace: stale");
+  assert.equal(staleClaim("", now, now), false, "a lock still being written holds");
+  assert.equal(staleClaim("", now - CLAIM_GRACE_MS - 1, now), true);
+});
+
+test("agent: concurrent dispatches on one prefix start exactly one run; the others exit 3", async () => {
+  const { root, env } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "repo"), fake = join(root, "slow.mjs"), O = join(root, "out", "p");
+  mkdirSync(repo);
+  writeFileSync(fake, 'setTimeout(() => console.log("only answer"), 3000);\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: { run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off" } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  const args = [CLI, "agent", "-a", "fake", "-t", "p", "-d", repo, "-o", O, "--", join(root, "p.md")];
+  const one = () => new Promise<{ code: number | null; err: string }>((res) => {
+    const c = spawn(process.execPath, args, { env, cwd: root });
+    let err = "";
+    c.stderr.on("data", (d) => { err += d; });
+    c.on("close", (code) => res({ code, err }));
+  });
+  const all = await Promise.all(Array.from({ length: 6 }, one));
+  const codes = all.map((r) => r.code).sort();
+  assert.deepEqual(codes, [0, 3, 3, 3, 3, 3], all.map((r) => r.err).join("\n"));
+  for (const r of all.filter((x) => x.code === 3)) assert.match(r.err, /live run|being started/);
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "60", O], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.ok(!existsSync(`${O}.lock`), "the runner released the claim");
+  assert.equal(readFileSync(`${O}.out.md`, "utf8").match(/only answer/g)?.length, 1);
 });
 
 test("reviewStem: rounds and redos of a repo's review share a stem", () => {
