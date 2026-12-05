@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-05
+
 ### Fixed
 - Codex conductors can write orq state/config and repository Git metadata, and have network access for orchestration while retaining `workspace-write` and approval prompts. The conductor playbooks now direct permission errors to the user.
 

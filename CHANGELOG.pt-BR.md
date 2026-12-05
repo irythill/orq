@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-05
+
 ### Corrigido
 - Conductors Codex podem escrever o estado/config do orq e os metadados Git dos repositórios, com acesso à rede para orquestração e mantendo `workspace-write` e os pedidos de aprovação. Os playbooks agora orientam a pedir permissão quando houver erro de acesso.
 
