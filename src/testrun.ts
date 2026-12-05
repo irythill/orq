@@ -1,10 +1,12 @@
-// Test runs for orq verify / orq baseline: detect jest or vitest from package.json "test", run it under the test
-// memory cap (src/process.ts) and read its JSON report into "<file relative to the repo> :: <full test name>" lines.
-// The runner's own bin (node_modules/<runner>/package.json "bin") runs with this node, so Windows needs no shell;
-// without it, npx as before. Also the background job both share (launch on a TerminalHost, queue, .pid/.done, notify).
+// Test runs for orq verify / orq baseline: the repo's test command (repos.<repo>.test: a preset or a command template,
+// else detected from package.json "test"), run under the test memory cap (src/process.ts); its report — JUnit XML, or
+// jest/vitest JSON — read into "<file relative to the repo> :: <full test name>" lines. A command with no {report} is
+// judged by its exit code only (split=none). A JS tool's own bin (node_modules/<tool>/package.json "bin") runs with
+// this node, so Windows needs no shell. Also the background job both share (launch on a TerminalHost, queue, .pid/.done, notify).
 import { spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Obj } from "./config.js";
@@ -16,7 +18,6 @@ import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
 import { closeOwnTab, detectHost, type Host, launch } from "./terminal.js";
 import { stopWorktreeProcesses } from "./worktree-processes.js";
 
-export type Runner = "jest" | "vitest";
 export const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 
 export const git = (dir: string, ...a: string[]) => {
@@ -24,30 +25,103 @@ export const git = (dir: string, ...a: string[]) => {
   return r.status === 0 ? r.stdout.trim() : undefined;
 };
 
-/** jest | vitest from the "test" script (vitest first, as herdr-verify did). */
-export function runnerOf(dir: string): { runner?: Runner; script: string } {
+/** "related" = tests related to these changed sources, "files" = these test files, "all" = the whole suite. */
+export type Mode = "related" | "files" | "all";
+
+/**
+ * A repo's test command: one template per mode (placeholders {files} and {report}); a mode without a template isn't
+ * offered (verify then runs the whole suite). `ext`: the changed files that call for a run, `what` names them.
+ */
+export interface TestCmd { name: string; all: string; files?: string; related?: string; ext: RegExp; what: string }
+
+const JS = { ext: JS_EXT, what: "JS/TS" };
+const jestOut = "--json --outputFile={report} --maxWorkers=2 --workerIdleMemoryLimit=1G";
+const vitestOut = "--reporter=json --outputFile={report} --maxWorkers=2";
+const nodeOut = "--test-reporter=spec --test-reporter-destination=stdout --test-reporter=junit --test-reporter-destination={report}";
+
+/** Built-in commands, by runner. jest and vitest keep their JSON report; the others write JUnit XML. */
+export const PRESETS: Record<string, Omit<TestCmd, "name">> = {
+  vitest: { ...JS, related: `vitest related {files} --run --passWithNoTests ${vitestOut}`,
+    files: `vitest run {files} --run --passWithNoTests ${vitestOut}`, all: `vitest run ${vitestOut}` },
+  jest: { ...JS, related: `jest --findRelatedTests {files} --passWithNoTests ${jestOut}`,
+    files: `jest --runTestsByPath {files} --passWithNoTests ${jestOut}`, all: `jest ${jestOut}` },
+  bun: { ...JS, files: "bun test {files} --reporter=junit --reporter-outfile={report}", all: "bun test --reporter=junit --reporter-outfile={report}" },
+  node: { ...JS, files: `node --test ${nodeOut} {files}`, all: `node --test ${nodeOut}` },
+  pytest: { ext: /\.py$/, what: "Python", files: "pytest -o junit_family=xunit1 --junitxml={report} {files}",
+    all: "pytest -o junit_family=xunit1 --junitxml={report}" },
+  go: { ext: /\.go$/, what: "Go", all: "gotestsum --junitfile {report} -- ./..." },
+};
+
+/** The runner in a package.json "test" script (vitest first, as herdr-verify did). */
+export function detect(dir: string): { preset?: string; script: string } {
   let script = "";
   try { script = String(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).scripts?.test ?? ""); } catch { /* none */ }
-  return { runner: script.includes("vitest") ? "vitest" : script.includes("jest") ? "jest" : undefined, script };
+  const preset = script.includes("vitest") ? "vitest" : script.includes("jest") ? "jest" : /\bbun test\b/.test(script) ? "bun"
+    : /\bnode\b[^&|;]*\s--test\b/.test(script) ? "node" : undefined;
+  return { preset, script };
 }
 
-/** Runner arguments: "related" = tests related to these sources, "files" = these test files, "all" = full suite. */
-export function runnerArgs(runner: Runner, mode: "related" | "files" | "all", files: string[], json: string): string[] {
-  const some = mode !== "all";
-  if (runner === "vitest")
-    return [mode === "related" ? "related" : "run", ...files, ...(some ? ["--run", "--passWithNoTests"] : []),
-      "--reporter=json", `--outputFile=${json}`, "--maxWorkers=2"];
-  return [...(mode === "related" ? ["--findRelatedTests"] : mode === "files" ? ["--runTestsByPath"] : []), ...files,
-    ...(some ? ["--passWithNoTests"] : []), "--json", `--outputFile=${json}`, "--maxWorkers=2", "--workerIdleMemoryLimit=1G"];
+/**
+ * The test command for `repo` (checked out in `dir`): repos.<repo>.test from the config — a preset name, a command
+ * template, or a table { preset, all, files, related, ext } — else the runner detected from package.json. A string
+ * is an error message.
+ */
+export function testCommand(cfg: Obj, repo: string, dir: string): TestCmd | string {
+  const conf = (((cfg.repos ?? {}) as Obj)[repo] as Obj | undefined)?.test;
+  const bad = (why: string) => `repos.${repo}.test: ${why}`;
+  if (conf === undefined) {
+    const { preset, script } = detect(dir);
+    return preset ? { name: preset, ...PRESETS[preset] }
+      : m(`unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`,
+        `runner não suportado: '${script}' — defina repos.${repo}.test na config do workspace (um preset: ${Object.keys(PRESETS).join(", ")}; ou um comando com {report})`);
+  }
+  if (typeof conf === "string") {
+    if (PRESETS[conf]) return { name: conf, ...PRESETS[conf] };
+    if (!conf.trim()) return bad(m("empty", "vazio"));
+    return { name: "custom", all: conf, files: conf.includes("{files}") ? conf : undefined, ext: /./, what: "" };
+  }
+  if (typeof conf !== "object" || conf === null || Array.isArray(conf)) return bad(m("a preset, a command or a table", "um preset, um comando ou uma tabela"));
+  const t = conf as Obj, str = (k: string) => (typeof t[k] === "string" && t[k] ? String(t[k]) : undefined);
+  const preset = str("preset");
+  if (preset && !PRESETS[preset]) return bad(m(`unknown preset '${preset}' (${Object.keys(PRESETS).join(", ")})`, `preset desconhecido '${preset}' (${Object.keys(PRESETS).join(", ")})`));
+  const base: Omit<TestCmd, "name" | "all"> = preset ? PRESETS[preset] : { ext: /./, what: "" };
+  const all = str("all") ?? (preset ? PRESETS[preset].all : undefined);
+  if (!all) return bad(m("'all' (the whole-suite command) or 'preset' is required", "'all' (o comando da suíte toda) ou 'preset' é obrigatório"));
+  let ext = base.ext, what = base.what;
+  if (str("ext")) {
+    try { ext = new RegExp(str("ext")!); } catch (e) { return bad(`ext: ${(e as Error).message}`); }
+    what = m(`matching ${str("ext")}`, `que case com ${str("ext")}`);
+  }
+  return { name: preset ?? "custom", all, files: str("files") ?? (str("all") ? undefined : base.files),
+    related: str("related") ?? (str("all") ? undefined : base.related), ext, what };
 }
 
-/** The runner's own JS entry in <dir>/node_modules, if any. */
-export function localBin(dir: string, runner: Runner): string | undefined {
+function tokens(line: string): { v: string; quoted: boolean }[] {
+  const out: { v: string; quoted: boolean }[] = [];
+  for (const w of line.matchAll(/"([^"]*)"|'([^']*)'|([^\s"']+)/g)) {
+    const quoted = w[3] === undefined, v = w[1] ?? w[2] ?? w[3];
+    if (w.index! > 0 && !/\s/.test(line[w.index! - 1]) && out.length) { out[out.length - 1].v += v; out[out.length - 1].quoted ||= quoted; }
+    else out.push({ v, quoted });
+  }
+  return out;
+}
+
+/** A command line split into words: whitespace separates, '...' and "..." group. */
+export const words = (line: string): string[] => tokens(line).map((t) => t.v);
+
+/** A template's argv: a bare word {files} becomes one argument per file; {files} in any other word, the files joined by spaces. */
+export function expandCmd(template: string, files: string[], report: string): string[] {
+  return tokens(template).flatMap(({ v, quoted }) => v === "{files}" && !quoted ? files
+    : [v.split("{report}").join(report).split("{files}").join(files.join(" "))]);
+}
+
+/** A JS tool's own entry in <dir>/node_modules (jest, vitest…), if any. */
+export function localBin(dir: string, tool: string): string | undefined {
   try {
-    const pj = join(dir, "node_modules", runner, "package.json");
+    const pj = join(dir, "node_modules", tool, "package.json");
     const bin = JSON.parse(readFileSync(pj, "utf8")).bin;
-    const rel = typeof bin === "string" ? bin : bin?.[runner];
-    return rel && existsSync(join(dirname(pj), rel)) ? join(dirname(pj), rel) : undefined;
+    const rel = typeof bin === "string" ? bin : bin?.[tool];
+    return rel && /\.[cm]?js$/.test(rel) && existsSync(join(dirname(pj), rel)) ? join(dirname(pj), rel) : undefined;
   } catch { return undefined; }
 }
 
@@ -57,18 +131,33 @@ export function testCap(cfg: Obj): { cap?: number; mode: MemMode } {
   return { cap: parseSize(process.env.VERIFY_MEM_MAX || String(mach.test_mem_max ?? "off")), mode: (mach.mem_enforce as MemMode | undefined) ?? "auto" };
 }
 
-/** Run the runner in `dir` under the cap; its output goes to the screen and log (unless !show). Resolves to the exit code. */
-export function runTests(dir: string, runner: Runner, args: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
-  show = true): Promise<number> {
-  const bin = localBin(dir, runner);
-  const [cmd, argv] = bin ? [process.execPath, [bin, ...args]] : ["npx", [runner, ...args]];
-  return runCapped(cmd, argv, {
+/** Run argv in `dir` under the cap; its output goes to the screen and log (unless !show). Resolves to the exit code. */
+export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, show = true): Promise<number> {
+  const [tool, ...args] = argv, bin = localBin(dir, tool);
+  const [cmd, rest] = tool === "node" ? [process.execPath, args] : bin ? [process.execPath, [bin, ...args]]
+    : tool === "jest" || tool === "vitest" ? ["npx", argv] : [tool, args];
+  return runCapped(cmd, rest, {
     ...cap, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
     onSpawn: (p) => {
       c.child = p.pid;
       if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) c.say(l); });
     },
   }).finally(() => { c.child = undefined; });
+}
+
+/** Result of one run: exit code; failed/total from the report (undefined: no report, or the command writes none). */
+export interface SuiteRun { code: number; reported: boolean; failed?: string[]; total?: number }
+
+/** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
+export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
+  show = true): Promise<SuiteRun> {
+  const template = tc[mode]!, reported = template.includes("{report}");
+  const report = join(tmpdir(), `orq-tests-${process.pid}-${Date.now()}.report`);
+  try {
+    const code = await runTests(dir, expandCmd(template, files, report), cap, c, show);
+    const r = reported ? failures(report, dir) : undefined;
+    return { code, reported, ...r };
+  } finally { rmSync(report, { force: true }); }
 }
 
 /** A test file path from the report, relative to the repo folder (forward slashes, as on Linux). */
@@ -82,14 +171,60 @@ export function relTo(dir: string, file: string): string {
   return file.split("\\").join("/");
 }
 
-/** Failed tests in a jest/vitest JSON report → sorted unique "<file> :: <test>" lines, plus numTotalTests. */
+/** Failed tests in a report — JUnit XML, or jest/vitest JSON — as sorted unique "<file> :: <test>" lines, plus the total. */
 export function failures(report: string, dir: string): { failed: string[]; total: number } | undefined {
+  let text: string;
+  try { text = readFileSync(report, "utf8"); } catch { return undefined; }
+  if (text.trimStart().startsWith("<")) return junitFailures(text, dir);
   let j: { numTotalTests?: number; testResults?: { name: string; assertionResults?: { status: string; fullName: string }[] }[] };
-  try { j = JSON.parse(readFileSync(report, "utf8")); } catch { return undefined; }
+  try { j = JSON.parse(text); } catch { return undefined; }
   const failed = new Set<string>();
   for (const f of j.testResults ?? [])
     for (const a of f.assertionResults ?? []) if (a.status === "failed") failed.add(`${relTo(dir, f.name)} :: ${a.fullName}`);
   return { failed: [...failed].sort(), total: j.numTotalTests ?? 0 };
+}
+
+const unxml = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (_, e: string) =>
+  e[0] === "#" ? String.fromCodePoint(e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : Number(e.slice(1)))
+    : ({ lt: "<", gt: ">", amp: "&", quot: "\"", apos: "'" } as Record<string, string>)[e.toLowerCase()]);
+
+function attrs(s: string): Record<string, string> {
+  const a: Record<string, string> = {};
+  for (const x of s.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) a[x[1]] = unxml(x[2] ?? x[3]);
+  return a;
+}
+
+/**
+ * Failed test cases (a <failure> or <error> inside) of a JUnit XML report. The test's file: its own `file`, else the
+ * nearest suite's; without one the line is the test name alone (no " :: "). Its name: the enclosing suites (describe
+ * blocks; not the one named after the file) and its own; a single suite that differs from the classname (pytest's
+ * "pytest", around "pkg.module.Class") gives way to the classname.
+ */
+export function junitFailures(xml: string, dir: string): { failed: string[]; total: number } {
+  const text = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
+  const suites: Record<string, string>[] = [], failed = new Set<string>();
+  let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean } | undefined;
+  const done = (t: NonNullable<typeof tc>) => {
+    if (!t.failed) return;
+    const raw = t.a.file || [...t.in].reverse().find((s) => s.file)?.file;
+    const file = raw ? relTo(dir, isAbsolute(raw) ? raw : join(dir, raw)) : undefined;
+    let parts = t.in.map((s) => s.name ?? "").filter((n) => n && n !== file && !(raw && n === raw) && !t.in.some((s) => s.file === n));
+    const cls = t.a.classname ?? "";
+    if (parts.length === 1 && cls && cls !== parts[0]) parts = [cls];
+    const name = [...parts, t.a.name ?? "?"].join(" ");
+    failed.add(file ? `${file} :: ${name}` : name);
+  };
+  for (const x of text.matchAll(/<(\/?)(testsuite|testcase|failure|error)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
+    const [, close, tag, rawAttrs, self] = x;
+    if (tag === "testsuite") { if (close) suites.pop(); else if (!self) suites.push(attrs(rawAttrs)); }
+    else if (tag === "testcase") {
+      if (close) { if (tc) done(tc); tc = undefined; continue; }
+      total++;
+      const t = { a: attrs(rawAttrs), in: [...suites], failed: false };
+      if (self) done(t); else tc = t;
+    } else if (!close && tc) tc.failed = true;
+  }
+  return { failed: [...failed].sort(), total };
 }
 
 /** node_modules of the main clone into a temporary worktree (a junction on Windows: no admin rights needed). */
@@ -120,8 +255,6 @@ export const today = () => {
 
 /** A line to both the screen and the run's log. */
 export const teller = (log: WriteStream) => (l: string) => { process.stdout.write(`${l}\n`); log.write(`${l}\n`); };
-
-export const unsupported = (script: string) => m(`unsupported runner: '${script}' (jest or vitest)`, `runner não suportado: '${script}' (jest ou vitest)`);
 
 // --- the background job: launched on the TerminalHost like orq agent; .pid while running, .done at the end ----------
 export interface TestJob {

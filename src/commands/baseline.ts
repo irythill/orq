@@ -5,12 +5,10 @@
 //   Already up to date for the current origin/<base> → says so and runs nothing. -p is accepted and ignored.
 // Same protocol as orq agent: `orq wait <output>`, or "[HERDR-AGENT DONE] baseline <repo> ..." in the conductor's pane.
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
-import { dropWorktree, failures, git, inJob, launchJob, linkModules, runnerArgs, runnerOf, runTests, type TestJob, testCap, today,
-  unsupported } from "../testrun.js";
+import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, type TestJob, today } from "../testrun.js";
 
 export const USAGE = "orq baseline -w <workspace> -r <repo> -b <base> [-g group] [-x]   tests already failing on origin/<base> (full suite)";
 
@@ -57,15 +55,13 @@ async function run(j: TestJob): Promise<number> {
       throw new Error(m(`could not create a worktree at origin/${B}`, `não consegui criar um worktree em origin/${B}`));
     c.cleanup.push(drop);
     linkModules(REPO, WT);
-    const { runner, script } = runnerOf(WT);
-    if (!runner) throw new Error(unsupported(script));
-    const json = join(tmpdir(), `orq-baseline-${process.pid}-${Date.now()}.json`);
-    let r;
-    try {
-      await runTests(WT, runner, runnerArgs(runner, "all", [], json), testCap(cfg), c, false); // full suite: too loud for the log
-      r = failures(json, WT);
-    } finally { rmSync(json, { force: true }); }
-    if (!r) throw new Error(m("no JSON result", "sem resultado JSON"));
+    const tc = testCommand(cfg, R, WT);
+    if (typeof tc === "string") throw new Error(tc);
+    if (!tc.all.includes("{report}"))
+      throw new Error(m(`the test command writes no report ({report}): a baseline needs one (${tc.all})`,
+        `o comando de testes não grava relatório ({report}): o baseline precisa de um (${tc.all})`));
+    const r = await runSuite(WT, tc, "all", [], testCap(cfg), c, false); // full suite: too loud for the log
+    if (!r.failed) throw new Error(m("no test report", "sem relatório de testes"));
     const deps = git(REPO, "diff", "--quiet", "HEAD", `origin/${B}`, "--", "package.json", "package-lock.json", "bun.lock") === undefined
       ? ` (WARNING: the main clone's node_modules is behind origin/${B})` : "";
     writeFileSync(`${OUT}.tmp`, [`# sha ${sha} ${today()} — tests already failing on origin/${B}${deps}`, ...r.failed].join("\n") + "\n");
