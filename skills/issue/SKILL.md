@@ -125,7 +125,7 @@ Always include:
 - **Decisions:** "end your final answer with a `## Decisions` section, at most 10 lines: what you chose and what you
   ruled out, trade-offs, and what you left out on purpose and why". The reviewer reads it (step 5), so a deliberate
   choice doesn't come back as a blocker.
-- **No tests in the child** (memory rule): "don't run jest/vitest; I run the related tests afterwards".
+- **No tests in the child** (memory rule): "don't run the tests; I run the related tests afterwards".
 - **Fresh branch:** "before your final answer: `git fetch origin <BASE> && git rebase origin/<BASE>`; on conflict stop
   and report; after the rebase repeat lint/tsc". An agent without network (Codex) can't fetch: `orq agent` fetches before
   the run and adds a note to its prompt, so it only rebases locally.
@@ -187,6 +187,10 @@ Child with `status=ok` → run the tests related to the diff, in their own tab, 
 `orq verify -w $WS -r <repo> -d $WT -b <BASE> -o $O/verify-<repo> -g <group>` → `$O/verify-<repo>.txt` with
 **new failures** and pre-existing ones: if any test fails, it runs the same test files on an updated
 `origin/<BASE>` (whatever fails there is pre-existing). You get the done line (`[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]`) `verify ... new=N`.
+Any runner works: the repo's test command is `[repos.<repo>] test` in `.orq/workspace.toml` (a preset — jest, vitest,
+bun, node, pytest, go — or a command), else detected from `package.json`; `unsupported runner` → ask the user for it
+instead of running tests by hand. `split=none` (a command with no report): `status=fail` counts as new failures — read
+`$O/verify-<repo>.log` for them.
 `new>0` → follow-up with the failing tests, no review: write `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and add
 `--reason verify` to the `-R` call of step 6. `new=0` → review. A follow-up that only unblocks the child (files it
 couldn't fetch without network, a missing tool) uses `--reason unblock`. Only review rounds (the default `--reason

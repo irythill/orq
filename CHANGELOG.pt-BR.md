@@ -6,6 +6,20 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-05
+
+### Adicionado
+- `orq verify` e `orq baseline` funcionam com qualquer runner de testes: `[repos.<repo>] test` na config do workspace
+  aceita um preset (`jest`, `vitest`, `bun`, `node`, `pytest`, `go`) ou um comando com os marcadores `{report}` e
+  `{files}`, e `bun test` / `node --test` também são detectados no `package.json`. Relatórios XML JUnit dão a separação
+  entre falhas novas e pré-existentes; um comando sem relatório é julgado pelo código de saída (`split=none`) em vez de
+  ser recusado (#196).
+
+### Corrigido
+- O `orq board` não mostra mais um agente de tela (`-T`) que já terminou como rodando enquanto o painel segue aberto,
+  nem como "runner sumiu sem terminar" depois que o painel fecha: uma execução sem status no estado pega o resultado do
+  `.done`, do `.done` de uma nova tentativa ou do aviso de conclusão, e uma já fechada que respondeu conta como ok (#220).
+
 ## [0.16.0] — 2026-12-05
 
 ### Corrigido

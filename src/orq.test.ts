@@ -2363,9 +2363,9 @@ test("board: render colors only when asked, activity from the log tail", async (
 });
 
 test("verify + baseline: new vs pre-existing failures with a fake jest, in the queue, worktrees cleaned up", async () => {
-  const { runnerArgs, failures } = await import("./testrun.js");
-  assert.deepEqual(runnerArgs("vitest", "related", ["a.ts"], "j"), ["related", "a.ts", "--run", "--passWithNoTests", "--reporter=json", "--outputFile=j", "--maxWorkers=2"]);
-  assert.deepEqual(runnerArgs("jest", "all", [], "j"), ["--json", "--outputFile=j", "--maxWorkers=2", "--workerIdleMemoryLimit=1G"]);
+  const { expandCmd, PRESETS, failures } = await import("./testrun.js");
+  assert.deepEqual(expandCmd(PRESETS.vitest.related!, ["a.ts"], "j"), ["vitest", "related", "a.ts", "--run", "--passWithNoTests", "--reporter=json", "--outputFile=j", "--maxWorkers=2"]);
+  assert.deepEqual(expandCmd(PRESETS.jest.all, [], "j"), ["jest", "--json", "--outputFile=j", "--maxWorkers=2", "--workerIdleMemoryLimit=1G"]);
   assert.equal(failures(join(tmpdir(), "orq-no-such.json"), "/x"), undefined);
 
   const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
@@ -2438,6 +2438,108 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.match(base().stdout, /baseline already up to date/);
   assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
   assert.equal(run("verify", "-w", ws).status, 2);
+});
+
+test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {
+  const { testCommand, expandCmd, words, junitFailures, detect } = await import("./testrun.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
+  const pj = (test: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { test } }));
+  const cmd = (test?: unknown) => testCommand(test === undefined ? {} : { repos: { api: { test } } }, "api", dir);
+  for (const [script, preset] of [["vitest run", "vitest"], ["jest --ci", "jest"], ["bun test", "bun"], ["tsc && node --test dist/x.test.js", "node"],
+    ["mocha", undefined]] as const) { pj(script); assert.equal(detect(dir).preset, preset, script); }
+  assert.match(cmd() as string, /^unsupported runner: 'mocha' — set repos\.api\.test/);
+  assert.equal((cmd("pytest") as { name: string }).name, "pytest");
+  const custom = cmd("cargo nextest run {files} --junit={report}") as { name: string; all: string; files?: string; related?: string };
+  assert.deepEqual([custom.name, custom.files, custom.related], ["custom", custom.all, undefined]);
+  assert.equal((cmd("make test") as { files?: string }).files, undefined);
+  const t = cmd({ preset: "bun", ext: "\\.tsx?$" }) as { files?: string; ext: RegExp; what: string };
+  assert.ok(t.files?.startsWith("bun test {files}") && t.ext.test("a.tsx") && !t.ext.test("a.js"));
+  assert.equal((cmd({ preset: "jest", all: "jest --ci" }) as { related?: string }).related, undefined); // own all: no preset modes
+  assert.match(cmd({ preset: "nope" }) as string, /unknown preset 'nope'/);
+  assert.match(cmd({ files: "x {files}" }) as string, /'all' .* or 'preset' is required/);
+  assert.match(cmd({ all: "x", ext: "(" }) as string, /^repos\.api\.test: ext: /);
+  assert.deepEqual(words(`sh -c "a b" x='1 2' y`), ["sh", "-c", "a b", "x=1 2", "y"]);
+  assert.deepEqual(expandCmd("go test {files} -o={report} -run '{files}'", ["a", "b"], "/r.xml"), ["go", "test", "a", "b", "-o=/r.xml", "-run", "a b"]);
+  assert.deepEqual(expandCmd("t {files} --x", [], "r"), ["t", "--x"]);
+
+  // node --test: top-level testcase outside any suite, classname "test" ignored; file absolute.
+  const node = `<?xml version="1.0"?><testsuites><testsuite name="grp"><testcase name="one" classname="grp" file="${dir}/sub/a.test.mjs">
+<failure message="1 == 2">Error &lt;testcase name="fake"&gt;</failure></testcase><testcase name="two" classname="grp" file="${dir}/sub/a.test.mjs"/></testsuite>
+<testcase name="top fails" classname="test" file="${dir}/sub/a.test.mjs"><failure message="x"/></testcase><!-- <testcase name="c"><failure/></testcase> --></testsuites>`;
+  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], total: 3 });
+  // bun: a suite per file (dropped), nested describes, relative file.
+  const bun = `<testsuites name="bun test"><testsuite name="sub/a.test.ts" file="sub/a.test.ts"><testsuite name="grp" file="sub/a.test.ts">
+<testsuite name="inner" file="sub/a.test.ts"><testcase name="one" classname="inner &gt; grp" file="sub/a.test.ts"><failure type="AssertionError"/></testcase>
+</testsuite><testcase name="two" classname="grp" file="sub/a.test.ts" /></testsuite><testcase name="top" classname="" file="sub/a.test.ts"><error/></testcase></testsuite></testsuites>`;
+  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], total: 3 });
+  // pytest (xunit1): the root suite "pytest" gives way to the classname. gotestsum: no file, the package as the name.
+  const py = `<testsuites><testsuite name="pytest"><testcase classname="tests.test_x.TestA" name="test_y" file="tests/test_x.py"><failure/></testcase></testsuite></testsuites>`;
+  assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
+  const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
+  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], total: 1 });
+});
+
+test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  const conf = (test: string) => writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = ${JSON.stringify(test)}\n`);
+  // The fake runner: each tests/*.txt line "FAIL <name>" / "PASS <name>" is a test; file arguments limit the files.
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("fs");
+const a = process.argv.slice(2), out = a.find((x) => x.startsWith("--junit="))?.slice(8), only = a.filter((x) => !x.startsWith("-"));
+const files = fs.readdirSync("tests").map((f) => "tests/" + f).filter((f) => !only.length || only.includes(f));
+let fail = 0;
+const cases = files.flatMap((f) => fs.readFileSync(f, "utf8").split(/\\r?\\n/).filter(Boolean).map((l) => {
+  const [s, n] = l.split(" "); if (s === "FAIL") fail++;
+  return '<testcase name="' + n + '" file="' + f + '">' + (s === "FAIL" ? "<failure/>" : "") + "</testcase>"; }));
+console.log("ran " + files.join(","));
+if (out) fs.writeFileSync(out, "<testsuites><testsuite name='py'>" + cases.join("") + "</testsuite></testsuites>");
+process.exit(fail ? 1 : 0);\n`);
+  writeFileSync(join(repo, "tests", "a.txt"), "FAIL old\nPASS fine\n");
+  writeFileSync(join(repo, "src.py"), "1\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  const O = join(ws, ".orquestra", "X-1", "verify-api");
+  const verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+
+  git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "src.py"), "2\n");
+  writeFileSync(join(repo, "tests", "b.txt"), "FAIL new\nPASS ok\n");
+  git("add", "."); git("commit", "-qm", "feat");
+  conf("node runner.cjs {files} --junit={report}");
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  const txt = readFileSync(`${O}.txt`, "utf8");
+  assert.match(txt, /: 4 tests of the whole suite \(custom; 2 changed files\)\n# base: 1 failing file\(s\) run on origin\/main \w+\n/);
+  assert.match(txt, /## New failures \(1\)\ntests\/b\.txt :: py new\n\n## Already failing on origin\/main\ntests\/a\.txt :: py old\n$/);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 at=/);
+  assert.match(readFileSync(`${O}.log`, "utf8"), /ran tests\/a\.txt,tests\/b\.txt\n[\s\S]*ran tests\/a\.txt\n/); // base: the failing file only
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+
+  // A table with ext: only Python changes call for a run.
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node runner.cjs --junit={report}"\next = "\\\\.py$"\n`);
+  git("checkout", "-q", "main"); git("checkout", "-qb", "docs");
+  writeFileSync(join(repo, "README.md"), "x\n"); git("add", "."); git("commit", "-qm", "docs");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /: no matching \\\.py\$ file changed relative to origin\/main/);
+
+  // No {report}: the exit code alone, split=none; a baseline refuses it.
+  git("checkout", "-q", "feat");
+  conf("node runner.cjs");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail split=none at=/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /# split: none — the test command writes no report \(\{report\}\); exit code 1\n\n## Failed: see the output in /);
+  r = run("baseline", "-x", "-w", ws, "-r", "api", "-b", "main");
+  assert.equal(r.status, 1);
+  assert.match(r.stdout + r.stderr, /writes no report/);
 });
 
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {
@@ -4521,4 +4623,24 @@ test("collecting: a quota/ci pid file older than the cache TTL never blocks a ne
   writeFileSync(lock, "999999999");
   assert.equal(collecting(lock), false);
   rmSync(d, { recursive: true, force: true });
+});
+
+test("board: a TUI run killed before its state got a status ends from its .done, retry, notice or turns", async () => {
+  const { endedRun } = await import("./commands/board.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ended-")), p = join(dir, "review"), t = (min: number) => Date.parse("2026-12-05T14:00:00Z") + min * 60_000;
+  const iso = (min: number) => new Date(t(min)).toISOString();
+  try {
+    assert.equal(endedRun(p, t(0)), undefined); // nothing: the board keeps "runner gone without finishing"
+    writeFileSync(`${p}.turns`, `${iso(-5)}\n${iso(3)}\n`);
+    assert.equal(endedRun(p, t(0), Infinity, false), undefined); // live screen: maybe a typed follow-up
+    assert.deepEqual(endedRun(p, t(0)), { status: "ok", end: t(3) });
+    const line = `[HERDR-AGENT DONE] I-1 review status=fail rc=0 reason=no-verdict answer: ${p}.out.md`;
+    const notices = [{ at: t(4), id: "a", ev: "notice" as const, line }, { at: t(20), id: "b", ev: "notice" as const, line: line.replace("fail", "ok") }];
+    assert.deepEqual(endedRun(p, t(0), t(10), true, notices), { status: "fail", rc: 0, end: t(4), reason: "no-verdict" });
+    writeFileSync(`${p}.try1.done`, `status=fail rc=3 reason=denied at=${iso(5)} agent=x mode=tui\n`);
+    assert.deepEqual(endedRun(p, t(0), t(10), true, notices), { status: "fail", rc: 3, end: t(5), reason: "denied" });
+    writeFileSync(`${p}.done`, `status=ok rc=0 at=${iso(12)} agent=x mode=tui\n`); // the next run's: not this one's
+    assert.equal(endedRun(p, t(0), t(10), true, notices)?.end, t(5));
+    assert.deepEqual(endedRun(p, t(10), Infinity, false), { status: "ok", rc: 0, end: t(12) });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
