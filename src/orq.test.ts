@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { merge } from "./config.js";
+import { DEFAULTS, merge } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
@@ -1063,7 +1063,7 @@ test("pick: priors blend with few observations and exploration is bounded", asyn
     c: { models: { impl: { default: "mc" } } } };
   const cfg = { agents, roles: { primary: { pool: ["a", "b", "c"] } } };
   const row = (agent: string, model: string, n: number, tok: number) =>
-    ({ role: "impl", agent, model, n, ok: 90, approved: null, n_appr: 0, min: 10, new: tok, tot: tok });
+    ({ role: "impl", agent, model, n, ok: 90, approved: null, n_appr: 0, min: 10, new: tok, tot: tok, wtok: null });
   const stats = [row("a", "ma", 20, 2_000_000), row("b", "mb", 20, 3_000_000), row("c", "mc", 2, 14_000_000)];
   const base = { level: "medium", exclude: new Set<string>(), stats, blocks: new Set<string>(), quota: {} };
   const r = pick({ ...base, cfg, role: "impl", recent: [] });
@@ -1085,7 +1085,7 @@ test("pick: a level listing several models scores each (agent, model) pair on it
   assert.deepEqual(modelsFor(agents.codex, "impl", "medium"), [["luna", "medium"], ["sol", "medium"]]);
   assert.deepEqual(modelFor(agents.codex, "impl", "medium"), ["luna", "medium"]);
   const row = (model: string, n: number, approved: number) =>
-    ({ role: "impl", agent: "codex", model, n, ok: 90, approved, n_appr: n, min: 10, new: 1_000_000, tot: 1_000_000 });
+    ({ role: "impl", agent: "codex", model, n, ok: 90, approved, n_appr: n, min: 10, new: 1_000_000, tot: 1_000_000, wtok: null });
   const base = { level: "medium", exclude: new Set<string>(), blocks: new Set<string>(), quota: {}, recent: [] };
   const r = pick({ ...base, cfg: { agents, roles: { primary: { pool: ["codex"] } } }, role: "impl",
     stats: [row("luna", 28, 18), row("sol", 7, 86)] });
@@ -3307,7 +3307,7 @@ test("pick: shared and headroom follow the configured or active conductor, with 
 test("pick: economy compares tokens per approved delivery, and a shared account near its limit loses to a quiet one", () => {
   const mk = (n: string) => ({ roles: ["impl"], quota: [n], models: { impl: { default: "m" } } });
   const row = (agent: string, newTok: number, approved: number) => ({ role: "impl", agent, model: "m", n: 20, ok: 100,
-    approved, n_appr: 20, min: 10, new: newTok, tot: newTok });
+    approved, n_appr: 20, min: 10, new: newTok, tot: newTok, wtok: null });
   const base = { role: "impl" as const, level: "medium", exclude: new Set<string>(), blocks: new Set<string>(), recent: [] };
   const cfg = { agents: { a: mk("a"), b: mk("b") }, roles: { primary: { pick: "auto", pool: ["a", "b"] } } };
   // a: 100k per run, half approved → 200k per delivery; b: 150k, all approved → 150k. b is the cheaper delivery.
@@ -3345,6 +3345,24 @@ test("pick: economy compares tokens per approved delivery, and a shared account 
   assert.equal(next.best?.acct, "w");
   assert.deepEqual(next.cands.map((c) => c.model), ["m1", "m2"]);
   assert.match(next.notes[0], /h: m1 5h 95%, h: m2 5h 95%; using m1, m2/);
+});
+
+test("pick: economy uses weighted tokens consistently when available, otherwise new tokens", () => {
+  const mk = (name: string) => ({ roles: ["impl"], quota: [name], models: { impl: { default: "m" } } });
+  const row = (agent: string, newTok: number | null, wtok: number | null) => ({ role: "impl", agent, model: "m", n: 20, ok: 100,
+    approved: 100, n_appr: 20, min: 10, new: newTok, tot: newTok, wtok });
+  const cfg = { agents: { a: mk("a"), b: mk("b"), fresh: mk("fresh") }, roles: { primary: { pick: "auto", pool: ["a", "b", "fresh"] } } };
+  const base = { role: "impl" as const, level: "medium", exclude: new Set<string>(), blocks: new Set<string>(), recent: [], quota: { a: 10, b: 10, fresh: 10 } };
+  const weighted = pickAgent({ ...base, cfg, stats: [row("a", 100_000, 500_000), row("b", 200_000, 100_000)] });
+  assert.match(weighted.cands.find((c) => c.agent === "a")!.why, /economy=0\.\d+\(0\.60→0\.20\) \(weighted tokens\)/);
+  assert.match(weighted.cands.find((c) => c.agent === "b")!.why, /economy=0\.\d+\(0\.60→1\.00\) \(weighted tokens\)/);
+  assert.match(weighted.cands.find((c) => c.agent === "fresh")!.why, /\(weighted tokens\)/);
+  const splitOnly = pickAgent({ ...base, cfg, stats: [row("a", null, 100_000)] });
+  assert.match(splitOnly.cands.find((c) => c.agent === "a")!.why, /\(weighted tokens\)/);
+
+  const fallback = pickAgent({ ...base, cfg, stats: [row("a", 100_000, 500_000), row("b", 200_000, null)] });
+  assert.match(fallback.cands.find((c) => c.agent === "a")!.why, /economy=0\.\d+\(0\.60→1\.00\) \(new tokens\)/);
+  assert.match(fallback.cands.find((c) => c.agent === "b")!.why, /economy=0\.\d+\(0\.60→0\.50\) \(new tokens\)/);
 });
 
 test("claim: a non-Claude conductor is not registered as an inherited Claude account", () => {
@@ -3915,7 +3933,7 @@ test("stats: Claude screen runs count the transcript's tokens; resumed runs time
   const u = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5 };
   // one count per message id (the transcript repeats it per content block); messages outside the run are left out
   assert.deepEqual(transcriptTokens([msg("m1", 500, u), msg("m1", 500, u), msg("m2", 900, u), msg("m0", 50, u), "{bad"].join("\n"), 100, 1000),
-    [230, 2230]);
+    [230, 2230, { input: 20, cache_write: 200, cache_read: 2000, output: 10, reasoning: 0 }]);
 
   const ws = mkdtempSync(join(tmpdir(), "orq-stats-")), d = join(ws, ".orquestra", "X-1"), cdir = join(ws, "claude");
   const tdir = join(cdir, "projects", "-w");
@@ -3946,6 +3964,99 @@ test("stats: Claude screen runs count the transcript's tokens; resumed runs time
     const row = rows(rs).find((r) => r.agent === "claude")!;
     assert.deepEqual([row.min, row.new, row.tot], [5, 345, 3345]);
   } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("stats: token splits follow each agent's reported usage and preserve new/total counts", async () => {
+  const { tokens } = await import("./stats.js");
+  const claude = JSON.stringify({ type: "result", usage: { input_tokens: 10, cache_creation_input_tokens: 100,
+    cache_read_input_tokens: 1000, output_tokens: 5 } });
+  assert.deepEqual(tokens("claude", claude), [115, 1115, { input: 10, cache_write: 100, cache_read: 1000, output: 5, reasoning: 0 }]);
+
+  const opencode = [100, 200].map(() => JSON.stringify({ type: "step_finish", part: { tokens: {
+    input: 100, output: 20, reasoning: 5, cache: { read: 9000, write: 50 },
+  } } })).join("\n");
+  assert.deepEqual(tokens("opencode", opencode), [350, 18350, { input: 200, cache_write: 100, cache_read: 18000, output: 40, reasoning: 10 }]);
+
+  const agy = JSON.stringify({ event: "result", result: { usage: { input_tokens: 100, total_tokens: 150, cache_read_tokens: 20 } } });
+  assert.deepEqual(tokens("antigravity", agy), [150, 170]);
+
+  assert.deepEqual(tokens("codex", "tokens used\n2,000"), [2000, 2000]);
+});
+
+test("stats: Codex session splits cached input and reasoning subsets without double counting", async () => {
+  const { tokens } = await import("./stats.js");
+  const home = mkdtempSync(join(tmpdir(), "orq-codex-session-")), old = process.env.CODEX_HOME;
+  const sid = "session-split";
+  const day = join(home, "sessions", "2026", "12", "04");
+  mkdirSync(day, { recursive: true });
+  writeFileSync(join(day, `rollout-2026-12-04T12-00-00-${sid}.jsonl`), JSON.stringify({ total_token_usage: {
+    input_tokens: 100, cached_input_tokens: 40, cache_write_input_tokens: 10,
+    output_tokens: 30, reasoning_output_tokens: 7, total_tokens: 130,
+  } }) + "\n");
+  process.env.CODEX_HOME = home;
+  try {
+    assert.deepEqual(tokens("codex", "", sid), [90, 130, { input: 50, cache_write: 10, cache_read: 40, output: 23, reasoning: 7 }]);
+  } finally {
+    if (old === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = old;
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("stats: weighted token count merges defaults, policy weights and partial agent overrides", async () => {
+  const { weightedTokens } = await import("./stats.js");
+  const usage = { input: 10, cache_write: 20, cache_read: 30, output: 40, reasoning: 5 };
+  assert.deepEqual((DEFAULTS.policy as Record<string, unknown>).token_weights,
+    { in: 1, cache_write: 1.25, cache_read: 0.1, out: 4 });
+  assert.equal(weightedTokens(usage), 218);
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } } }), 210);
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } },
+    agents: { a: { token_weights: { in: 0.5, cache_write: 2 } } } }, "a"), 195);
+  // A weight that isn't a number falls through to the next level, not to 0.
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { out: "4x" } } }), 218);
+  assert.equal(weightedTokens(usage, { policy: { token_weights: { in: 2, cache_write: 2, cache_read: 0.5, out: 3 } },
+    agents: { a: { token_weights: { out: "high" } } } }, "a"), 210);
+});
+
+test("stats: weighted row median uses only runs with a split", async () => {
+  const { rows } = await import("./stats.js");
+  const run = (name: string, newTok: number, split?: { input: number; cache_write: number; cache_read: number; output: number; reasoning: number }) => ({
+    issue: "X-1", name, agent: "claude", model: "m", role: "impl", ok: true, secs: 1, timed: true,
+    new: newTok, tot: newTok, repo: "x", at: 1, split,
+  });
+  const rs = [run("impl-a", 10, { input: 10, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }),
+    run("impl-b", 30, { input: 30, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }), run("impl-c", 9000)];
+  const row = rows(rs)[0];
+  assert.deepEqual([row.new, row.tot, row.wtok], [30, 30, 20]);
+  assert.equal(rows([run("impl-c", 9000)])[0].wtok, null);
+});
+
+test("stats --json reports weighted tokens with workspace and agent overrides", async () => {
+  const { root } = sandbox();
+  const ws = join(root, "ws"), dir = join(ws, ".orquestra", "X-1");
+  const oldConfig = process.env.XDG_CONFIG_HOME, oldOrqConfig = process.env.ORQ_CONFIG;
+  mkdirSync(join(ws, ".orq"), { recursive: true }); mkdirSync(dir, { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.json"), JSON.stringify({
+    policy: { token_weights: { cache_write: 2 } }, agents: { claude: { token_weights: { out: 5 } } },
+  }));
+  writeFileSync(join(dir, "impl-a.run.sh"), "#!/usr/bin/env bash\n");
+  writeFileSync(join(dir, "impl-a.job.json"), JSON.stringify({ agent: "claude", argv: ["claude"] }));
+  writeFileSync(join(dir, "impl-a.log"), JSON.stringify({ type: "result", usage: {
+    input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 5,
+  } }) + "\n");
+  writeFileSync(join(dir, "impl-a.out.md"), "ok\n"); writeFileSync(join(dir, "impl-a.done"), "status=ok rc=0\n");
+  const { stats } = await import("./commands/stats.js");
+  const output: string[] = [], log = console.log;
+  process.env.XDG_CONFIG_HOME = join(root, "cfg"); delete process.env.ORQ_CONFIG; console.log = (s: string) => output.push(s);
+  try {
+    assert.equal(stats(["-w", ws, "--json"]), 0);
+    const [row] = JSON.parse(output[0]);
+    assert.deepEqual([row.new, row.tot, row.wtok], [115, 1115, 335]);
+  } finally {
+    console.log = log;
+    if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+    if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("stats: looping and hallucination per run, and the rates in each row (#104)", async () => {
@@ -4020,7 +4131,7 @@ test("pick: looping and hallucination rates lower the score, blended with the pr
   const agents = { a: { models: { impl: { default: "ma" }, review: { default: "ma" } } }, b: { models: { impl: { default: "mb" }, review: { default: "mb" } } } };
   const cfg = { agents, roles: { primary: { pool: ["a", "b"] }, reviewer: { pool: ["a", "b"] } }, policy: { review: "any" } };
   const row = (role: string, agent: string, model: string, extra = {}) =>
-    ({ role, agent, model, n: 20, ok: 90, approved: null, n_appr: 0, min: 10, new: 1000, tot: 1000, ...extra });
+    ({ role, agent, model, n: 20, ok: 90, approved: null, n_appr: 0, min: 10, new: 1000, tot: 1000, wtok: null, ...extra });
   const base = { level: "medium", exclude: new Set<string>(), blocks: new Set<string>(), quota: {}, recent: [] };
   // a loops on half its issues, counted over its impl and fix rows (10 + 10 judged); b never does.
   const stats = [row("impl", "a", "ma", { loop: 0, n_loop: 10 }), row("fix", "a", "ma", { loop: 100, n_loop: 10 }),

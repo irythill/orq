@@ -29,7 +29,8 @@ export function stats(argv: string[]): number {
       `orq stats: não há pasta .orquestra/ em ${ws}; workspaces com execuções: ${seen.join(", ") || "nenhum encontrado"}`));
     return 1;
   }
-  const runs = collectRuns(ws, days, Number(getPath(loadConfig(ws).cfg, "policy.max_rounds") ?? 2)), rs = rows(runs);
+  const cfg = loadConfig(ws).cfg;
+  const runs = collectRuns(ws, days, Number(getPath(cfg, "policy.max_rounds") ?? 2)), rs = rows(runs, cfg);
   if (json) { console.log(JSON.stringify(rs, null, 2)); return 0; }
   console.log(m(`Scoreboard for the last ${days} days in ${ws} (${runs.length} runs; medians per run)`,
     `Placar dos últimos ${days} dias em ${ws} (${runs.length} execuções; medianas por execução)`) + "\n");

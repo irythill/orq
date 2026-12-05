@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq stats --json` reports weighted token medians from agent-reported input, cache, output and reasoning splits.
+  `[policy.token_weights]` sets the relative weights, with partial per-agent overrides; `orq pick` uses weighted tokens for
+  economy when every candidate with token data has a split, otherwise it uses new tokens for the whole pick (#198).
+
 ## [0.15.3] — 2026-12-04
 
 ### Fixed
