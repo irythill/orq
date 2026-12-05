@@ -79,7 +79,7 @@ review_fail_hours = 24                   # … counting only reviews from the la
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
-tokens   = 0.45                          # did it spend little? (new tokens per approved delivery)
+tokens   = 0.45                          # did it spend little? (weighted tokens when available; otherwise new tokens per approved delivery)
 speed    = 0.15
 looping  = 0.20                          # did its issues converge? (no max_rounds hit, no repeated blocker, no watchdog)
 hallucination = 0.20                     # were its claims true? (tests it said pass, files it named, findings marked invalid)
@@ -87,6 +87,25 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
+tables partially override the policy values; omitted keys keep the policy value.
+
+```toml
+[policy.token_weights]
+in = 1
+cache_write = 1.25
+cache_read = 0.1
+out = 4
+
+[agents.codex.token_weights]
+out = 5                              # only this agent's output weight changes
+```
+
+The weighted count is `input × in + cache write × cache_write + cache read × cache_read + (output + reasoning) × out`.
+Runs without a reported split have no weighted count; `orq pick` uses new tokens for every candidate if any measured
+candidate lacks a weighted value. `orq stats --json` reports the per-run-median weighted count as `wtok` (`null` when
+none of the runs has a split). The `new tok` and `total tok` columns keep their existing counts.
 
 ## Language and theme
 

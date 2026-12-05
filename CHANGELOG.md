@@ -6,6 +6,16 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-05
+
+### Fixed
+- Codex conductors can write orq state/config and repository Git metadata, and have network access for orchestration while retaining `workspace-write` and approval prompts. The conductor playbooks now direct permission errors to the user.
+
+### Added
+- `orq stats --json` reports weighted token medians from agent-reported input, cache, output and reasoning splits.
+  `[policy.token_weights]` sets the relative weights, with partial per-agent overrides; `orq pick` uses weighted tokens for
+  economy when every candidate with token data has a split, otherwise it uses new tokens for the whole pick (#198).
+
 ## [0.15.3] — 2026-12-04
 
 ### Fixed

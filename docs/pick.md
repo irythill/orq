@@ -9,8 +9,10 @@
    `base_commit`). With several accounts, it takes the least scarce one, then the least used.
 2. **Scores:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
    − rotation × recent picks − scarcity × account scarcity`. The numbers come from the history (`orq stats`); an agent with few runs uses the config's
-   `prior` and gets an exploration bonus. **Economy** compares new tokens per approved delivery (the median run ÷ the
-   share of runs approved on the first review, or answered for reviewers), so a cheap run that often fails isn't cheap. **Looping** (implementers): the share of their issues that reached `max_rounds`,
+   `prior` and gets an exploration bonus. **Economy** compares weighted tokens per approved delivery when every candidate
+   with token data has a split (the median weighted run ÷ the share of runs approved on the first review, or answered for
+   reviewers). If any measured candidate lacks a split, the whole pick uses new tokens instead. `--explain` labels the
+   count it used. **Looping** (implementers): the share of their issues that reached `max_rounds`,
    repeated a heavy finding across reviews or needed `orq rounds --diagnose`. **Hallucination**: an implementer whose
    answer says the tests pass while `orq verify` of the same commit has new failures, or names repo files that don't
    exist (`orq agent` checks them at the end of a write run, in `<prefix>.refs`); a reviewer with a finding the conductor

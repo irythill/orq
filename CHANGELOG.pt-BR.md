@@ -6,6 +6,17 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-05
+
+### Corrigido
+- Conductors Codex podem escrever o estado/config do orq e os metadados Git dos repositórios, com acesso à rede para orquestração e mantendo `workspace-write` e os pedidos de aprovação. Os playbooks agora orientam a pedir permissão quando houver erro de acesso.
+
+### Adicionado
+- `orq stats --json` informa medianas ponderadas de tokens a partir das divisões de entrada, cache, saída e raciocínio
+  fornecidas pelos agentes. `[policy.token_weights]` define os pesos relativos, com sobrescritas parciais por agente;
+  `orq pick` usa tokens ponderados na economia quando todos os candidatos com dados de tokens têm uma divisão. Caso
+  contrário, usa tokens novos em toda a escolha (#198).
+
 ## [0.15.3] — 2026-12-04
 
 ### Corrigido
