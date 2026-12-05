@@ -130,7 +130,8 @@ function codexWritableDirs(cfg: Obj, ws: string): string[] {
     const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
     const worktree = git("rev-parse", "--absolute-git-dir");
     if (!common || !worktree) continue;
-    for (const root of [worktree, join(common, "objects"), join(common, "refs"), join(common, "logs")]) roots.add(root);
+    // The whole common dir: `git worktree add` writes <common>/worktrees and lock files at its top (packed-refs.lock).
+    roots.add(worktree); roots.add(common);
   }
   return [...roots];
 }

@@ -3400,7 +3400,7 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     const cfg = { repos: { [repo]: {} } };
     const run = launch(cfg, { agent: "codex", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
     const resume = launch(cfg, { agent: "codex", account: "", model: "", resume: "session-1", help: false }, ws, "instructions.md").argv;
-    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), repo + "/.git", repo + "/.git/objects", repo + "/.git/refs", repo + "/.git/logs"];
+    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), repo + "/.git"];
     for (const argv of [run, resume]) {
       assert.ok(argv.includes("-s") && argv.includes("workspace-write"));
       assert.ok(argv.includes("-c") && argv.includes("sandbox_workspace_write.network_access=true"));
