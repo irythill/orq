@@ -3241,8 +3241,10 @@ test("conductor: configured agent, aliases, accounts and resume; worker restrict
   const cfg = { roles: { conductor: { agent: "codex", model: "fast", account: "work" } }, agents: {
     codex: { conductor: { models: { fast: "my-codex-model" }, accounts: { work: { CODEX_HOME: "/accounts/work" } } } } } };
   const c = launch(cfg, parseArgs([]), "/ws with spaces", "/ws with spaces/instructions.md");
-  assert.deepEqual(c.argv.slice(0, 5), ["codex", "-m", "my-codex-model", "-C", "/ws with spaces"]);
-  assert.match(c.argv[5], /instructions\.md/);
+  assert.deepEqual(c.argv.slice(0, 3), ["codex", "-m", "my-codex-model"]);
+  const at = c.argv.indexOf("-C");
+  assert.equal(c.argv[at + 1], "/ws with spaces");
+  assert.match(c.argv[at + 2], /instructions\.md/);
   assert.equal(c.env.CODEX_HOME, "/accounts/work");
   assert.equal(c.env.ORQ_CONDUCTOR_AGENT, "codex");
   assert.doesNotMatch(c.argv.join(" "), /mcp_servers|strict-mcp|never|bypass/);
