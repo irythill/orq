@@ -4,12 +4,13 @@
 // Workspace: the current folder if it has .orquestra-conductor.md, else $CONDUCTOR_WS. $CONDUCTOR_FILE overrides the
 // instructions file. The session is named conductor-<workspace folder>:<herdr label or ORQ_CONDUCTOR_ID> (see sessionName).
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { existsSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { claudeAccounts } from "../accounts.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { m } from "../i18n.js";
+import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
 import { claim, herdrName, sessionName } from "./claim.js";
 import { instructions } from "./instructions.js";
@@ -45,8 +46,8 @@ export const CONDUCTORS: Record<string, ConductorDef> = {
     resume: "claude --resume {session} -n {name} [--model {model}] --append-system-prompt-file {instructions}",
     models: MODELS,
   },
-  codex: { run: "codex [-m {model}] -C {dir} {prompt_text}",
-    resume: "codex resume {session} [-m {model}] -C {dir} {prompt_text}" },
+  codex: { run: "codex [-m {model}] -s workspace-write -c sandbox_workspace_write.network_access=true [--add-dir {writable_dirs}] -C {dir} {prompt_text}",
+    resume: "codex resume {session} [-m {model}] -s workspace-write -c sandbox_workspace_write.network_access=true [--add-dir {writable_dirs}] -C {dir} {prompt_text}" },
   opencode: { run: "opencode [-m {model}] --prompt {prompt_text} {dir}",
     resume: "opencode -s {session} [-m {model}] --prompt {prompt_text} {dir}" },
   copilot: { run: "copilot -C {dir} [--model {model}] -i {prompt_text}",
@@ -94,8 +95,9 @@ export function launch(cfg: Obj, a: Args, ws: string, file: string, name = "") {
   const same = !a.agent || a.agent === getPath(cfg, "roles.conductor.agent");
   const account = a.account || (same ? String(getPath(cfg, "roles.conductor.account") ?? "") : "");
   const model = a.model || (same ? String(getPath(cfg, "roles.conductor.model") ?? "") : "");
-  const vars = { dir: ws, instructions: file, name: sessionName(ws, name), session: a.resume,
+  const vars: Record<string, string | string[]> = { dir: ws, instructions: file, name: sessionName(ws, name), session: a.resume,
     account: account === "-" ? "" : account, model: def.models[model] ?? model,
+    writable_dirs: agent === "codex" ? codexWritableDirs(cfg, ws) : [],
     prompt_text: `Read ${JSON.stringify(file)} for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.` };
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of Object.entries(def.env ?? {})) env[k] = expandString(v, vars);
@@ -111,6 +113,27 @@ export function launch(cfg: Obj, a: Args, ws: string, file: string, name = "") {
   env.ORQ_CONDUCTOR_AGENT = agent;
   env.ORQ_CONDUCTOR_ACCOUNT = account && account !== "-" ? account : "default";
   return { agent, argv: expandTemplate(template, vars), env };
+}
+
+/** Writable state and Git metadata needed by Codex while it conducts a workspace. */
+function codexWritableDirs(cfg: Obj, ws: string): string[] {
+  mkdirSync(stateDir(), { recursive: true });
+  mkdirSync(configDir(), { recursive: true });
+  const roots = new Set([stateDir(), configDir(), ...(process.env.ORQ_CONFIG ? [dirname(resolve(expand(process.env.ORQ_CONFIG)))] : [])]);
+  const repos = getPath(cfg, "repos") as Obj | undefined;
+  const dirs = new Set([ws, ...Object.keys(repos ?? {}).map((repo) => resolve(ws, repo))]);
+  for (const dir of dirs) {
+    const git = (...args: string[]) => {
+      const result = spawnSync("git", ["-C", dir, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+      return result.status === 0 ? result.stdout.trim() : "";
+    };
+    const common = git("rev-parse", "--path-format=absolute", "--git-common-dir");
+    const worktree = git("rev-parse", "--absolute-git-dir");
+    if (!common || !worktree) continue;
+    // The whole common dir: `git worktree add` writes <common>/worktrees and lock files at its top (packed-refs.lock).
+    roots.add(resolve(worktree)); roots.add(resolve(common));
+  }
+  return [...roots];
 }
 
 /** The workspace folder: cwd when it holds .orquestra-conductor.md, else $CONDUCTOR_WS (resolved); undefined if neither. */

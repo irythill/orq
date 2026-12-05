@@ -31,6 +31,7 @@ Escolha o conductor com `orq setup --workspace <pasta> --conductor codex` e rode
 `orq conductor codex - <modelo>` troca o agente só nessa sessão; `-r <id>` a retoma. Claude Code também é um
 conductor testado; a sintaxe antiga `orq conductor <conta Claude> <modelo>` continua funcionando. Se uma conta e um
 agente têm o mesmo nome, use `--agent <nome>` para selecionar o agente explicitamente. O wrapper `herdr-conductor` continua abrindo Claude.
+Conductors Codex mantêm `workspace-write` e os pedidos de aprovação, com escrita liberada para o estado/config do orq e os metadados Git dos repositórios; o acesso à rede fica ativo para os comandos de orquestração. Num terminal simples, os processos filhos herdam o sandbox do Codex; herdr e tmux iniciam os filhos fora do processo do Codex.
 
 `ORQ.md` guarda o mapa do workspace. O setup preserva um `CLAUDE.md` existente e copia seu conteúdo para `ORQ.md`
 na migração; se ele não existe, cria um `CLAUDE.md` apontando para o mapa. `AGENTS.md` aponta para o mapa e contém o

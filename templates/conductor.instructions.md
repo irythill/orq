@@ -20,6 +20,7 @@ Don't write code yourself. Opened by `orq conductor`. Talk to the user in the us
    NEVER `pgrep`/`ps` (they match their own command line).
 7. **Never block waiting** (`herdr agent wait`, `pane wait-output`, `sleep`) except through `orq wait` as the Waiting
    strategy below says. End your turn after dispatching only when that strategy gives you a wake-up.
+   If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for permission or ask the user to relaunch with `orq conductor`.
 8. Worktrees always from `origin/<repo base>`, created with `git worktree add` (never `herdr worktree create`).
 9. Between batches of unrelated issues, suggest a fresh conversation: state lives in Plane and in `.orquestra/`.
 

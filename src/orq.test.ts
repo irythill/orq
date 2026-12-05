@@ -3241,8 +3241,10 @@ test("conductor: configured agent, aliases, accounts and resume; worker restrict
   const cfg = { roles: { conductor: { agent: "codex", model: "fast", account: "work" } }, agents: {
     codex: { conductor: { models: { fast: "my-codex-model" }, accounts: { work: { CODEX_HOME: "/accounts/work" } } } } } };
   const c = launch(cfg, parseArgs([]), "/ws with spaces", "/ws with spaces/instructions.md");
-  assert.deepEqual(c.argv.slice(0, 5), ["codex", "-m", "my-codex-model", "-C", "/ws with spaces"]);
-  assert.match(c.argv[5], /instructions\.md/);
+  assert.deepEqual(c.argv.slice(0, 3), ["codex", "-m", "my-codex-model"]);
+  const at = c.argv.indexOf("-C");
+  assert.equal(c.argv[at + 1], "/ws with spaces");
+  assert.match(c.argv[at + 2], /instructions\.md/);
   assert.equal(c.env.CODEX_HOME, "/accounts/work");
   assert.equal(c.env.ORQ_CONDUCTOR_AGENT, "codex");
   assert.doesNotMatch(c.argv.join(" "), /mcp_servers|strict-mcp|never|bypass/);
@@ -3384,6 +3386,35 @@ test("conductor: model aliases map to the exact ids, anything else passes throug
     ["-n", "conductor-crm:emp-theme-ui", "--append-system-prompt-file", "P"]); // #79: one name per conductor
   assert.deepEqual(claudeArgs(join("x", "ws"), { model: "opus", resume: "s1" }, "P"),
     ["--resume", "s1", "-n", "conductor-ws", "--model", "claude-opus-5-5", "--append-system-prompt-file", "P"]);
+});
+
+test("Codex conductor: run and resume grant orq and repo Git roots and network only to Codex", async () => {
+  const { launch } = await import("./commands/conductor.js");
+  const { root } = sandbox();
+  const ws = join(root, "ws"), repo = join(root, "repo"), xdgState = join(root, "xdg-state"), xdgConfig = join(root, "xdg-config");
+  mkdirSync(ws, { recursive: true }); mkdirSync(repo, { recursive: true });
+  assert.equal(spawnSync("git", ["-C", repo, "init", "-q"]).status, 0);
+  const previousState = process.env.XDG_STATE_HOME, previousConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_STATE_HOME = xdgState; process.env.XDG_CONFIG_HOME = xdgConfig;
+  try {
+    const cfg = { repos: { [repo]: {} } };
+    const run = launch(cfg, { agent: "codex", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
+    const resume = launch(cfg, { agent: "codex", account: "", model: "", resume: "session-1", help: false }, ws, "instructions.md").argv;
+    // Real paths: git answers C:/Users/<long name>/..., the temp dir may be C:\Users\RUNNER~1\... (macOS: /private/var).
+    const real = (p: string) => realpathSync.native(p);
+    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), join(repo, ".git")].map(real);
+    for (const argv of [run, resume]) {
+      assert.ok(argv.includes("-s") && argv.includes("workspace-write"));
+      assert.ok(argv.includes("-c") && argv.includes("sandbox_workspace_write.network_access=true"));
+      assert.deepEqual(argv.flatMap((arg, i) => arg === "--add-dir" ? [real(argv[i + 1])] : []), writable);
+    }
+    assert.equal(resume[1], "resume");
+    const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;
+  }
 });
 
 test("conductor: workspace is cwd with .orquestra-conductor.md, else CONDUCTOR_WS; file override", async () => {
