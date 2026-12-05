@@ -82,6 +82,8 @@ independent acceptance criteria.
   Plane (sub-issues or a checklist comment) before starting.
 - Scope too big mid-run (reviews hitting `policy.max_rounds`, repeated findings, the implementer asking to change
   scope): stop, split the remainder, don't force more rounds. `orq rounds <ID>` shows the alert; on warn/stop `orq rounds <ID> --diagnose` says why.
+  Each batch is a front: its own prefix `impl-<repo>-<batch>` and a fresh implementer session, so `orq rounds` counts
+  its rounds apart and drops a merged or abandoned front from the alert.
 
 ## 3. Pick agent and model: always `orq pick`, never by hand
 `orq pick` decides agent, model, effort and account (user config + delivery and token history + current quota +

@@ -6,6 +6,12 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq rounds` counts rounds per front (each implementer session of a split issue) and shows them; a front that was
+  merged, or that nobody touched since a newer front started, no longer counts towards `max_rounds` or the alert, nor do
+  its reviews. `--diagnose` tells the watchdog the fronts and their state, so it stops recommending a split that was
+  already done, and the `orq agent -R -F` gate uses the same count (#42).
+
 ## [0.17.0] — 2026-12-05
 
 ### Added

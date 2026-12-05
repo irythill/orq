@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- `orq rounds` conta as rodadas por frente (cada sessão de implementador de uma issue dividida) e as mostra; uma frente
+  mergeada, ou que ninguém tocou desde que uma frente mais nova começou, deixa de contar para `max_rounds` e para o
+  alerta, assim como suas revisões. O `--diagnose` passa ao watchdog as frentes e o estado delas, e ele para de
+  recomendar uma divisão já feita; o bloqueio de `orq agent -R -F` usa a mesma contagem (#42).
+
 ## [0.17.0] — 2026-12-05
 
 ### Adicionado

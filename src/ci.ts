@@ -26,7 +26,7 @@ export interface CiEntry { ws: string; issue: string; repo: string; branch: stri
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const output = (cwd: string, ...args: string[]) => { const r = git(cwd, ...args); return r.status === 0 ? r.stdout.trim() : undefined; };
 // ORQ_GH may be a .js file (tests: a fake gh that also runs on Windows), as orq gc already does it.
-const gh = (cwd: string, args: string[]) => {
+export const gh = (cwd: string, args: string[]) => {
   const bin = process.env.ORQ_GH || "gh";
   return bin.endsWith(".js") ? spawnSync(process.execPath, [bin, ...args], { cwd, encoding: "utf8", timeout: 15_000 })
     : spawnSync(bin, args, { cwd, encoding: "utf8", timeout: 15_000 });
