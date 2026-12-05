@@ -4624,3 +4624,23 @@ test("collecting: a quota/ci pid file older than the cache TTL never blocks a ne
   assert.equal(collecting(lock), false);
   rmSync(d, { recursive: true, force: true });
 });
+
+test("board: a TUI run killed before its state got a status ends from its .done, retry, notice or turns", async () => {
+  const { endedRun } = await import("./commands/board.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ended-")), p = join(dir, "review"), t = (min: number) => Date.parse("2026-12-05T14:00:00Z") + min * 60_000;
+  const iso = (min: number) => new Date(t(min)).toISOString();
+  try {
+    assert.equal(endedRun(p, t(0)), undefined); // nothing: the board keeps "runner gone without finishing"
+    writeFileSync(`${p}.turns`, `${iso(-5)}\n${iso(3)}\n`);
+    assert.equal(endedRun(p, t(0), Infinity, false), undefined); // live screen: maybe a typed follow-up
+    assert.deepEqual(endedRun(p, t(0)), { status: "ok", end: t(3) });
+    const line = `[HERDR-AGENT DONE] I-1 review status=fail rc=0 reason=no-verdict answer: ${p}.out.md`;
+    const notices = [{ at: t(4), id: "a", ev: "notice" as const, line }, { at: t(20), id: "b", ev: "notice" as const, line: line.replace("fail", "ok") }];
+    assert.deepEqual(endedRun(p, t(0), t(10), true, notices), { status: "fail", rc: 0, end: t(4), reason: "no-verdict" });
+    writeFileSync(`${p}.try1.done`, `status=fail rc=3 reason=denied at=${iso(5)} agent=x mode=tui\n`);
+    assert.deepEqual(endedRun(p, t(0), t(10), true, notices), { status: "fail", rc: 3, end: t(5), reason: "denied" });
+    writeFileSync(`${p}.done`, `status=ok rc=0 at=${iso(12)} agent=x mode=tui\n`); // the next run's: not this one's
+    assert.equal(endedRun(p, t(0), t(10), true, notices)?.end, t(5));
+    assert.deepEqual(endedRun(p, t(10), Infinity, false), { status: "ok", rc: 0, end: t(12) });
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

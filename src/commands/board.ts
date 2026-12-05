@@ -25,7 +25,7 @@ import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
 import { kfmt } from "../run-guard.js";
 import { collectRuns, type Row, rows } from "../stats.js";
-import { pendingNotices, type Pending, readLog } from "../notice.js";
+import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { load as loadBlocks } from "./block.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
@@ -80,6 +80,32 @@ function reasonOf(prefix: string, unit: string, at: number, end: number | undefi
     reasons.set(unit, end !== undefined && t >= at && t <= end + 60_000 ? field(d, "reason") || undefined : undefined);
   }
   return reasons.get(unit);
+}
+
+/** How a run without a status in its state file ended, for a TUI screen killed before it could write one: the .done
+ *  or retry .done written in its window (from its start until the next run on the prefix started), else the last done
+ *  notice for it in `notices`, else, once its runner is gone (`gone`; a live screen may be on a typed follow-up), its
+ *  last end of turn there as ok. Undefined while nothing says it ended. */
+export function endedRun(prefix: string, at: number, until = Infinity, gone = true, notices: Ev[] = []): { status: Agent["state"]; rc?: number; end: number; reason?: string } | undefined {
+  const inWindow = (t: number) => t >= at && t < until;
+  const dir = dirname(prefix), base = basename(prefix);
+  let tries: string[] = [];
+  try { tries = readdirSync(dir).filter((f) => f.startsWith(`${base}.try`) && /^\.try\d+\.done$/.test(f.slice(base.length))).map((f) => join(dir, f)); } catch { /* no dir */ }
+  for (const f of [`${prefix}.done`, ...tries]) {
+    const d = read(f), t = Date.parse(field(d, "at")), st = field(d, "status");
+    if (!inWindow(t) || !["ok", "fail", "killed"].includes(st)) continue;
+    const rc = Number(field(d, "rc")), reason = field(d, "reason") || undefined;
+    return { status: st === "ok" && killedRc(rc) ? "killed" : st as Agent["state"], ...(Number.isNaN(rc) ? {} : { rc }), end: t, ...(reason ? { reason } : {}) };
+  }
+  const answer = `answer: ${prefix}.out.md`;
+  const n = notices.filter((e) => e.ev === "notice" && inWindow(e.at) && e.line?.endsWith(answer) && /\bstatus=(ok|fail|killed)\b/.test(e.line)).pop();
+  if (n?.line) {
+    const st = field(n.line, "status"), rc = Number(field(n.line, "rc")), reason = field(n.line, "reason") || undefined;
+    return { status: st as Agent["state"], ...(Number.isNaN(rc) ? {} : { rc }), end: n.at, ...(reason ? { reason } : {}) };
+  }
+  if (!gone) return undefined;
+  const turn = read(`${prefix}.turns`).split(/\r?\n/).map(Date.parse).filter(inWindow).pop();
+  return turn === undefined ? undefined : { status: "ok", end: turn };
 }
 
 /** What the agent did last, from the tail of its log (stream JSON of claude/opencode, else the last text line). */
@@ -147,12 +173,28 @@ function agents(table: Table | undefined, now: number): Agent[] {
   const d = join(stateDir(), "agents"), out: Agent[] = [], running = new Set<string>(), cpu: CpuBase = (() => { try { return JSON.parse(read(cpuFile())) as CpuBase; } catch { return {}; } })();
   let idleMin: number | undefined, files: string[] = [];
   try { files = readdirSync(d).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
+  const runs: [string, Record<string, unknown>][] = [], starts = new Map<string, number[]>();
   for (const f of files) {
-    let s: Record<string, unknown>;
-    try { s = JSON.parse(read(join(d, f))); } catch { continue; }
-    const pid = Number(s.pid), at = Date.parse(String(s.at)), end = s.end ? Date.parse(String(s.end)) : undefined;
+    try {
+      const s = JSON.parse(read(join(d, f))) as Record<string, unknown>, prefix = String(s.prefix ?? "");
+      runs.push([f, s]);
+      starts.set(prefix, [...(starts.get(prefix) ?? []), Date.parse(String(s.at))]);
+    } catch { /* torn or foreign file */ }
+  }
+  let notices: Ev[] | undefined;
+  for (const [f, s] of runs) {
+    const pid = Number(s.pid), at = Date.parse(String(s.at));
     const prefix = String(s.prefix ?? "");
-    const st: Agent["state"] = s.status === "ok" && killedRc(Number(s.rc)) ? "killed" : s.status === "ok" || s.status === "fail" || s.status === "killed" ? s.status : alive(pid) ? "running" : "died";
+    let end = s.end ? Date.parse(String(s.end)) : undefined;
+    let st: Agent["state"] = s.status === "ok" && killedRc(Number(s.rc)) ? "killed" : s.status === "ok" || s.status === "fail" || s.status === "killed" ? s.status : alive(pid) ? "running" : "died";
+    if (st === "running" || st === "died") {
+      const ended = endedRun(prefix, at, Math.min(...(starts.get(prefix) ?? []).filter((t) => t > at)), st === "died", notices ??= readLog());
+      if (ended) {
+        st = ended.status; end = ended.end;
+        if (ended.rc !== undefined) s.rc = ended.rc;
+        if (ended.reason) s.reason = ended.reason;
+      }
+    }
     const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)),
       host: s.host as string | undefined, pid, issue: basename(dirname(prefix)), label: basename(prefix), state: st,
       secs: Math.max(0, Math.round(((end ?? now) - at) / 1000)), age: Math.max(0, Math.round((now - (end ?? at)) / 1000)), cap: typeof s.cap === "number" ? s.cap : undefined };
