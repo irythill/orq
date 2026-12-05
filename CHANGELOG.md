@@ -6,6 +6,12 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq verify` and `orq baseline` work with any test runner: `[repos.<repo>] test` in the workspace config takes a
+  preset (`jest`, `vitest`, `bun`, `node`, `pytest`, `go`) or a command with `{report}` and `{files}` placeholders, and
+  `bun test` / `node --test` are detected from `package.json` too. JUnit XML reports give the new vs pre-existing split;
+  a command without a report is judged by its exit code (`split=none`) instead of being refused (#196).
+
 ## [0.16.0] — 2026-12-05
 
 ### Fixed

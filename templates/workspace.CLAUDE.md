@@ -8,8 +8,9 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Conductor:** opened with `orq conductor [agent] [account|-] [model] [-r <session-id>]` in this folder, in any terminal (inside a
   herdr pane too; `herdr-conductor` still works there). Instructions in `.orquestra-conductor.md`; the **Group** in the
   table below is the herdr workspace (`-g`) or just a label outside herdr.
-  Tests from the Verification column (jest/vitest) **don't run in the child**: the conductor runs `orq verify`
-  (one at a time on the machine); the child does lint + `tsc` (`NODE_OPTIONS=--max-old-space-size=2048`).
+  Tests from the Verification column **don't run in the child**: the conductor runs `orq verify` (one at a time on
+  the machine; the test command per repo is `[repos.<repo>] test` in `.orq/workspace.toml`, else detected from
+  `package.json`); the child does lint + `tsc` (`NODE_OPTIONS=--max-old-space-size=2048`).
 - **Agents:** chosen by `orq pick` from each developer's `~/.config/orq/config.toml` — nothing about models here.
 
 ## Scope

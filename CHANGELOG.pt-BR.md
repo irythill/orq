@@ -6,6 +6,13 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq verify` e `orq baseline` funcionam com qualquer runner de testes: `[repos.<repo>] test` na config do workspace
+  aceita um preset (`jest`, `vitest`, `bun`, `node`, `pytest`, `go`) ou um comando com os marcadores `{report}` e
+  `{files}`, e `bun test` / `node --test` também são detectados no `package.json`. Relatórios XML JUnit dão a separação
+  entre falhas novas e pré-existentes; um comando sem relatório é julgado pelo código de saída (`split=none`) em vez de
+  ser recusado (#196).
+
 ## [0.16.0] — 2026-12-05
 
 ### Corrigido
