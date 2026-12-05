@@ -12,6 +12,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
   `bun test` / `node --test` are detected from `package.json` too. JUnit XML reports give the new vs pre-existing split;
   a command without a report is judged by its exit code (`split=none`) instead of being refused (#196).
 
+### Fixed
+- `orq board` no longer shows a finished screen agent (`-T`) as running while its pane stays open, or as "runner gone
+  without finishing" once the pane is closed: a run whose state has no status takes its outcome from its `.done`, a
+  retry `.done` or its done notice, and a closed one that answered counts as ok (#220).
+
 ## [0.16.0] — 2026-12-05
 
 ### Fixed
