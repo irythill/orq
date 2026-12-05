@@ -131,7 +131,7 @@ function codexWritableDirs(cfg: Obj, ws: string): string[] {
     const worktree = git("rev-parse", "--absolute-git-dir");
     if (!common || !worktree) continue;
     // The whole common dir: `git worktree add` writes <common>/worktrees and lock files at its top (packed-refs.lock).
-    roots.add(worktree); roots.add(common);
+    roots.add(resolve(worktree)); roots.add(resolve(common));
   }
   return [...roots];
 }

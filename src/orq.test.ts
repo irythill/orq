@@ -3400,11 +3400,13 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     const cfg = { repos: { [repo]: {} } };
     const run = launch(cfg, { agent: "codex", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
     const resume = launch(cfg, { agent: "codex", account: "", model: "", resume: "session-1", help: false }, ws, "instructions.md").argv;
-    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), repo + "/.git"];
+    // Real paths: git answers C:/Users/<long name>/..., the temp dir may be C:\Users\RUNNER~1\... (macOS: /private/var).
+    const real = (p: string) => realpathSync.native(p);
+    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), join(repo, ".git")].map(real);
     for (const argv of [run, resume]) {
       assert.ok(argv.includes("-s") && argv.includes("workspace-write"));
       assert.ok(argv.includes("-c") && argv.includes("sandbox_workspace_write.network_access=true"));
-      assert.deepEqual(argv.flatMap((arg, i) => arg === "--add-dir" ? [argv[i + 1]] : []), writable);
+      assert.deepEqual(argv.flatMap((arg, i) => arg === "--add-dir" ? [real(argv[i + 1])] : []), writable);
     }
     assert.equal(resume[1], "resume");
     const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
