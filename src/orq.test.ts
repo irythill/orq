@@ -2494,7 +2494,7 @@ test("verify: any runner through repos.<repo>.test — JUnit report from a custo
 const a = process.argv.slice(2), out = a.find((x) => x.startsWith("--junit="))?.slice(8), only = a.filter((x) => !x.startsWith("-"));
 const files = fs.readdirSync("tests").map((f) => "tests/" + f).filter((f) => !only.length || only.includes(f));
 let fail = 0;
-const cases = files.flatMap((f) => fs.readFileSync(f, "utf8").split(/\\n/).filter(Boolean).map((l) => {
+const cases = files.flatMap((f) => fs.readFileSync(f, "utf8").split(/\\r?\\n/).filter(Boolean).map((l) => {
   const [s, n] = l.split(" "); if (s === "FAIL") fail++;
   return '<testcase name="' + n + '" file="' + f + '">' + (s === "FAIL" ? "<failure/>" : "") + "</testcase>"; }));
 console.log("ran " + files.join(","));
