@@ -327,7 +327,7 @@ function judge(ws: string, runs: Run[], maxRounds: number): void {
       const refs = parseRefs(read(`${pre}.refs`)), vdone = read(join(dir, `verify-${r.repo}.done`));
       let falsePass: boolean | undefined;
       if (vdone) {
-        const failed = /\bstatus=fail\b/.test(vdone) && Number(/\bnew=(\d+)/.exec(vdone)?.[1] ?? 0) > 0;
+        const failed = /\bstatus=fail\b/.test(vdone) && (/\bsplit=none\b/.test(vdone) || Number(/\bnew=(\d+)/.exec(vdone)?.[1] ?? 0) > 0);
         const vhead = /^# verify \S+ (\S+)/.exec(read(join(dir, `verify-${r.repo}.txt`)))?.[1] ?? "";
         // The same commit when both are known (either may be abbreviated); else the verify that ran after this answer.
         const same = refs?.head && vhead && vhead !== "?" ? refs.head.startsWith(vhead) || vhead.startsWith(refs.head)

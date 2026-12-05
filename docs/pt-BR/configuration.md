@@ -107,6 +107,36 @@ Execuções sem divisão informada não têm contagem ponderada; se algum candid
 usa tokens novos para todos os candidatos. `orq stats --json` informa a mediana ponderada por execução como `wtok` (`null`
 quando nenhuma execução tem a divisão). As colunas `tok novos` e `tok total` mantêm as contagens atuais.
 
+## Testes (`orq verify`, `orq baseline`)
+
+`orq verify` roda o comando de testes de cada repo no conductor, em fila e com limite de memória, e separa as falhas
+novas das que já falham na base. O comando vem de `[repos.<repo>] test` na config do workspace; sem ele, o runner é
+detectado no script `test` do `package.json` (vitest, jest, `bun test`, `node --test`).
+
+```toml
+[repos.api]
+test = "bun"                               # um preset: jest | vitest | bun | node | pytest | go (go precisa do gotestsum)
+
+[repos.worker]
+test = "cargo nextest run {files} --profile ci --junit {report}"   # ou um comando: {report} = o XML JUnit que o orq lê
+
+[repos.svc.test]                           # ou uma tabela, toda chave opcional menos all (ou preset)
+preset = "pytest"
+ext = "\\.(py|toml)$"                      # arquivos alterados que pedem uma execução (padrão: os do preset, ou qualquer um)
+# all = "..."                              # a suíte toda
+# files = "... {files}"                    # só estes arquivos de teste (a checagem da base reroda só os que falharam)
+# related = "... {files}"                  # os testes relacionados a estas fontes alteradas (jest/vitest)
+```
+
+- `{files}` como palavra própria vira um argumento por arquivo; dentro de uma palavra entre aspas, os arquivos separados por espaço.
+- Um comando que não escolhe os testes relacionados (só jest e vitest escolhem): o verify roda a suíte toda na branch. Se
+  algum teste falha, ele reroda só os arquivos que falharam em `origin/<base>` quando o comando tem `{files}` e o
+  relatório traz o arquivo de cada teste; senão roda a suíte toda lá também.
+- jest e vitest mantêm o relatório JSON; qualquer outro runner grava XML JUnit (`bun test --reporter=junit`,
+  `node --test --test-reporter=junit`, `pytest --junitxml`, `gotestsum --junitfile`, `jest-junit`, o `junit` do vitest).
+- Um comando sem `{report}` é julgado só pelo código de saída: o `.done` diz `status=ok|fail split=none`, sem separar
+  novas de pré-existentes. O `orq baseline` precisa de relatório.
+
 ## Idioma e tema
 
 O orq fala inglês e português: mensagens da CLI, `orq board`, avisos e `install.sh`. Ele segue `[ui] lang` na sua
