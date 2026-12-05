@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.17.0] — 2026-12-05
+
 ### Added
 - `orq verify` and `orq baseline` work with any test runner: `[repos.<repo>] test` in the workspace config takes a
   preset (`jest`, `vitest`, `bun`, `node`, `pytest`, `go`) or a command with `{report}` and `{files}` placeholders, and
