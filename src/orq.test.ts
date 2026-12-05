@@ -1,7 +1,7 @@
 import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -3121,6 +3121,9 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.ok(p.length < 6000);
   assert.equal(trim("abc", 10), "abc");
   assert.match(buildPrompt(x, [], []), /no fix or review files/);
+  const fp = buildPrompt({ ...x, fronts: [{ name: "api", rounds: 9, followups: { review: 9 }, state: "superseded", last: 0 }, { name: "api-b", rounds: 1, followups: {}, state: "open", last: 0 }] }, [], []);
+  assert.match(fp, /- api: 9 fix round\(s\), superseded \(follow-ups: review 9\)\n {2}- api-b: 1 fix round\(s\), open\n/);
+  assert.match(fp, /already split into these fronts/);
   assert.equal(recommendation("why\n**RECOMMENDATION:** split - too big"), "RECOMMENDATION: split - too big");
   assert.equal(recommendation("nothing"), undefined);
 });
@@ -3235,6 +3238,81 @@ test("gate and orq rounds count rounds the same way (all .rounds-* files and fix
   const j = JSON.parse(spawnSync(process.execPath, [CLI, "rounds", "ABC-3", "-w", root, "--json"], { env, encoding: "utf8" }).stdout);
   assert.equal(j.rounds, 3);
   assert.deepEqual(gateFor(d), { verdict: "missing", rounds: 3 });
+});
+
+test("rounds: counted per front; superseded and merged fronts and their reviews don't count (#42)", async () => {
+  const { collectRounds, countRounds, frontOfReview, fronts } = await import("./rounds.js");
+  const { root, env } = sandbox(), d = join(root, ".orquestra", "ABC-9");
+  mkdirSync(d, { recursive: true });
+  const T = Date.parse("2026-11-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(d, n), body); utimesSync(join(d, n), t / 1000, t / 1000); };
+  // The old front: 9 review rounds, the same blocker in every review.
+  const blocker = "- [blocker] src/a.ts:1 missing null check on input\n";
+  at("impl-api.id", T, "S0"); at("impl-api.md", T); at("review-api.out.md", T + 1000, blocker);
+  for (let i = 1; i <= 9; i++) { at(`fix-${i}.md`, T + i * h); at(`review-api-${i}.out.md`, T + i * h + 1000, blocker); }
+  at(".rounds-S0", T + 9 * h, "9");
+  at(".rounds-S0.log", T + 9 * h, Array.from({ length: 9 }, (_, i) => `${iso(T + (i + 1) * h)} review impl-api\n`).join(""));
+  // Split into two fronts, started after the old one went quiet.
+  for (const [f, s] of [["api-a", "SA"], ["api-b", "SB"]]) {
+    at(`impl-${f}.id`, T + 10 * h, s); at(`impl-${f}.md`, T + 10 * h); at(`review-${f}.out.md`, T + 10 * h + 1000, "- [minor] src/b.ts:2 rename it\n");
+    at(`.rounds-${s}`, T + 11 * h, "1"); at(`.rounds-${s}.log`, T + 11 * h, `${iso(T + 11 * h)} verify impl-${f}\n${iso(T + 11 * h)} review impl-${f}\n`);
+  }
+  const names = readdirSync(d), row = (f: { name: string; rounds: number; state: string }) => [f.name, f.rounds, f.state];
+  assert.deepEqual(fronts(d, names, (f) => f === "api-a").map(row), [["api", 9, "superseded"], ["api-a", 1, "merged"], ["api-b", 1, "open"]]);
+  assert.equal(countRounds(d, names, () => true), 0);
+  const x = collectRounds(root, "ABC-9", 2)!;
+  assert.deepEqual([x.rounds, x.level, x.repeats.length, x.fronts?.find((f) => f.name === "api-b")?.followups], [1, "ok", 0, { verify: 1, review: 1 }]);
+  const out = spawnSync(process.execPath, [CLI, "rounds", "ABC-9", "-w", root], { env, encoding: "utf8" }).stdout;
+  assert.match(out, /alert: ok/);
+  assert.match(out, /fronts \(only open ones count\):\n {2}api {2}r9\/2 {2}superseded by a newer front {2}\(review 9\)/);
+  // Touched again after the split: the old front is live, and over the limit.
+  at("impl-api.out.md", T + 12 * h);
+  const y = collectRounds(root, "ABC-9", 2)!;
+  assert.deepEqual([y.rounds, y.level], [9, "stop"]);
+  assert.equal(frontOfReview("review-api-a-2b.out.md", new Set(["api", "api-a"])), "api-a");
+  assert.equal(frontOfReview("review-api-final.out.md", new Set(["api", "api-a"])), "api");
+  assert.equal(frontOfReview("review-web.out.md", new Set(["api"])), undefined);
+});
+
+test("frontMerged: head on another remote branch, or its content in the default branch; not while dirty or only on its own branch (#42)", async () => {
+  const { frontMerged } = await import("./rounds.js");
+  const { root } = sandbox(), ws = join(root, "ws"), repo = join(ws, "app"), origin = join(root, "origin.git"), d = join(ws, ".orquestra", "ABC-1");
+  const git = (cwd: string, ...args: string[]) => {
+    const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`); return r.stdout.trim();
+  };
+  mkdirSync(d, { recursive: true });
+  spawnSync("git", ["init", "--bare", "-q", origin]); spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  git(repo, "config", "user.email", "orq-test"); git(repo, "config", "user.name", "Test");
+  writeFileSync(join(repo, "base"), "base\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  git(repo, "remote", "add", "origin", origin); git(repo, "push", "-qu", "origin", "main");
+  git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  const front = (name: string) => {
+    const wt = join(ws, ".worktrees", name);
+    git(repo, "worktree", "add", "-qb", `work/${name}`, wt, "main");
+    writeFileSync(join(wt, name), `${name}\n`); git(wt, "add", "."); git(wt, "commit", "-qm", name);
+    writeFileSync(join(d, `impl-${name}.job.json`), JSON.stringify({ dir: wt }));
+    return wt;
+  };
+  const fake = join(root, "gh.js"), saved = process.env.ORQ_GH;
+  writeFileSync(fake, "console.log('[]');\n"); process.env.ORQ_GH = fake; // no PR anywhere
+  try {
+    const a = front("a"), b = front("b");
+    git(a, "push", "-q", "origin", "HEAD:main"); git(b, "push", "-q", "origin", "work/b"); git(repo, "fetch", "-q", "origin");
+    assert.equal(frontMerged(ws, d, "a"), true); // fast-forwarded into main
+    assert.equal(frontMerged(ws, d, "b"), false); // only on its own remote branch: a PR at most
+    git(repo, "merge", "-q", "--ff-only", "origin/main"); git(repo, "merge", "-q", "--squash", "work/b"); git(repo, "commit", "-qm", "b (squash)");
+    git(repo, "push", "-q", "origin", "main"); git(repo, "fetch", "-q", "origin");
+    assert.equal(frontMerged(ws, d, "b"), true); // squashed: another commit, same content
+    writeFileSync(join(b, "wip"), "x");
+    assert.equal(frontMerged(ws, d, "b"), false); // uncommitted work in its worktree
+    // Worktree gone: the head of impl-<front>.refs is looked up in the workspace's repos.
+    const head = git(a, "rev-parse", "HEAD");
+    git(repo, "worktree", "remove", "--force", a);
+    writeFileSync(join(d, "impl-a.refs"), `head=${head} checked=0 missing=\n`);
+    assert.equal(frontMerged(ws, d, "a"), true);
+    assert.equal(frontMerged(ws, d, "nope"), false);
+  } finally { if (saved === undefined) delete process.env.ORQ_GH; else process.env.ORQ_GH = saved; }
 });
 
 test("orq wait --timeout returns 124 while the agent has not finished", () => {
