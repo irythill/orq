@@ -3386,6 +3386,33 @@ test("conductor: model aliases map to the exact ids, anything else passes throug
     ["--resume", "s1", "-n", "conductor-ws", "--model", "claude-opus-5-5", "--append-system-prompt-file", "P"]);
 });
 
+test("Codex conductor: run and resume grant orq and repo Git roots and network only to Codex", async () => {
+  const { launch } = await import("./commands/conductor.js");
+  const { root } = sandbox();
+  const ws = join(root, "ws"), repo = join(root, "repo"), xdgState = join(root, "xdg-state"), xdgConfig = join(root, "xdg-config");
+  mkdirSync(ws, { recursive: true }); mkdirSync(repo, { recursive: true });
+  assert.equal(spawnSync("git", ["-C", repo, "init", "-q"]).status, 0);
+  const previousState = process.env.XDG_STATE_HOME, previousConfig = process.env.XDG_CONFIG_HOME;
+  process.env.XDG_STATE_HOME = xdgState; process.env.XDG_CONFIG_HOME = xdgConfig;
+  try {
+    const cfg = { repos: { [repo]: {} } };
+    const run = launch(cfg, { agent: "codex", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
+    const resume = launch(cfg, { agent: "codex", account: "", model: "", resume: "session-1", help: false }, ws, "instructions.md").argv;
+    const writable = [join(xdgState, "orq"), join(xdgConfig, "orq"), repo + "/.git", repo + "/.git/objects", repo + "/.git/refs", repo + "/.git/logs"];
+    for (const argv of [run, resume]) {
+      assert.ok(argv.includes("-s") && argv.includes("workspace-write"));
+      assert.ok(argv.includes("-c") && argv.includes("sandbox_workspace_write.network_access=true"));
+      assert.deepEqual(argv.flatMap((arg, i) => arg === "--add-dir" ? [argv[i + 1]] : []), writable);
+    }
+    assert.equal(resume[1], "resume");
+    const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+  } finally {
+    if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
+    if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;
+  }
+});
+
 test("conductor: workspace is cwd with .orquestra-conductor.md, else CONDUCTOR_WS; file override", async () => {
   const { findWorkspace, instructionsFile } = await import("./commands/conductor.js");
   const { root } = sandbox();
