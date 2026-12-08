@@ -6,13 +6,13 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-08
+
 ### Alterado
 - Removidos comentários redundantes do código-fonte e adicionada orientação sobre comentários aos prompts dos implementadores (#84).
 
 ### Corrigido
 - `orq verify` roda o script completo de testes do pacote quando o script Node inclui uma etapa de build e trata erros ao carregar arquivos de teste ou relatórios da suíte toda sem testes como falhas, em vez de considerá-los pré-existentes (#234).
-
-## [0.19.0] — 2026-12-08
 
 ### Adicionado
 - `orq pick review --count auto|1|2` pode imprimir um segundo pick de revisor, guiado pelos níveis, tamanho do diff e
