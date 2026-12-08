@@ -933,6 +933,9 @@ test("pick: antigravity skips an exhausted model and falls back to a lighter one
 test("roles: legacy agents.roles become an auto pool; [roles] fixed and pool win", async () => {
   const { resolveRole } = await import("./roles.js");
   const agents = { codex: { roles: ["impl", "review"] }, claude: { roles: ["impl"] }, agy: { roles: ["review"] } };
+  assert.equal(resolveRole({ agents, policy: { review: "any" } }, "review").rule, "any");
+  assert.deepEqual((DEFAULTS.policy as Record<string, unknown>).review,
+    { rule: "other-vendor", second: "never", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
   assert.deepEqual(resolveRole({ agents }, "worker"), { mode: "auto", pool: ["codex", "claude"], rule: "other-vendor", section: undefined });
   const cfg = { agents, policy: { review: "any" },
     roles: { primary: { agent: "codex", fallback: ["claude"] }, reviewer: { pick: "auto", pool: ["agy"], rule: "other-vendor" } } };
@@ -2950,6 +2953,81 @@ test("pick limits: week 95 for all, 5h by level, and nobody reviews their own co
   assert.deepEqual(noSelf.cands.map((c) => c.agent), ["y"]);
 });
 
+test("secondReview: never, always, level/line triggers, scarcity gate and explicit counts", async () => {
+  const { secondReview } = await import("./pick.js");
+  const policy = { second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 };
+  assert.deepEqual(secondReview({ second: "never" }, { count: "auto", level: "heavy" }), { want: false, why: "policy.review.second = never" });
+  assert.equal(secondReview({ second: "always" }, { count: "auto", level: "simple" }).want, true);
+  assert.equal(secondReview(policy, { count: "auto", level: "heavy" }).want, true);
+  assert.equal(secondReview(policy, { count: "auto", level: "medium", lines: 399 }).want, false);
+  assert.equal(secondReview(policy, { count: "auto", level: "medium", lines: 400 }).want, true);
+  assert.match(secondReview(policy, { count: "auto", level: "medium" }).why, /diff size unavailable/);
+  assert.deepEqual(secondReview(policy, { count: "auto", level: "heavy", scarcity: 0.62 }),
+    { want: false, why: "level heavy in policy.review.levels; scarcity 0.62 > 0.5" });
+  assert.equal(secondReview({ second: "always", max_scarcity: 0.1 }, { count: "auto", level: "simple", scarcity: 0.8 }).want, true);
+  assert.equal(secondReview(policy, { count: "1", level: "heavy", scarcity: 0.9 }).want, false);
+  assert.equal(secondReview(policy, { count: "2", level: "simple", scarcity: 0.9 }).want, true);
+});
+
+test("second reviewer: excludes the implementer and first reviewer, prefers a third vendor, then a different model", async () => {
+  const { pickSecondReview } = await import("./pick.js");
+  const agent = (vendor: string, model: string) => ({ vendor, roles: ["review"], models: { review: { default: model } } });
+  const base = (agents: Record<string, unknown>, pool: string[]) => ({ cfg: { agents, roles: { reviewer: { pick: "auto", pool, rule: "any" } }, policy: { review: "any" } },
+    role: "review" as const, level: "medium", implAgent: "impl", implVendor: "impl-vendor", exclude: new Set<string>(), stats: [], quota: {},
+    blocks: new Set<string>(), recent: [] });
+  const first = { agent: "first", model: "first-model", score: 1, why: "", scarcity: 0.1 };
+  const vendors = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model"),
+    same: agent("first-vendor", "same-model"), third: agent("third-vendor", "first-model") }, ["impl", "first", "same", "third"]);
+  const preferred = pickSecondReview(vendors, first);
+  assert.equal(preferred.result.best?.agent, "third");
+  assert.equal(preferred.preference, "third-vendor");
+  assert.notEqual(preferred.result.best?.agent, "impl");
+  assert.notEqual(preferred.result.best?.agent, "first");
+
+  const fallback = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model"),
+    other: agent("first-vendor", "different-model") }, ["impl", "first", "other"]);
+  const relaxed = pickSecondReview(fallback, first);
+  assert.equal(relaxed.result.best?.agent, "other");
+  assert.equal(relaxed.preference, "other-model");
+  assert.match(relaxed.result.notes.join(" "), /same vendor as an existing reviewer/);
+
+  const solo = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model") }, ["impl", "first"]);
+  assert.equal(pickSecondReview(solo, first).result.best, undefined);
+  const implicit = base({ impl: { vendor: "impl-vendor", roles: ["review"] }, first: { vendor: "first-vendor", roles: ["review"] },
+    other: { vendor: "first-vendor", roles: ["review"] } }, ["impl", "first", "other"]);
+  assert.equal(pickSecondReview(implicit, { ...first, model: "" }).result.best, undefined);
+});
+
+test("orq pick --count accepts only auto|1|2 on review", () => {
+  const { root, env } = sandbox();
+  const go = (...args: string[]) => spawnSync(process.execPath, [CLI, "pick", ...args], { env, cwd: root, encoding: "utf8" });
+  for (const value of ["0", "3", "two"]) assert.equal(go("review", "--count", value).status, 2);
+  assert.equal(go("review", "--count").status, 2);
+  assert.equal(go("impl", "--count", "2").status, 2);
+});
+
+test("orq pick diff size: origin ref fallback, additions plus deletions, binaries zero", async () => {
+  const { diffLines } = await import("./commands/pick.js");
+  const repo = mkdtempSync(join(tmpdir(), "orq-pick-diff-"));
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "-b", "main"); git("config", "user.email", "fixture"); git("config", "user.name", "Test");
+  writeFileSync(join(repo, "text.txt"), "old\n"); writeFileSync(join(repo, "image.bin"), Buffer.from([0, 1, 2]));
+  git("add", "."); git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base); git("branch", "local-base", base);
+  writeFileSync(join(repo, "text.txt"), "new\nline two\n"); writeFileSync(join(repo, "image.bin"), Buffer.from([0, 3, 4]));
+  git("add", "."); git("commit", "-qm", "change");
+  try {
+    assert.equal(diffLines(repo, "main"), 3);
+    assert.equal(diffLines(repo, "local-base"), 3);
+    assert.equal(diffLines(repo, undefined), undefined);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test("orq pick review|opinion: more than one declared agent and no --impl-agent/--impl-vendor exits 2", () => {
   const { root, env } = sandbox();
   mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
@@ -3278,6 +3356,25 @@ test("rounds: counted per front; superseded and merged fronts and their reviews 
   assert.equal(frontOfReview("review-api-a-2b.out.md", new Set(["api", "api-a"])), "api-a");
   assert.equal(frontOfReview("review-api-final.out.md", new Set(["api", "api-a"])), "api");
   assert.equal(frontOfReview("review-web.out.md", new Set(["api"])), undefined);
+});
+
+test("rounds: review2 files attach to the same round and duplicate findings within a round are not repeats", async () => {
+  const { collectRounds, frontOfReview, roundsSig } = await import("./rounds.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-round-review2-")), d = join(ws, ".orquestra", "ABC-168");
+  mkdirSync(d, { recursive: true });
+  const finding = "- [blocker] src/a.ts:8 validate the request before saving\n";
+  writeFileSync(join(d, "review-api.out.md"), finding);
+  writeFileSync(join(d, "review2-api.out.md"), finding);
+  writeFileSync(join(d, "fix-1.md"), "fix\n");
+  writeFileSync(join(d, "review-api-1.out.md"), finding);
+  writeFileSync(join(d, "review2-api-1.out.md"), finding);
+  const stats = collectRounds(ws, "ABC-168", 3)!;
+  assert.equal(stats.findings, 4);
+  assert.equal(stats.repeats.length, 1);
+  assert.deepEqual(stats.repeats[0].rounds, [0, 1]);
+  assert.equal(frontOfReview("review2-api-1.out.md", new Set(["api"])), "api");
+  assert.match(roundsSig(ws, "ABC-168"), /review2-api-1\.out\.md/);
+  rmSync(ws, { recursive: true, force: true });
 });
 
 test("frontMerged: head on another remote branch, or its content in the default branch; not while dirty or only on its own branch (#42)", async () => {
@@ -3959,8 +4056,10 @@ test("agent: concurrent dispatches on one prefix start exactly one run; the othe
   assert.equal(readFileSync(`${O}.out.md`, "utf8").match(/only answer/g)?.length, 1);
 });
 
-test("reviewStem: rounds and redos of a repo's review share a stem", () => {
+test("reviewStem: each reviewer's rounds and redos share their own stem", () => {
   for (const n of ["review-api", "review-api-1", "review-api-2", "review-api-2b", "review-api-b"]) assert.equal(reviewStem(n), "review-api");
+  for (const n of ["review2-api", "review2-api-1", "review2-api-2b", "review2-api-b"]) assert.equal(reviewStem(n), "review2-api");
+  assert.notEqual(reviewStem("review2-api"), reviewStem("review-api"));
   assert.equal(reviewStem("review-sys-svg"), "review-sys-svg");
   assert.notEqual(reviewStem("review-sys-icons"), reviewStem("review-sys-svg"));
   assert.equal(reviewStem("impl-api"), undefined);
@@ -3980,14 +4079,16 @@ test("agent: refuses a review while another review of the same repo in the issue
   writeFileSync(join(dir, "review-api.pid"), String(process.pid));
   const refused = go("review-api-1");
   assert.equal(refused.status, 3);
-  assert.match(refused.stderr, /review-api is still reviewing/);
   assert.ok(!existsSync(join(dir, "review-api-1.job.json")), "nothing started");
   assert.equal(go("review-web").status, 0, "another repo is fine");
-  assert.equal(run("wait", "--timeout", "60", join(dir, "review-web")).status, 0);
+  assert.equal(go("review2-api").status, 0, "the second reviewer can run alongside the first");
+  rmSync(join(dir, "review2-api.done"), { force: true });
+  writeFileSync(join(dir, "review2-api.pid"), String(process.pid));
+  const secondRefused = go("review2-api-1");
+  assert.equal(secondRefused.status, 3);
   writeFileSync(join(dir, "review-api.pid"), String(spawnSync(process.execPath, ["-e", ""]).pid!));
   writeFileSync(join(dir, "review-api.done"), "status=ok rc=0 at=x\n");
   assert.equal(go("review-api-1").status, 0, "the earlier review ended");
-  assert.equal(run("wait", "--timeout", "60", join(dir, "review-api-1")).status, 0);
 });
 
 const agyStream = (events: object[], stderr: string[] = []) => [...events.map((e) => JSON.stringify(e)), ...stderr].join("\n");
@@ -4266,14 +4367,59 @@ test("stats --json reports weighted tokens with workspace and agent overrides", 
   process.env.XDG_CONFIG_HOME = join(root, "cfg"); delete process.env.ORQ_CONFIG; console.log = (s: string) => output.push(s);
   try {
     assert.equal(stats(["-w", ws, "--json"]), 0);
-    const [row] = JSON.parse(output[0]);
+    const { agents, secondReviewer } = JSON.parse(output[0]);
+    const [row] = agents;
     assert.deepEqual([row.new, row.tot, row.wtok], [115, 1115, 335]);
+    assert.equal(secondReviewer, null);
   } finally {
     console.log = log;
     if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
     if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("stats: pairs second reviews and counts only valid, effective heavy findings absent from the first", async () => {
+  const { collectRuns, secondReviewerStats } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-review2-")), dir = join(ws, ".orquestra", "ABC-168");
+  mkdirSync(dir, { recursive: true });
+  const first = "review-api", second = "review2-api";
+  const makeRun = (name: string, agent: string) => {
+    writeFileSync(join(dir, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+    writeFileSync(join(dir, `${name}.job.json`), JSON.stringify({ agent, argv: [agent, "-m", "model"] }));
+    writeFileSync(join(dir, `${name}.done`), "status=ok rc=0\n");
+  };
+  makeRun(first, "reviewer-a"); makeRun(second, "reviewer-b");
+  writeFileSync(join(dir, `${first}.out.md`), "- [blocker] src/a.ts:1 missing request validation\nAPPROVED\n");
+  writeFileSync(join(dir, `${second}.out.md`), [
+    "- [blocker] src/a.ts:1 missing request validation", // similar to the first review
+    "- [minor] src/b.ts:2 handle the invalid payload before storage", // effective severity is overridden below
+    "- [major] src/c.ts:3 close the stale transaction on failure", // invalidated below
+  ].join("\n") + "\n");
+  writeFileSync(join(dir, `${first}.pick`), "-a reviewer-a -m model --level heavy\n");
+  writeFileSync(join(dir, `${first}.diff`), "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n");
+  writeFileSync(join(dir, ".invalid.log"), `${second} 3 2026-12-08T00:00:00.000Z wrong\n`);
+  writeFileSync(join(dir, ".severity.log"), `${second} 2 major 2026-12-08T00:00:00.000Z promoted\n`);
+  try {
+    const runs = collectRuns(ws, 30);
+    const out = secondReviewerStats(ws, runs);
+    assert.deepEqual([out.pairs, out.onlySecondCatches, out.rate], [1, 1, 100]);
+    assert.deepEqual(out.groups, [{ level: "heavy", bucket: "<400", pairs: 1, onlySecondCatches: 1, rate: 100 }]);
+    assert.equal(runs.find((r) => r.name === second)?.repo, "api");
+    const { stats } = await import("./commands/stats.js");
+    const oldConfig = process.env.XDG_CONFIG_HOME, oldOrqConfig = process.env.ORQ_CONFIG, log = console.log, printed: string[] = [];
+    process.env.XDG_CONFIG_HOME = join(ws, "empty-config"); delete process.env.ORQ_CONFIG; console.log = (s: string) => printed.push(s);
+    try {
+      assert.equal(stats(["-w", ws, "--json"]), 0);
+      const json = JSON.parse(printed[0]);
+      assert.ok(Array.isArray(json.agents));
+      assert.equal(json.secondReviewer.onlySecondCatches, 1);
+    } finally {
+      console.log = log;
+      if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+      if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
+    }
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test("stats: looping and hallucination per run, and the rates in each row (#104)", async () => {

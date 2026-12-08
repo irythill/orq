@@ -1,8 +1,8 @@
 // orq rounds <ID> [-w <workspace>] [--json]   per-issue round metrics from .orquestra/<ID>/ (src/rounds.ts), no LLM
 // orq rounds <ID> --diagnose [-w <workspace>]  warn/stop only: a cheap read only "watchdog" agent (another vendor than the
 //   implementer when known) diagnoses why the rounds don't converge → .orquestra/<ID>/diagnosis-<rounds>.md (advisory)
-// orq rounds <ID> --invalid <review> [<n>...] [--why <text>]  marks findings of review-<...>.out.md wrong (orq stats counts
-//   them against the reviewer); without numbers, lists that review's findings with their numbers
+// orq rounds <ID> --invalid <review> [<n>...] [--why <text>]  marks findings of review-<...>.out.md or review2-<...>.out.md wrong
+//   (orq stats counts them against the reviewer); without numbers, lists that review's findings with their numbers
 // orq rounds <ID> --severity <review> <n> <severity> [--why <text>]  overrides one finding's effective severity; without n, lists findings
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -127,8 +127,8 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
   const pickOf = (re: RegExp) => readdirSync(dir).filter((n) => re.test(n))
     .map((n) => /(?:^|\s)-a (\S+)/.exec(readFileSync(join(dir, n), "utf8"))?.[1]).filter((x): x is string => Boolean(x));
   const implPick = pickOf(/^impl-.+\.pick$/)[0];
-  // The reviewers (review-<repo>.pick): the diagnosis judges their loop too, so the watchdog is someone else when it can be.
-  const reviewers = [...new Set(pickOf(/^review-.+\.pick$/))];
+  // The reviewers' picks: the diagnosis judges their loop too, so the watchdog is someone else when it can be.
+  const reviewers = [...new Set(pickOf(/^review2?-.+\.pick$/))];
   // A watchdog still running for this issue (a previous --diagnose that timed out or was interrupted): don't start another.
   for (const n of readdirSync(dir).filter((f) => /^watchdog-.+\.pid$/.test(f))) {
     const pid = Number(readFileSync(join(dir, n), "utf8"));

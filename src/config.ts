@@ -30,7 +30,7 @@ export const DEFAULTS: Obj = {
     quota_week: 95, // weekly % from which an agent/account is skipped
     quota_5h: { simple: 90, medium: 85, heavy: 80 }, // same for the 5h window, per task level
     max_rounds: 2, // fix rounds before stopping and calling the user
-    review: "other-vendor", // other-vendor | any
+    review: { rule: "other-vendor", second: "never", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 },
     token_weights: { in: 1, cache_write: 1.25, cache_read: 0.1, out: 4 }, // relative quota cost by token type; agent tables override these values
     // Runtime guard of a child run (src/run-guard.ts); guard = false turns it all off, 0 turns one check off.
     // [soft, hard]: soft warns the conductor once, hard stops the run (reason=budget). [policy.budget.impl|review|<level>] override.

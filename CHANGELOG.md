@@ -6,6 +6,10 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq pick review --count auto|1|2` can print a second reviewer pick, driven by `[policy.review]` task levels, diff size
+  and account scarcity; `orq stats` reports paired verdicts and heavy findings found only by the second reviewer (#168).
+
 ## [0.18.0] — 2026-12-08
 
 ### Added
