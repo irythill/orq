@@ -6,6 +6,14 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq agent -R --reason external`: uma rodada de fix para achados de um revisor fora do ciclo do `orq pick review`
+  (uma ferramenta de revisão que o usuário roda, um bot de revisão no PR) fica registrada mas não conta para
+  `policy.max_rounds`, então não para mais o conductor no limite de rodadas (#223).
+- O playbook `/issue` tem um nível `trivial` que o próprio conductor faz em vez de despachar um filho: consultas e
+  investigação, um script avulso de correção de dados com simulação, comentários no tracker, ajustes de config (#224,
+  etapa 1).
+
 ## [0.17.0] — 2026-12-05
 
 ### Adicionado
