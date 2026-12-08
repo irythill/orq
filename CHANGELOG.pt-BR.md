@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- Removidos comentários redundantes do código-fonte e adicionada orientação sobre comentários aos prompts dos implementadores (#84).
+
 ## [0.19.0] — 2026-12-08
 
 ### Adicionado

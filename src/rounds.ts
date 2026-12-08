@@ -1,17 +1,4 @@
-// Watchdog layer 1: per-issue round metrics from the files already in .orquestra/<ID>/, no LLM and no extra recording.
-//   fix-<n>.md                    the blockers sent to the implementer in fix round n (its mtime = the round started)
-//   review-<repo>.out.md / review2-<repo>.out.md          round 0; -<n>.out.md after fix round n
-// Rounds = highest fix-<n> (or the .rounds-<session> counter `orq agent -R` keeps). Findings are the tagged list items
-// of each review ("- [blocker] src/a.ts:10 title", or a leading bold severity word in PT/EN: "1. **Bloqueante** — ...",
-// "- **Sugestão — `a.ts:7–8`:** ..."; "**Critério 1**" is not one). Files may be markdown links; a ".worktrees/<dir>/" prefix is
-// stripped so a file matches across rounds. A finding "repeats" when a later review has one on the same file
-// with similar words (token overlap, see similar()).
-// .invalid.log: findings the conductor judged wrong (`orq rounds <ID> --invalid`), "<review prefix> <n> <iso> <why>"
-// per line, n = the finding's place in parseFindings() order (1-based); they count against the reviewer in orq stats.
-// .severity.log: conductor severity overrides, "<review prefix> <n> <severity> <iso> <why>"; latest for a pair wins.
-// Fronts: an issue split into batches has one implementer session per front, impl-<front>.id, with its own .rounds-<session>
-// counter. The limit and the alert look only at open fronts: one whose work landed (merged) or that nobody touched since a
-// newer front started (superseded) no longer counts, nor do its reviews.
+/** Collects review findings and follow-up rounds from `.orquestra/<ID>/` for the rounds command and its limit gate. */
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
