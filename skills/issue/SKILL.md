@@ -5,8 +5,8 @@ description: Runs a Plane issue end to end by orchestrating coding agents in her
 
 # /issue <ID> — conductor playbook
 
-You are the **orchestrator**: you plan, dispatch, follow up and report. **Do not implement anything yourself** (it
-burns the conductor's model). Talk to the user in the user's language.
+You are the **orchestrator**: you plan, dispatch, follow up and report. **Do not implement an issue's code yourself** (it
+burns the conductor's model); a `trivial` task (step 2) you do yourself, since a child costs more than the task. Talk to the user in the user's language.
 
 **Ecosystem configuration:** in the folder named in your conductor instructions, read `ORQ.md` (legacy: `CLAUDE.md`). It defines
 the repositories and their groups (= herdr workspace or just a label, `-g`), **each repo's base branch**, verification commands,
@@ -71,6 +71,10 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
 
 ## 2. Classify
 One task per repo. Level:
+- **trivial** — you do it yourself, no child: no change to versioned repo code (or a few lines in one file with no new
+  business rule), no tests or cross-vendor review needed, and explaining it to a child would take longer than doing it.
+  E.g. queries and investigation, a one-off data-fix script (dry run first; production data still needs the user's OK),
+  tracker comments, config tweaks, running a command. Anything bigger goes to a child.
 - **simple** — CRUD, UI/text tweak, localized bug, 1–3 files.
 - **medium** — business rule, API↔front integration, several files.
 - **heavy** — architecture, data migration, hard/concurrency bug, security.
@@ -193,8 +197,9 @@ instead of running tests by hand. `split=none` (a command with no report): `stat
 `$O/verify-<repo>.log` for them.
 `new>0` → follow-up with the failing tests, no review: write `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and add
 `--reason verify` to the `-R` call of step 6. `new=0` → review. A follow-up that only unblocks the child (files it
-couldn't fetch without network, a missing tool) uses `--reason unblock`. Only review rounds (the default `--reason
-review`) count towards `policy.max_rounds`.
+couldn't fetch without network, a missing tool) uses `--reason unblock`. A fix round for findings from a reviewer outside
+the `orq pick review` cycle (a review tool the user runs, a review bot on the PR) goes in `$O/external-fix-<n>.md` with
+`--reason external`. Only review rounds (the default `--reason review`) count towards `policy.max_rounds`.
 **Pre-existing failures get fixed too.** Any failure — tests listed as "already failing on origin/<BASE>", or a CI job
 (lint, biome, typecheck, shard, regression) failing on the PR or on the base — goes into a fix round on the issue's
 branch (separate `fix:`/`test:` commit naming the issue). Never close, move to In Review or call a PR done while
@@ -302,8 +307,8 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
 - **Review bots on the PR**: `orq ci` reports the latest bot review and sends a notice for a new review on the head,
   including after `orq claim -r` via the recorded last owner. React to notices instead of polling. Treat it as one more
   input, not a new review cycle. Only a finding with
-  high severity, `file:line` and a concrete failure, not already decided in the rounds, goes into a fix round (it
-  counts towards `policy.max_rounds`); the rest goes into the Plane comment or a follow-up issue. Don't re-request the
+  high severity, `file:line` and a concrete failure, not already decided in the rounds, goes into a fix round
+  (`--reason external`: it doesn't count towards `policy.max_rounds`); the rest goes into the Plane comment or a follow-up issue. Don't re-request the
   bot's review to "get it clean".
 - **CI after every push:** the collector sends a notice for a red check, including after `orq claim -r` via the recorded
   last owner. React to notices instead of polling. Use `gh pr checks <n>` for details (no `--watch`).

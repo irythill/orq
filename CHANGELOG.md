@@ -6,6 +6,13 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq agent -R --reason external`: a fix round for findings from a reviewer outside the `orq pick review` cycle (a
+  review tool the user runs, a review bot on the PR) is logged but doesn't count towards `policy.max_rounds`, so it no
+  longer stops the conductor at the round limit (#223).
+- The `/issue` playbook has a `trivial` level that the conductor does itself instead of dispatching a child: queries and
+  investigation, a one-off data-fix script with a dry run, tracker comments, config tweaks (#224, stage 1).
+
 ## [0.17.0] — 2026-12-05
 
 ### Added
