@@ -9,6 +9,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ## [0.18.0] — 2026-12-08
 
 ### Added
+- `orq rounds <ID> --severity <review> <n> <severity> [--why <text>]` records the conductor's effective severity for a finding; `--invalid` remains for findings judged wrong. Counts by severity and excludes invalid findings from repeat analysis (#43).
 - `orq agent -R --reason external`: a fix round for findings from a reviewer outside the `orq pick review` cycle (a
   review tool the user runs, a review bot on the PR) is logged but doesn't count towards `policy.max_rounds`, so it no
   longer stops the conductor at the round limit (#223).

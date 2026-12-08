@@ -8,6 +8,7 @@
 // with similar words (token overlap, see similar()).
 // .invalid.log: findings the conductor judged wrong (`orq rounds <ID> --invalid`), "<review prefix> <n> <iso> <why>"
 // per line, n = the finding's place in parseFindings() order (1-based); they count against the reviewer in orq stats.
+// .severity.log: conductor severity overrides, "<review prefix> <n> <severity> <iso> <why>"; latest for a pair wins.
 // Fronts: an issue split into batches has one implementer session per front, impl-<front>.id, with its own .rounds-<session>
 // counter. The limit and the alert look only at open fronts: one whose work landed (merged) or that nobody touched since a
 // newer front started (superseded) no longer counts, nor do its reviews.
@@ -17,12 +18,12 @@ import { join } from "node:path";
 import { gh } from "./ci.js";
 
 export type Level = "ok" | "warn" | "stop";
-export interface Finding { round: number; severity: string; file: string; title: string }
+export interface Finding { round: number; severity: string; file: string; title: string; review?: string }
 export interface Repeat { file: string; title: string; rounds: number[] }
 export interface RoundTime { round: number; secs: number }
 export interface Metrics {
   issue: string; rounds: number; max: number; secs: number; perRound: RoundTime[];
-  findings: number; repeats: Repeat[]; level: Level; reasons: Reason[];
+  findings: number; bySeverity: Record<string, number>; invalid: number; repeats: Repeat[]; level: Level; reasons: Reason[];
   followups?: Record<string, number>; // -R follow-ups per reason; only "review" counts in `rounds`
   fronts?: Front[]; // when the folder has implementer sessions; `rounds` is then the highest of the open ones
 }
@@ -32,7 +33,7 @@ export type FrontState = "open" | "merged" | "superseded";
 export interface Front { name: string; rounds: number; followups: Record<string, number>; state: FrontState; start?: number; last: number }
 /** Why the level is not ok: a code plus numbers, translated where it is shown (orq rounds), kept as is in --json. */
 export interface Reason { code: "over_max" | "at_max" | "same_finding" | "repeated" | "fresh" | "slow"; n: number; max?: number; rounds?: number[] }
-export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number }
+export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number; invalid?: number }
 
 export const SIMILAR_FILE = 0.4; // token overlap needed when both findings name the same file
 export const SIMILAR_LOOSE = 0.6; // ... when a file is missing on either side
@@ -146,7 +147,9 @@ export function metrics(issue: string, f: Facts): Metrics {
   if (fresh.length >= FRESH_WARN) raise("warn", { code: "fresh", n: fresh.length, rounds: fresh });
   const slow = slowRounds(f.perRound);
   if (slow.length) raise("warn", { code: "slow", n: slow.length, rounds: slow });
-  return { issue, rounds: f.rounds, max: f.max, secs: f.secs, perRound: f.perRound, findings: f.findings.length, repeats: reps, level, reasons };
+  const bySeverity: Record<string, number> = {};
+  for (const finding of f.findings) bySeverity[finding.severity] = (bySeverity[finding.severity] ?? 0) + 1;
+  return { issue, rounds: f.rounds, max: f.max, secs: f.secs, perRound: f.perRound, findings: f.findings.length + (f.invalid ?? 0), bySeverity, invalid: f.invalid ?? 0, repeats: reps, level, reasons };
 }
 
 /** Rounds of an issue folder: the highest counter of an open front; with no front (no .rounds-* file), the highest
@@ -271,8 +274,19 @@ export function collectRounds(ws: string, issue: string, max: number, gitMerged 
     const next = k < rounds ? starts[k + 1] : t1;
     return { round: k, secs: Number.isNaN(s) || Number.isNaN(next) ? 0 : Math.max(0, Math.round((next - s) / 1000)) };
   });
-  const findings = [...reviews].flatMap(([k, fs]) => fs.flatMap((n) => parseFindings(read(join(dir, n)), k)));
-  const x = metrics(issue, { rounds, max, perRound, findings, secs: Math.round((t1 - t0) / 1000) });
+  const invalid = readInvalid(dir), severity = readSeverity(dir);
+  let invalidCount = 0;
+  const findings = [...reviews].flatMap(([k, files]) => files.flatMap((n) => {
+    const review = n.replace(/\.out\.md$/, ""), marks = invalid.get(review);
+    return parseFindings(read(join(dir, n)), k).flatMap((f, i) => {
+      const number = i + 1;
+      if (marks?.has(number)) { invalidCount++; return []; }
+      f.review = review;
+      f.severity = severity.get(review)?.get(number) ?? f.severity;
+      return [f];
+    });
+  }));
+  const x = metrics(issue, { rounds, max, perRound, findings, invalid: invalidCount, secs: Math.round((t1 - t0) / 1000) });
   const fu = roundReasons(dir, names);
   return { ...x, ...(Object.keys(fu).length ? { followups: fu } : {}), ...(fs.length ? { fronts: fs } : {}) };
 }
@@ -290,6 +304,38 @@ export function readInvalid(dir: string): Map<string, Set<number>> {
   return out;
 }
 
+/** Reads the latest severity override for each review finding; malformed log lines are ignored. */
+export function readSeverity(dir: string): Map<string, Map<number, string>> {
+  const out = new Map<string, Map<number, string>>();
+  for (const line of read(join(dir, SEVERITY_LOG)).split("\n")) {
+    const [rv, rawN, rawSeverity, at] = line.split(" ");
+    const n = Number(rawN), severity = normalizeSeverity(rawSeverity ?? "");
+    if (!rv || !Number.isInteger(n) || n < 1 || !severity || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(at ?? "") || Number.isNaN(Date.parse(at))) continue;
+    out.set(rv, out.get(rv) ?? new Map());
+    out.get(rv)!.set(n, severity);
+  }
+  return out;
+}
+
+/** Normalizes a supported Portuguese or English severity word, or returns undefined. */
+export function normalizeSeverity(value: string): string | undefined {
+  const k = fold(value);
+  return Object.hasOwn(SEV, k) ? SEV[k] : undefined;
+}
+
+export const SEVERITY_LOG = ".severity.log";
+
+/** Overrides findings of a review; unknown severities or numbers outside the review are errors. */
+export function markSeverity(dir: string, review: string, n: number, rawSeverity: string, why = ""): Finding {
+  const fs = parseFindings(read(join(dir, `${review}.out.md`)), 0);
+  if (!Number.isInteger(n) || n < 1 || n > fs.length) throw new RangeError(`${review}: ${fs.length} finding(s), no ${n}`);
+  const severity = normalizeSeverity(rawSeverity);
+  if (!severity) throw new RangeError(`unknown severity: ${rawSeverity}`);
+  const at = new Date().toISOString(), note = why.replace(/\s+/g, " ").trim();
+  appendFileSync(join(dir, SEVERITY_LOG), `${review} ${n} ${severity} ${at}${note ? ` ${note}` : ""}\n`);
+  return { ...fs[n - 1], severity };
+}
+
 /** Marks findings of a review invalid; returns the marked ones (numbers outside the review are an error). */
 export function markInvalid(dir: string, review: string, ns: number[], why = ""): Finding[] {
   const fs = parseFindings(read(join(dir, `${review}.out.md`)), 0);
@@ -303,7 +349,7 @@ export function markInvalid(dir: string, review: string, ns: number[], why = "")
 /** Cheap change signature of an issue folder (names + mtimes, no reads) for caching collectRounds between redraws. */
 export function roundsSig(ws: string, issue: string): string {
   const dir = join(ws, ".orquestra", issue);
-  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review-.+\.out\.md|\.rounds-.+|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
+  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review-.+\.out\.md|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
 }
 
 /** Board marker: "r2/2 ⚠", "r3/2 ✗"; just "r1/2" when ok. */

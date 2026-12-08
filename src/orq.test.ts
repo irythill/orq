@@ -4386,6 +4386,69 @@ test("orq rounds --invalid lists a review's findings, marks them and rejects unk
   assert.equal(go("--invalid", "review-app", "--diagnose").status, 2);
 });
 
+test("orq rounds --severity normalizes, lists effective judgments, and validates before writing (#43)", async () => {
+  const { root, env } = sandbox(), d = join(root, ".orquestra", "S-43");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, "review-app.out.md"), "1. [blocker] src/a.ts:1 null check\n2. [suggestion] README.md typo\n");
+  const { markSeverity, readSeverity } = await import("./rounds.js");
+  assert.equal(markSeverity(d, "review-app", 1, "bloqueante", "concrete failure").severity, "blocker");
+  assert.equal(markSeverity(d, "review-app", 1, "sugestão").severity, "suggestion");
+  writeFileSync(join(d, ".severity.log"), readFileSync(join(d, ".severity.log"), "utf8") + "junk\nreview-app nope nit 2026-12-01T00:00:00.000Z\nreview-app 2 nonsense nit 2026-12-01T00:00:00.000Z\n");
+  assert.equal(readSeverity(d).get("review-app")?.get(1), "suggestion");
+  assert.equal(readSeverity(d).get("review-app")?.has(2), false);
+  const go = (...a: string[]) => spawnSync(process.execPath, [CLI, "rounds", "S-43", "-w", root, ...a], { env, encoding: "utf8" });
+  const ls = go("--severity", "review-app");
+  assert.equal(ls.status, 0);
+  assert.match(ls.stdout, /^1\. \[suggestion ← blocker\]/);
+  assert.match(ls.stdout, /2\. \[suggestion\]/);
+  assert.equal(go("--severity", "review-app", "1", "madeup").status, 2);
+  assert.equal(go("--severity", "review-app", "3", "nit").status, 2);
+  assert.equal(readFileSync(join(d, ".severity.log"), "utf8").includes("review-app 3 "), false);
+  assert.equal(go("--invalid", "review-app", "2").status, 0);
+  assert.match(go("--invalid", "review-app").stdout, /2\. \[invalid\]/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("rounds applies severity judgments before severity counts and repeat alerts (#43)", async () => {
+  const { root, env } = sandbox(), d = join(root, ".orquestra", "S-44");
+  mkdirSync(d, { recursive: true });
+  const finding = "1. [suggestion] src/a.ts:1 missing null check on input\n";
+  writeFileSync(join(d, "review-app.out.md"), finding);
+  writeFileSync(join(d, "fix-1.md"), "fix\n");
+  writeFileSync(join(d, "review-app-1.out.md"), finding);
+  writeFileSync(join(d, "fix-2.md"), "fix\n");
+  writeFileSync(join(d, "review-app-2.out.md"), finding);
+  const go = (...a: string[]) => spawnSync(process.execPath, [CLI, "rounds", "S-44", "-w", root, ...a], { env, encoding: "utf8" });
+  const codes = (j: { reasons: { code: string }[] }) => j.reasons.map((r) => r.code);
+  let json = JSON.parse(go("--json").stdout);
+  assert.deepEqual(json.bySeverity, { suggestion: 3 });
+  assert.equal(json.repeats.length, 0);
+  for (const r of ["review-app", "review-app-1", "review-app-2"]) assert.equal(go("--severity", r, "1", "bloqueante").status, 0);
+  json = JSON.parse(go("--json").stdout);
+  assert.deepEqual(json.bySeverity, { blocker: 3 });
+  assert.equal(json.repeats.length, 1);
+  assert.equal(codes(json).includes("same_finding"), true);
+  assert.equal(go("--severity", "review-app-2", "1", "sugestão").status, 0);
+  json = JSON.parse(go("--json").stdout);
+  assert.deepEqual(json.bySeverity, { blocker: 2, suggestion: 1 });
+  assert.equal(codes(json).includes("repeated"), true);
+  assert.equal(codes(json).includes("same_finding"), false);
+  assert.equal(go("--severity", "review-app-1", "1", "nit").status, 0);
+  json = JSON.parse(go("--json").stdout);
+  assert.equal(json.repeats.length, 0);
+  assert.equal(codes(json).some((c) => ["repeated", "same_finding"].includes(c)), false);
+  assert.equal(go("--invalid", "review-app-1", "1").status, 0);
+  assert.equal(go("--invalid", "review-app-2", "1").status, 0);
+  json = JSON.parse(go("--json").stdout);
+  assert.deepEqual(json.bySeverity, { blocker: 1 });
+  assert.equal(json.findings, 3);
+  assert.equal(json.invalid, 2);
+  assert.equal(json.repeats.length, 0);
+  const text = go();
+  assert.match(text.stdout, /3 finding\(s\) across reviews: 1 blocker \(2 invalid\)/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("release: version from conventional commits; check wants package, lock and both changelogs", async () => {
   const mod = "../scripts/release.mjs";
   const { bumpOf, next, problems } = await import(mod);
