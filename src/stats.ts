@@ -1,5 +1,5 @@
 /**
- * Agent scoreboard built from the .orquestra/ run history (port of orq-stats).
+ * Agent scoreboard built from the .orquestra/ run history.
  * "new" tokens exclude cache reads (what budgets/quota use); "tot" includes them. Implementation
  * delivery means the issue's first review of the same repo said APPROVED. A fix round (-R) reuses
  * the implementation prefix, so the "impl" row reflects only the last round under that prefix.

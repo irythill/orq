@@ -3597,7 +3597,7 @@ test("pick: economy compares tokens per approved delivery, and a shared account 
   const r = pickAgent({ ...base, cfg, quota: { a: 10, b: 10 }, stats: [row("a", 100_000, 50), row("b", 150_000, 100)] });
   assert.match(r.cands.find((c) => c.agent === "a")!.why, /economy=0\.\d+\(0\.60→0\.75\)/);
   assert.match(r.cands.find((c) => c.agent === "b")!.why, /economy=\S+\(0\.60→1\.00\)/);
-  // the 2026-11-10 case: a shared account at 80% against one at 13%, otherwise equal
+  // a shared account at 80% against one at 13%, otherwise equal
   const same = [row("a", 100_000, 80), row("b", 100_000, 80)];
   const sh = { ...cfg, agents: { a: { ...mk("a"), shared: true }, b: mk("b") } };
   const hot = pickAgent({ ...base, cfg: sh, quota: { a: 80, b: 13 }, stats: same });
