@@ -1,6 +1,7 @@
-// Writes `key = "value"` into [section] of a TOML text, keeping everything else (comments, order, blank lines).
-// Replaces the key if present, adds it at the end of the section, or adds the section at the end of the file.
-// Same behaviour as the awk in the old setup/orq-set.
+/**
+ * Writes `key = "value"` into [section] of a TOML text, keeping everything else (comments, order, blank lines).
+ * Replaces the key if present, adds it at the end of the section, or adds the section at the end of the file.
+ */
 export function setTomlString(text: string, section: string, key: string, value: string): string {
   const header = `[${section}]`;
   const line = `${key} = ${JSON.stringify(value)}`;

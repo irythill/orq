@@ -41,7 +41,9 @@ export function resolveRole(cfg: Obj, role: PickRole): Resolved {
 function direct(cfg: Obj, role: PickRole): Resolved {
   const agents = (cfg.agents ?? {}) as Record<string, Obj>;
   const roles = (cfg.roles ?? {}) as Record<string, Obj>;
-  const policyRule = String(((cfg.policy ?? {}) as Obj).review ?? "other-vendor");
+  const configuredReview = ((cfg.policy ?? {}) as Obj).review;
+  const policyRule = typeof configuredReview === "string" ? configuredReview
+    : String((configuredReview as Obj | undefined)?.rule ?? "other-vendor");
   const section = SECTION[role].find((s) => roles[s]);
   const r = section ? roles[section] : undefined;
   const rule = String(r?.rule ?? policyRule);

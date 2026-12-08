@@ -6,6 +6,19 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-08
+
+### Changed
+- Trimmed redundant source comments and added comment guidance to implementer prompts (#84).
+
+### Fixed
+- `orq verify` runs the package's whole test script when a Node test script includes a build step, and reports test-file load errors or whole-suite reports with zero tests as failures instead of passing them as pre-existing (#234).
+
+### Added
+- `orq pick review --count auto|1|2` can print a second reviewer pick, driven by `[policy.review]` task levels, diff size
+  and account scarcity; `orq stats` reports paired verdicts and heavy findings found only by the second reviewer
+  (`--second-reviewer [--json]` for that table alone; the `--json` scoreboard is unchanged) (#168).
+
 ## [0.18.0] — 2026-12-08
 
 ### Added

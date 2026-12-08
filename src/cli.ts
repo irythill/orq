@@ -1,6 +1,5 @@
 #!/usr/bin/env node
-// orq — one CLI for the orchestration. Subcommands are being ported from setup/ one by one
-// (docs/portability.md); the old names (orq-config, orq-set, orq-lang, orq-block) call into this.
+// orq — one CLI for the orchestration. The old names (orq-config, orq-set, orq-lang, orq-block) call into this.
 import { ConfigError, getPath, loadConfig } from "./config.js";
 import { banner, infoLines, version } from "./banner.js";
 import { detectLang, m, setLang } from "./i18n.js";

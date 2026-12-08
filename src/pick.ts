@@ -1,26 +1,4 @@
-// Picks agent, model, effort and account for a role (port of orq-pick, plus fixed roles).
-//   fixed role: the first agent of [agent, ...fallback] that passes the filters wins — no scoring, never swapped
-//               for an agent the user didn't list.
-//   auto role:  every (agent, model) pair that passes is scored (a level may list several models):
-//     quality * delivery + tokens * economy + speed * quickness − rotation * (picks in the last `window`)
-//     − scarcity * account scarcity + prefer (a watchdog from the opinion pool) + explore (fewer than `min_samples` runs, fading with n, none after
-//     `explore_streak` picks in a row) + looping * loop-free + hallucination * grounded (1 − the rates orq stats measures:
-//     looping for impl/fix/worker on its impl and fix rows; hallucination also for review/opinion/watchdog).
-//     Each axis is (prior·k + observed·n)/(k + n), k = min_samples. Economy compares weighted tokens per approved
-//     delivery when all passing candidates with token data have a split; otherwise every candidate uses new tokens.
-// Filters: --exclude-agent, orq block, a CLI that doesn't resolve on PATH, nobody reviews their own code (unless no other agent can),
-// a watchdog is neither the implementer nor the issue's reviewer (unless no other agent can), cross-vendor rule, a model for the role/level,
-// quota under the limits: policy.quota_week (95) on the weekly window, and on the 5h one policy.quota_5h per level
-// (simple 90, medium 85, heavy 80): a heavy task needs more room left to finish.
-// An agent's `headroom` (points) lowers both limits for it: that share of its accounts stays for the conductors.
-// An account whose quota reading says the login expired is skipped, with the fix command in the note.
-// Review cool-down: an (agent, model) whose latest review runs all failed (see coolingDown) is out while anyone else passes.
-// Scarcity: per account, pressure = the highest of (usage at the pace so far, used ÷ elapsed share, or the reading when it
-// can't be projected) ÷ that window's pick limit; × weights.shared on accounts shared with the conductors (agents.<name>.shared,
-// true or a list of accounts; default: the conductor's agent). scarcity = (min(pressure, 2) ÷ 2)², so it stays near 0 for
-// a quiet account and reaches 1 at twice the limit. An agent with several accounts takes the least scarce one.
-// A reading that isn't fresh (asof on its quota line: Codex's last session, a cached reading) is projected from when it
-// was taken, and its pressure fades toward 0.5 with a half-life of 6 h: what the account did since is unknown.
+/** Selects an eligible agent, model, effort, and account for a role. */
 import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
@@ -44,11 +22,42 @@ export interface PickInput {
   missing?: Map<string, string> /* agent → why its CLI does not resolve */;
   stats: Row[]; quota: QuotaMap; windows?: WindowMap; blocks: Set<string>; recent: { agent: string; model?: string }[]; now?: number /* epoch s */;
   cooling?: Map<string, number> /* coolKey → failed reviews in a row (coolingDown) */;
+  avoidVendors?: Set<string> /* prefer a reviewer outside these vendors; retried without this set if none pass */;
+  avoidModels?: Set<string> /* models not to repeat when relaxing the vendor preference */;
 }
 export interface Candidate {
-  agent: string; model: string; effort?: string; acct?: string; score: number; why: string;
+  agent: string; model: string; effort?: string; acct?: string; score: number; why: string; scarcity: number;
 }
 export interface PickResult { mode: "fixed" | "auto"; best?: Candidate; cands: Candidate[]; notes: string[]; warnings?: string[] }
+
+export type ReviewCount = "auto" | "1" | "2";
+export interface SecondReviewDecision { want: boolean; why: string }
+
+/** Decide whether policy and an explicit `--count` request call for a second review. */
+export function secondReview(policy: Obj, input: { count: ReviewCount; level: string; lines?: number; scarcity?: number }): SecondReviewDecision {
+  const count = input.count;
+  if (count === "1") return { want: false, why: "count 1 requested" };
+  if (count === "2") return { want: true, why: "count 2 requested" };
+  const second = String(policy.second ?? "never");
+  if (second === "never") return { want: false, why: "policy.review.second = never" };
+  if (second === "always") return { want: true, why: "policy.review.second = always" };
+  if (second !== "auto") return { want: false, why: `unknown policy.review.second = ${second}` };
+  const levels = Array.isArray(policy.levels) ? policy.levels.map(String) : ["heavy"];
+  const minLines = Number(policy.min_lines ?? 400);
+  const levelHit = levels.includes(input.level);
+  const linesHit = input.lines !== undefined && input.lines >= minLines;
+  if (!levelHit && !linesHit) {
+    const lineWhy = input.lines === undefined ? "diff size unavailable (--base missing or git diff failed)"
+      : `${input.lines} lines < ${minLines}`;
+    return { want: false, why: `level ${input.level} not in policy.review.levels; ${lineWhy}` };
+  }
+  const trigger = levelHit ? `level ${input.level} in policy.review.levels`
+    : `${input.lines} lines ≥ ${minLines}`;
+  const maxScarcity = Number(policy.max_scarcity ?? 0.5);
+  if (input.scarcity !== undefined && input.scarcity > maxScarcity)
+    return { want: false, why: `${trigger}; scarcity ${input.scarcity.toFixed(2)} > ${maxScarcity}` };
+  return { want: true, why: trigger + (input.scarcity === undefined ? "" : `; scarcity ${input.scarcity.toFixed(2)} ≤ ${maxScarcity}`) };
+}
 
 /** "<name> 5h=NN% week=NN% [note]" lines → QuotaMap (same reading as the old orq-pick). */
 export function parseQuota(text: string): QuotaMap {
@@ -241,6 +250,21 @@ export function pick(inp: PickInput): PickResult {
   return done(again.best ? again : first);
 }
 
+/** Pick the second reviewer, preferring a vendor outside both existing reviewers, then a different model. */
+export function pickSecondReview(input: PickInput, first: Candidate): { result: PickResult; preference: "third-vendor" | "other-model" } {
+  const agents = (input.cfg.agents ?? {}) as Record<string, Obj>;
+  const firstVendor = vendorOf(first.agent, agents[first.agent]);
+  const avoidVendors = new Set([input.implVendor, firstVendor].filter((x): x is string => Boolean(x)));
+  const exclude = new Set(input.exclude);
+  exclude.add(first.agent);
+  if (input.implAgent) exclude.add(input.implAgent);
+  const strict = pick({ ...input, exclude, avoidVendors, avoidModels: undefined });
+  if (strict.best) return { result: strict, preference: "third-vendor" };
+  const avoidModels = new Set([first.model, first.model.split("/").pop()!]);
+  const relaxed = pick({ ...input, exclude, avoidVendors: undefined, avoidModels });
+  return { result: { ...relaxed, notes: [...strict.notes, ...relaxed.notes] }, preference: "other-model" };
+}
+
 const LOOP_ROLES = new Set<PickRole>(["impl", "fix", "worker"]);
 const HALLUC_ROLES = new Set<PickRole>(["impl", "fix", "worker", "review", "opinion", "watchdog"]);
 
@@ -279,6 +303,9 @@ function pickOnce(inp: PickInput): PickResult {
         && vendorOf(name, a) === inp.implVendor) {
       out(name, m("same vendor as the implementer", "mesmo fornecedor do implementador")); continue;
     }
+    if (role === "review" && inp.avoidVendors?.has(vendorOf(name, a) ?? "")) {
+      out(name, m("same vendor as an existing reviewer", "mesmo fornecedor de um revisor existente")); continue;
+    }
     if (role === "review" && inp.commitBase && !takesBaseCommit(cfg, name)) {
       out(name, m("can't review a commit base (base_commit = false)", "não revisa uma base que é commit (base_commit = false)")); continue;
     }
@@ -286,8 +313,11 @@ function pickOnce(inp: PickInput): PickResult {
     if (role === "watchdog" && !takesPrompt(cfg, name)) { out(name, m("ignores prompts (a review tool)", "ignora prompts (ferramenta de revisão)")); continue; }
     const configured = modelsFor(a, role, level);
     if (!configured) { out(name, m(`no model for ${role}/${level}`, `sem modelo para ${role}/${level}`)); continue; }
-    const cooled = configured.filter(([mo]) => inp.cooling?.has(coolKey(name, mo)));
-    const mfs = configured.filter((c) => !cooled.includes(c));
+    const modelFiltered = role === "review" && inp.avoidModels?.size
+      ? configured.filter(([mo]) => !inp.avoidModels!.has(mo) && !inp.avoidModels!.has(mo.split("/").pop() ?? mo)) : configured;
+    if (!modelFiltered.length) { out(name, m("same model as an existing reviewer", "mesmo modelo de um revisor existente")); continue; }
+    const cooled = modelFiltered.filter(([mo]) => inp.cooling?.has(coolKey(name, mo)));
+    const mfs = modelFiltered.filter((c) => !cooled.includes(c));
     if (cooled.length) {
       const what = cooled.map(([mo]) => `${mo || "default"} (${inp.cooling!.get(coolKey(name, mo))}x)`).join(", ");
       out(name, m(`cooling down: its latest reviews ended without a verdict: ${what}`, `em pausa: as últimas revisões terminaram sem veredito: ${what}`));
@@ -393,7 +423,7 @@ function pickOnce(inp: PickInput): PickResult {
 
   if (res.mode === "fixed") {
     const c = pass[0];
-    const best = c && { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score: 0,
+    const best = c && { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score: 0, scarcity: c.scarcity,
       why: m(`fixed by [roles.${res.section}]`, `fixo em [roles.${res.section}]`) };
     return { mode: "fixed", best, cands: best ? [best] : [], notes };
   }
@@ -462,7 +492,7 @@ function pickOnce(inp: PickInput): PickResult {
       + (explore ? `${m("explore", "explorar")}=+${explore.toFixed(2)} ` : "")
       + (capped ? `${m("explore capped", "exploração limitada")}(${streak}x) ` : "")
       + (few(c.st) ? `${m("few samples", "poucos dados")}(n=${n})` : `n=${n}`);
-    return { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score, why };
+    return { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score, why, scarcity: c.scarcity };
   }).sort((x, y) => y.score - x.score);
   return { mode: "auto", best: cands[0], cands, notes };
 }

@@ -1,5 +1,5 @@
-// m(en, pt) returns the text in the user's language. Same rules as setup/orq-i18n.sh and orq_i18n.py:
-// $ORQ_LANG, else ui.lang from the merged config ("auto" | "en" | "pt"), else the system locale.
+/** m(en, pt) returns the text in the user's language: $ORQ_LANG, else ui.lang from the merged config
+ *  ("auto" | "en" | "pt"), else the system locale. */
 export type Lang = "en" | "pt";
 
 export function systemLang(): Lang {

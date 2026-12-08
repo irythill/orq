@@ -1,19 +1,9 @@
-// Agent scoreboard from the .orquestra/ history: what each agent delivered and what it cost (port of orq-stats).
-// Per run (<prefix>.run.sh + .log + .done + .out.md): agent, model, role (impl | fix | review | other), status,
-// duration, tokens. "New" tokens = excluding cache reads (what runtime budgets and quota totals use); weighted medians
-// use the reported split when available. Codex without a session file only reports the total. Implementation delivery = the
-// first review of the same repo in the issue said APPROVED.
-// Limitation: follow-ups (-R) reuse the implementation prefix, so the "impl" row shows the last round of that prefix.
-// Agent and model come from the job (<prefix>.job.json argv), then the pick (<prefix>.pick), then the log; a tool
-// without models (a review CLI) has model "-". Time runs to the first turn on a screen run (<prefix>.turns): later
-// turns wait on a person. Killed runs and older screen runs without .turns are counted but left out of the time median.
-// A run starts at its .run.sh's mtime (a follow-up typed into an open screen touches it); a resumed prefix keeps its
-// earlier turns in .turns, so the time runs to the first turn after that start. Claude's screen runs leave no stream:
-// their tokens come from the session transcript (and its subagents), counting only the messages within the run.
-// Looping (implementer, per issue): the issue's rounds (src/rounds.ts) hit max_rounds or repeated a heavy finding, or
-// needed a watchdog diagnosis. Hallucination: an implementer whose answer says the tests pass while `orq verify` of the
-// same commit has new failures, or whose answer names repo files that don't exist (<prefix>.refs, written by orq agent);
-// a reviewer with a finding the conductor marked invalid (`orq rounds <ID> --invalid`).
+/**
+ * Agent scoreboard built from the .orquestra/ run history.
+ * "new" tokens exclude cache reads (what budgets/quota use); "tot" includes them. Implementation
+ * delivery means the issue's first review of the same repo said APPROVED. A fix round (-R) reuses
+ * the implementation prefix, so the "impl" row reflects only the last round under that prefix.
+ */
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -21,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
-import { collectRounds, parseFindings, readInvalid } from "./rounds.js";
+import { collectRounds, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
 
 export interface Run {
@@ -42,6 +32,9 @@ export interface TokenSplit {
 
 const ROLE = /^(impl|fix\d*|review\d*|[a-z]+-review\d*|watchdog\d*)-?/;
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
+
+export interface SecondReviewerGroup { level: string; bucket: "<400" | "400–999" | "≥1000" | "?"; pairs: number; onlySecondCatches: number; rate: number }
+export interface SecondReviewerStats { pairs: number; onlySecondCatches: number; rate: number; groups: SecondReviewerGroup[] }
 
 const BINS = /^(codex|claude|opencode|agy|copilot)$/;
 
@@ -289,16 +282,16 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
         }
         runSplit = sawTranscriptTokens && allTranscriptSplits ? transcriptSplit : undefined;
       }
+      const repo = name.replace(/^(?:impl|fix\d*|review\d*|[a-z]+-review\d*|watchdog\d*)-/, "");
       runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
         secs: Math.max(0, Math.floor((end - start) / 1000)), timed, new: neu, tot, at: doneAt,
-        repo: name.includes("-") ? name.slice(name.indexOf("-") + 1) : "", split: runSplit });
+        repo, split: runSplit });
     }
   }
-  // Implementation delivery: the first review of the same repo in the issue.
   for (const r of runs.filter((x) => x.role === "impl")) {
     const rv = join(base, r.issue, `review-${r.repo}.out.md`);
     if (!existsSync(rv)) continue;
-    // "non-blocking suggestion" shows up in approved reviews: the verdict is the word APPROVED (APROVADO in older runs).
+    // Older runs wrote the verdict in Portuguese (APROVADO).
     const t = read(rv).slice(0, 4000).toUpperCase();
     r.approved = (t.includes("APPROVED") || t.includes("APROVADO")) &&
       !["NOT APPROVED", "REPROVADO", "NÃO APROVADO"].some((x) => t.includes(x));
@@ -307,7 +300,11 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
   return runs;
 }
 
-/** Sets loop/halluc on the runs that can be judged (see the header). */
+/** Sets loop/halluc on the runs that can be judged. Looping (implementer, per issue): the issue's
+ *  rounds (src/rounds.ts) hit max_rounds or repeated a heavy finding, or needed a watchdog diagnosis.
+ *  Hallucination: an implementer whose answer claims passing tests while `orq verify` of the same
+ *  commit has new failures, or names repo files that don't exist; a reviewer with a finding the
+ *  conductor marked invalid. */
 function judge(ws: string, runs: Run[], maxRounds: number): void {
   const base = join(ws, ".orquestra");
   const loops = new Map<string, boolean | undefined>(), invalid = new Map<string, Map<string, Set<number>>>();
@@ -372,3 +369,57 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
 }
 
 export const scoreboard = (ws: string, days: number, maxRounds = 2) => rows(collectRuns(ws, days, maxRounds));
+
+function changedLines(diff: string): number {
+  return diff.split(/\r?\n/).reduce((n, line) => n + ((line.startsWith("+") && !line.startsWith("+++"))
+    || (line.startsWith("-") && !line.startsWith("---")) ? 1 : 0), 0);
+}
+
+function diffBucket(dir: string, first: string, second: string): SecondReviewerGroup["bucket"] {
+  const path = existsSync(join(dir, `${first}.diff`)) ? join(dir, `${first}.diff`)
+    : existsSync(join(dir, `${second}.diff`)) ? join(dir, `${second}.diff`) : undefined;
+  if (!path) return "?";
+  const lines = changedLines(read(path));
+  return lines < 400 ? "<400" : lines < 1000 ? "400–999" : "≥1000";
+}
+
+function reviewLevel(dir: string, prefix: string): string {
+  const direct = read(join(dir, `${prefix}.pick`));
+  const pick = direct || read(join(dir, `${prefix.replace(/-\d+$/, "")}.pick`));
+  const argv = /(?:^|\s)--level\s+(\S+)/.exec(pick)?.[1];
+  return argv ?? "?";
+}
+
+/** Compare paired review/review2 verdicts and summarize findings raised only by the second reviewer. */
+export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStats {
+  const perGroup = new Map<string, { level: string; bucket: SecondReviewerGroup["bucket"]; pairs: number; onlySecondCatches: number }>();
+  const byRun = new Map(runs.map((r) => [`${r.issue}\0${r.name}`, r]));
+  let pairs = 0, onlySecondCatches = 0;
+  for (const first of runs.filter((r) => r.role === "review" && r.name.startsWith("review-"))) {
+    const secondName = `review2-${first.name.slice("review-".length)}`;
+    const second = byRun.get(`${first.issue}\0${secondName}`);
+    if (!second) continue;
+    const dir = join(ws, ".orquestra", first.issue);
+    const firstText = read(join(dir, `${first.name}.out.md`)), secondText = read(join(dir, `${second.name}.out.md`));
+    if (!hasVerdict(firstText) || !hasVerdict(secondText)) continue;
+    pairs++;
+    const invalid = readInvalid(dir), severity = readSeverity(dir);
+    const validFindings = (name: string, output: string) => parseFindings(output, 0).flatMap((finding, i) => {
+      const number = i + 1;
+      if (invalid.get(name)?.has(number)) return [];
+      finding.severity = severity.get(name)?.get(number) ?? finding.severity;
+      return [finding];
+    });
+    const firstFindings = validFindings(first.name, firstText);
+    const secondFindings = validFindings(second.name, secondText);
+    const catches = secondFindings.some((f) => HEAVY.has(f.severity) && !firstFindings.some((earlier) => similar(earlier, f)));
+    if (catches) onlySecondCatches++;
+    const bucket = diffBucket(dir, first.name, second.name), level = reviewLevel(dir, first.name), key = JSON.stringify([level, bucket]);
+    const group = perGroup.get(key) ?? { level, bucket, pairs: 0, onlySecondCatches: 0 };
+    group.pairs++; if (catches) group.onlySecondCatches++;
+    perGroup.set(key, group);
+  }
+  const groups = [...perGroup.values()].sort((a, b) => a.level.localeCompare(b.level) || a.bucket.localeCompare(b.bucket))
+    .map((g) => ({ ...g, rate: g.pairs ? Math.round(100 * g.onlySecondCatches / g.pairs) : 0 }));
+  return { pairs, onlySecondCatches, rate: pairs ? Math.round(100 * onlySecondCatches / pairs) : 0, groups };
+}

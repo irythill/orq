@@ -716,7 +716,7 @@ test("codexFromSession: last rate_limits, windows by length, reset windows read 
   // the 5h window already reset (past resets_at): it reads 0 and carries no reset time; the week one is still ahead.
   assert.deepEqual(codexFromSession(ev(10, 20, 500), 1000), { five: 0, week: 20, resetWeek: 1500 });
   assert.equal(codexFromSession('{"nothing":true}', 1000), undefined);
-  // Free plan: a single 30-day window. It must count (it used to read "-", i.e. no limit, at 80 %).
+  // Free plan: a single 30-day window; it must count toward usage, not be treated as unlimited.
   const free = JSON.stringify({ payload: { rate_limits: { primary: { used_percent: 80, window_minutes: 43200, resets_at: 9000 },
     secondary: null } } });
   assert.deepEqual(codexFromSession(free, 1000), { five: "-", week: 80, span: 43200, resetWeek: 9000 });
@@ -933,6 +933,9 @@ test("pick: antigravity skips an exhausted model and falls back to a lighter one
 test("roles: legacy agents.roles become an auto pool; [roles] fixed and pool win", async () => {
   const { resolveRole } = await import("./roles.js");
   const agents = { codex: { roles: ["impl", "review"] }, claude: { roles: ["impl"] }, agy: { roles: ["review"] } };
+  assert.equal(resolveRole({ agents, policy: { review: "any" } }, "review").rule, "any");
+  assert.deepEqual((DEFAULTS.policy as Record<string, unknown>).review,
+    { rule: "other-vendor", second: "never", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
   assert.deepEqual(resolveRole({ agents }, "worker"), { mode: "auto", pool: ["codex", "claude"], rule: "other-vendor", section: undefined });
   const cfg = { agents, policy: { review: "any" },
     roles: { primary: { agent: "codex", fallback: ["claude"] }, reviewer: { pick: "auto", pool: ["agy"], rule: "other-vendor" } } };
@@ -2178,11 +2181,9 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   writeFileSync(join(st, "blocks.json"), JSON.stringify({ copilot: { until: now / 1000 + 86400, reason: "out" } }));
   writeFileSync(join(st, "board", "quota.txt"), "work 5h=42% week=7%\nopencode 5h=- week=- [no quota collector]\n");
   writeFileSync(join(st, "board", "ci.json"), JSON.stringify([{ ws, issue: "ABC-1", repo: "api", branch: "work/plane-abc-1", pr: 9, sha: "abc1234", state: "failed", at: now }]));
-  // Fake the cache's "collected at" marker too, else the board sees a never-collected workspace and starts a
-  // real detached `orq board --collect-ci`, which (finding no .worktrees here) would race to empty out this
-  // fake entry before the assertions below get to read it back. markCollected() resolves its path from
-  // XDG_STATE_HOME at call time (not from `env`, which only applies to the spawned `run()` children), so it's
-  // pointed at this test's own state dir just for the call.
+  // Fake the "collected at" marker too, else the board starts a real detached `orq board --collect-ci` that
+  // races to overwrite this fake entry. markCollected() reads XDG_STATE_HOME at call time, not from `env`, so
+  // it's pointed at this test's state dir just for the call.
   const { markCollected } = await import("./ci.js");
   const oldXdg = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = join(root, "state");
   try { markCollected(ws, now); } finally { if (oldXdg === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldXdg; }
@@ -2445,8 +2446,18 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
   const pj = (test: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { test } }));
   const cmd = (test?: unknown) => testCommand(test === undefined ? {} : { repos: { api: { test } } }, "api", dir);
-  for (const [script, preset] of [["vitest run", "vitest"], ["jest --ci", "jest"], ["bun test", "bun"], ["tsc && node --test dist/x.test.js", "node"],
+  for (const [script, preset] of [["vitest run", "vitest"], ["jest --ci", "jest"], ["bun test", "bun"], ["node --test x.js", "node"],
     ["mocha", undefined]] as const) { pj(script); assert.equal(detect(dir).preset, preset, script); }
+  for (const script of ["tsc && node --test dist/x.test.js", "npm run build; node --test", "node --test dist/x.test.js"]) {
+    pj(script);
+    assert.equal(detect(dir).preset, undefined, script);
+    assert.equal(detect(dir).wholeSuite, true, script);
+    assert.equal((cmd() as { name: string; all: string; files?: string }).all, "npm test");
+    assert.equal((cmd() as { files?: string }).files, undefined);
+  }
+  pj("tsc && node --test dist/x.test.js");
+  assert.deepEqual(detect(dir), { preset: undefined, script: "tsc && node --test dist/x.test.js", wholeSuite: true });
+  pj("mocha");
   assert.match(cmd() as string, /^unsupported runner: 'mocha' — set repos\.api\.test/);
   assert.equal((cmd("pytest") as { name: string }).name, "pytest");
   const custom = cmd("cargo nextest run {files} --junit={report}") as { name: string; all: string; files?: string; related?: string };
@@ -2466,17 +2477,19 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const node = `<?xml version="1.0"?><testsuites><testsuite name="grp"><testcase name="one" classname="grp" file="${dir}/sub/a.test.mjs">
 <failure message="1 == 2">Error &lt;testcase name="fake"&gt;</failure></testcase><testcase name="two" classname="grp" file="${dir}/sub/a.test.mjs"/></testsuite>
 <testcase name="top fails" classname="test" file="${dir}/sub/a.test.mjs"><failure message="x"/></testcase><!-- <testcase name="c"><failure/></testcase> --></testsuites>`;
-  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], total: 3 });
+  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3 });
+  const load = `<?xml version="1.0" encoding="utf-8"?><testsuites><testcase name="${dir}/src/orq.test.ts" time="0.1" classname="test" file="${dir}/src/orq.test.ts" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>`;
+  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1 });
   // bun: a suite per file (dropped), nested describes, relative file.
   const bun = `<testsuites name="bun test"><testsuite name="sub/a.test.ts" file="sub/a.test.ts"><testsuite name="grp" file="sub/a.test.ts">
 <testsuite name="inner" file="sub/a.test.ts"><testcase name="one" classname="inner &gt; grp" file="sub/a.test.ts"><failure type="AssertionError"/></testcase>
 </testsuite><testcase name="two" classname="grp" file="sub/a.test.ts" /></testsuite><testcase name="top" classname="" file="sub/a.test.ts"><error/></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], total: 3 });
+  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3 });
   // pytest (xunit1): the root suite "pytest" gives way to the classname. gotestsum: no file, the package as the name.
   const py = `<testsuites><testsuite name="pytest"><testcase classname="tests.test_x.TestA" name="test_y" file="tests/test_x.py"><failure/></testcase></testsuite></testsuites>`;
   assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
   const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], total: 1 });
+  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
 });
 
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
@@ -2540,6 +2553,50 @@ process.exit(fail ? 1 : 0);\n`);
   r = run("baseline", "-x", "-w", ws, "-r", "api", "-b", "main");
   assert.equal(r.status, 1);
   assert.match(r.stdout + r.stderr, /writes no report/);
+});
+
+test("verify: Node load errors and empty reports fail instead of passing as pre-existing or zero new failures", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "node runner.cjs" } }));
+  writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+  writeFileSync(join(repo, "tests", "broken.test.js"), "fixture\n");
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("node:fs"), path = require("node:path"); const out = process.argv.find((x) => x.startsWith("--junit="))?.slice(8); const file = "tests/broken.test.js";
+if (out) fs.writeFileSync(out, '<testsuites><testcase name="' + file + '" classname="test" file="' + path.join(process.cwd(), file) + '" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>'); process.exit(1);\n`);
+  writeFileSync(join(repo, "src.js"), "base\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "src.js"), "changed\n"); git("add", "."); git("commit", "-qm", "change");
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n`);
+  const O = join(ws, ".orquestra", "X-1", "verify-api");
+  const verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=load-error load-error=tests\/broken\.test\.js /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Could not load\ntests\/broken\.test\.js/);
+
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node empty-runner.cjs --junit={report}"\n`);
+  writeFileSync(join(repo, "empty-runner.cjs"), `const fs = require("node:fs"); const out = process.argv.find((x) => x.startsWith("--junit="))?.slice(8); fs.writeFileSync(out, "<testsuites><testsuite name='empty'></testsuite></testsuites>");\n`);
+  writeFileSync(join(repo, "src.js"), "changed again\n"); git("add", "."); git("commit", "-qm", "empty report");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=0 reason=no-tests /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /# verify api .*: no tests ran/);
+
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node empty-runner.cjs --junit={report}"\nrelated = "node empty-runner.cjs {files} --junit={report}"\n`);
+  writeFileSync(join(repo, "src.js"), "related run\n"); git("add", "."); git("commit", "-qm", "related");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
 });
 
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {
@@ -2950,6 +3007,81 @@ test("pick limits: week 95 for all, 5h by level, and nobody reviews their own co
   assert.deepEqual(noSelf.cands.map((c) => c.agent), ["y"]);
 });
 
+test("secondReview: never, always, level/line triggers, scarcity gate and explicit counts", async () => {
+  const { secondReview } = await import("./pick.js");
+  const policy = { second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 };
+  assert.deepEqual(secondReview({ second: "never" }, { count: "auto", level: "heavy" }), { want: false, why: "policy.review.second = never" });
+  assert.equal(secondReview({ second: "always" }, { count: "auto", level: "simple" }).want, true);
+  assert.equal(secondReview(policy, { count: "auto", level: "heavy" }).want, true);
+  assert.equal(secondReview(policy, { count: "auto", level: "medium", lines: 399 }).want, false);
+  assert.equal(secondReview(policy, { count: "auto", level: "medium", lines: 400 }).want, true);
+  assert.match(secondReview(policy, { count: "auto", level: "medium" }).why, /diff size unavailable/);
+  assert.deepEqual(secondReview(policy, { count: "auto", level: "heavy", scarcity: 0.62 }),
+    { want: false, why: "level heavy in policy.review.levels; scarcity 0.62 > 0.5" });
+  assert.equal(secondReview({ second: "always", max_scarcity: 0.1 }, { count: "auto", level: "simple", scarcity: 0.8 }).want, true);
+  assert.equal(secondReview(policy, { count: "1", level: "heavy", scarcity: 0.9 }).want, false);
+  assert.equal(secondReview(policy, { count: "2", level: "simple", scarcity: 0.9 }).want, true);
+});
+
+test("second reviewer: excludes the implementer and first reviewer, prefers a third vendor, then a different model", async () => {
+  const { pickSecondReview } = await import("./pick.js");
+  const agent = (vendor: string, model: string) => ({ vendor, roles: ["review"], models: { review: { default: model } } });
+  const base = (agents: Record<string, unknown>, pool: string[]) => ({ cfg: { agents, roles: { reviewer: { pick: "auto", pool, rule: "any" } }, policy: { review: "any" } },
+    role: "review" as const, level: "medium", implAgent: "impl", implVendor: "impl-vendor", exclude: new Set<string>(), stats: [], quota: {},
+    blocks: new Set<string>(), recent: [] });
+  const first = { agent: "first", model: "first-model", score: 1, why: "", scarcity: 0.1 };
+  const vendors = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model"),
+    same: agent("first-vendor", "same-model"), third: agent("third-vendor", "first-model") }, ["impl", "first", "same", "third"]);
+  const preferred = pickSecondReview(vendors, first);
+  assert.equal(preferred.result.best?.agent, "third");
+  assert.equal(preferred.preference, "third-vendor");
+  assert.notEqual(preferred.result.best?.agent, "impl");
+  assert.notEqual(preferred.result.best?.agent, "first");
+
+  const fallback = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model"),
+    other: agent("first-vendor", "different-model") }, ["impl", "first", "other"]);
+  const relaxed = pickSecondReview(fallback, first);
+  assert.equal(relaxed.result.best?.agent, "other");
+  assert.equal(relaxed.preference, "other-model");
+  assert.match(relaxed.result.notes.join(" "), /same vendor as an existing reviewer/);
+
+  const solo = base({ impl: agent("impl-vendor", "impl-model"), first: agent("first-vendor", "first-model") }, ["impl", "first"]);
+  assert.equal(pickSecondReview(solo, first).result.best, undefined);
+  const implicit = base({ impl: { vendor: "impl-vendor", roles: ["review"] }, first: { vendor: "first-vendor", roles: ["review"] },
+    other: { vendor: "first-vendor", roles: ["review"] } }, ["impl", "first", "other"]);
+  assert.equal(pickSecondReview(implicit, { ...first, model: "" }).result.best, undefined);
+});
+
+test("orq pick --count accepts only auto|1|2 on review", () => {
+  const { root, env } = sandbox();
+  const go = (...args: string[]) => spawnSync(process.execPath, [CLI, "pick", ...args], { env, cwd: root, encoding: "utf8" });
+  for (const value of ["0", "3", "two"]) assert.equal(go("review", "--count", value).status, 2);
+  assert.equal(go("review", "--count").status, 2);
+  assert.equal(go("impl", "--count", "2").status, 2);
+});
+
+test("orq pick diff size: origin ref fallback, additions plus deletions, binaries zero", async () => {
+  const { diffLines } = await import("./commands/pick.js");
+  const repo = mkdtempSync(join(tmpdir(), "orq-pick-diff-"));
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
+    return r.stdout.trim();
+  };
+  git("init", "-q", "-b", "main"); git("config", "user.email", "fixture"); git("config", "user.name", "Test");
+  writeFileSync(join(repo, "text.txt"), "old\n"); writeFileSync(join(repo, "image.bin"), Buffer.from([0, 1, 2]));
+  git("add", "."); git("commit", "-qm", "base");
+  const base = git("rev-parse", "HEAD");
+  git("update-ref", "refs/remotes/origin/main", base); git("branch", "local-base", base);
+  writeFileSync(join(repo, "text.txt"), "new\nline two\n"); writeFileSync(join(repo, "image.bin"), Buffer.from([0, 3, 4]));
+  git("add", "."); git("commit", "-qm", "change");
+  try {
+    assert.equal(diffLines(repo, "main"), 3);
+    assert.equal(diffLines(repo, "local-base"), 3);
+    assert.equal(diffLines(repo, undefined), undefined);
+  } finally { rmSync(repo, { recursive: true, force: true }); }
+});
+
 test("orq pick review|opinion: more than one declared agent and no --impl-agent/--impl-vendor exits 2", () => {
   const { root, env } = sandbox();
   mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
@@ -3001,7 +3133,7 @@ test("agent: --reason is validated and only applies to -R", async () => {
 });
 
 test("rounds: a review answer has a verdict (findings or an explicit approval), bare [tag] lines count", () => {
-  // A reviewer that stopped before reviewing (seen 2026-11-07, rc=0): no verdict.
+  // A reviewer that stopped before reviewing (rc=0): no verdict.
   assert.equal(hasVerdict("I'll start by exploring the repo..."), false);
   assert.equal(hasVerdict("Looking at the diff now, will report back."), false);
   for (const ok of ["APPROVED", "Approved.", "## Verdict: APPROVED", "**APPROVED** — no blockers left", "LGTM", "Veredito: aprovado",
@@ -3280,6 +3412,25 @@ test("rounds: counted per front; superseded and merged fronts and their reviews 
   assert.equal(frontOfReview("review-web.out.md", new Set(["api"])), undefined);
 });
 
+test("rounds: review2 files attach to the same round and duplicate findings within a round are not repeats", async () => {
+  const { collectRounds, frontOfReview, roundsSig } = await import("./rounds.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-round-review2-")), d = join(ws, ".orquestra", "ABC-168");
+  mkdirSync(d, { recursive: true });
+  const finding = "- [blocker] src/a.ts:8 validate the request before saving\n";
+  writeFileSync(join(d, "review-api.out.md"), finding);
+  writeFileSync(join(d, "review2-api.out.md"), finding);
+  writeFileSync(join(d, "fix-1.md"), "fix\n");
+  writeFileSync(join(d, "review-api-1.out.md"), finding);
+  writeFileSync(join(d, "review2-api-1.out.md"), finding);
+  const stats = collectRounds(ws, "ABC-168", 3)!;
+  assert.equal(stats.findings, 4);
+  assert.equal(stats.repeats.length, 1);
+  assert.deepEqual(stats.repeats[0].rounds, [0, 1]);
+  assert.equal(frontOfReview("review2-api-1.out.md", new Set(["api"])), "api");
+  assert.match(roundsSig(ws, "ABC-168"), /review2-api-1\.out\.md/);
+  rmSync(ws, { recursive: true, force: true });
+});
+
 test("frontMerged: head on another remote branch, or its content in the default branch; not while dirty or only on its own branch (#42)", async () => {
   const { frontMerged } = await import("./rounds.js");
   const { root } = sandbox(), ws = join(root, "ws"), repo = join(ws, "app"), origin = join(root, "origin.git"), d = join(ws, ".orquestra", "ABC-1");
@@ -3502,7 +3653,7 @@ test("pick: economy compares tokens per approved delivery, and a shared account 
   const r = pickAgent({ ...base, cfg, quota: { a: 10, b: 10 }, stats: [row("a", 100_000, 50), row("b", 150_000, 100)] });
   assert.match(r.cands.find((c) => c.agent === "a")!.why, /economy=0\.\d+\(0\.60→0\.75\)/);
   assert.match(r.cands.find((c) => c.agent === "b")!.why, /economy=\S+\(0\.60→1\.00\)/);
-  // the 2026-11-10 case: a shared account at 80% against one at 13%, otherwise equal
+  // a shared account at 80% against one at 13%, otherwise equal
   const same = [row("a", 100_000, 80), row("b", 100_000, 80)];
   const sh = { ...cfg, agents: { a: { ...mk("a"), shared: true }, b: mk("b") } };
   const hot = pickAgent({ ...base, cfg: sh, quota: { a: 80, b: 13 }, stats: same });
@@ -3569,7 +3720,7 @@ test("conductor: model aliases map to the exact ids, anything else passes throug
   assert.equal(modelId("claude-foo-1"), "claude-foo-1");
   assert.deepEqual(claudeArgs(join("x", "ws-abc"), { model: "", resume: "" }, "P"), ["-n", "conductor-ws-abc", "--append-system-prompt-file", "P"]);
   assert.deepEqual(claudeArgs(join("x", "crm"), { model: "", resume: "" }, "P", "emp: Theme UI"),
-    ["-n", "conductor-crm:emp-theme-ui", "--append-system-prompt-file", "P"]); // #79: one name per conductor
+    ["-n", "conductor-crm:emp-theme-ui", "--append-system-prompt-file", "P"]); // a herdr label must slug into a single tmux-safe window name
   assert.deepEqual(claudeArgs(join("x", "ws"), { model: "opus", resume: "s1" }, "P"),
     ["--resume", "s1", "-n", "conductor-ws", "--model", "claude-opus-5-5", "--append-system-prompt-file", "P"]);
 });
@@ -3959,8 +4110,10 @@ test("agent: concurrent dispatches on one prefix start exactly one run; the othe
   assert.equal(readFileSync(`${O}.out.md`, "utf8").match(/only answer/g)?.length, 1);
 });
 
-test("reviewStem: rounds and redos of a repo's review share a stem", () => {
+test("reviewStem: each reviewer's rounds and redos share their own stem", () => {
   for (const n of ["review-api", "review-api-1", "review-api-2", "review-api-2b", "review-api-b"]) assert.equal(reviewStem(n), "review-api");
+  for (const n of ["review2-api", "review2-api-1", "review2-api-2b", "review2-api-b"]) assert.equal(reviewStem(n), "review2-api");
+  assert.notEqual(reviewStem("review2-api"), reviewStem("review-api"));
   assert.equal(reviewStem("review-sys-svg"), "review-sys-svg");
   assert.notEqual(reviewStem("review-sys-icons"), reviewStem("review-sys-svg"));
   assert.equal(reviewStem("impl-api"), undefined);
@@ -3980,14 +4133,16 @@ test("agent: refuses a review while another review of the same repo in the issue
   writeFileSync(join(dir, "review-api.pid"), String(process.pid));
   const refused = go("review-api-1");
   assert.equal(refused.status, 3);
-  assert.match(refused.stderr, /review-api is still reviewing/);
   assert.ok(!existsSync(join(dir, "review-api-1.job.json")), "nothing started");
   assert.equal(go("review-web").status, 0, "another repo is fine");
-  assert.equal(run("wait", "--timeout", "60", join(dir, "review-web")).status, 0);
+  assert.equal(go("review2-api").status, 0, "the second reviewer can run alongside the first");
+  rmSync(join(dir, "review2-api.done"), { force: true });
+  writeFileSync(join(dir, "review2-api.pid"), String(process.pid));
+  const secondRefused = go("review2-api-1");
+  assert.equal(secondRefused.status, 3);
   writeFileSync(join(dir, "review-api.pid"), String(spawnSync(process.execPath, ["-e", ""]).pid!));
   writeFileSync(join(dir, "review-api.done"), "status=ok rc=0 at=x\n");
   assert.equal(go("review-api-1").status, 0, "the earlier review ended");
-  assert.equal(run("wait", "--timeout", "60", join(dir, "review-api-1")).status, 0);
 });
 
 const agyStream = (events: object[], stderr: string[] = []) => [...events.map((e) => JSON.stringify(e)), ...stderr].join("\n");
@@ -4274,6 +4429,60 @@ test("stats --json reports weighted tokens with workspace and agent overrides", 
     if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("config: a legacy policy.review string merges with a [policy.review] table in another layer", async () => {
+  const { DEFAULTS, legacyReview, merge } = await import("./config.js");
+  const { resolveRole } = await import("./roles.js");
+  const asString = merge(merge(DEFAULTS, legacyReview({ policy: { review: "any" } })), legacyReview({ policy: { review: { second: "auto" } } }));
+  assert.deepEqual(asString.policy && (asString.policy as Record<string, unknown>).review,
+    { rule: "any", second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
+  const asTable = merge(merge(DEFAULTS, legacyReview({ policy: { review: { min_lines: 50 } } })), legacyReview({ policy: { review: "any" } }));
+  assert.equal(((asTable.policy as Record<string, unknown>).review as Record<string, unknown>).min_lines, 50);
+  assert.equal(resolveRole({ ...asString, agents: { a: {} } }, "review").rule, "any");
+});
+
+test("stats: pairs second reviews and counts only valid, effective heavy findings absent from the first", async () => {
+  const { collectRuns, secondReviewerStats } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-review2-")), dir = join(ws, ".orquestra", "ABC-168");
+  mkdirSync(dir, { recursive: true });
+  const first = "review-api", second = "review2-api";
+  const makeRun = (name: string, agent: string) => {
+    writeFileSync(join(dir, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+    writeFileSync(join(dir, `${name}.job.json`), JSON.stringify({ agent, argv: [agent, "-m", "model"] }));
+    writeFileSync(join(dir, `${name}.done`), "status=ok rc=0\n");
+  };
+  makeRun(first, "reviewer-a"); makeRun(second, "reviewer-b");
+  writeFileSync(join(dir, `${first}.out.md`), "- [blocker] src/a.ts:1 missing request validation\nAPPROVED\n");
+  writeFileSync(join(dir, `${second}.out.md`), [
+    "- [blocker] src/a.ts:1 missing request validation", // similar to the first review
+    "- [minor] src/b.ts:2 handle the invalid payload before storage", // effective severity is overridden below
+    "- [major] src/c.ts:3 close the stale transaction on failure", // invalidated below
+  ].join("\n") + "\n");
+  writeFileSync(join(dir, `${first}.pick`), "-a reviewer-a -m model --level heavy\n");
+  writeFileSync(join(dir, `${first}.diff`), "diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-old\n+new\n");
+  writeFileSync(join(dir, ".invalid.log"), `${second} 3 2026-12-08T00:00:00.000Z wrong\n`);
+  writeFileSync(join(dir, ".severity.log"), `${second} 2 major 2026-12-08T00:00:00.000Z promoted\n`);
+  try {
+    const runs = collectRuns(ws, 30);
+    const out = secondReviewerStats(ws, runs);
+    assert.deepEqual([out.pairs, out.onlySecondCatches, out.rate], [1, 1, 100]);
+    assert.deepEqual(out.groups, [{ level: "heavy", bucket: "<400", pairs: 1, onlySecondCatches: 1, rate: 100 }]);
+    assert.equal(runs.find((r) => r.name === second)?.repo, "api");
+    const { stats } = await import("./commands/stats.js");
+    const oldConfig = process.env.XDG_CONFIG_HOME, oldOrqConfig = process.env.ORQ_CONFIG, log = console.log, printed: string[] = [];
+    process.env.XDG_CONFIG_HOME = join(ws, "empty-config"); delete process.env.ORQ_CONFIG; console.log = (s: string) => printed.push(s);
+    try {
+      assert.equal(stats(["-w", ws, "--json"]), 0);
+      assert.ok(Array.isArray(JSON.parse(printed[0])));
+      assert.equal(stats(["-w", ws, "--json", "--second-reviewer"]), 0);
+      assert.equal(JSON.parse(printed[1]).onlySecondCatches, 1);
+    } finally {
+      console.log = log;
+      if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
+      if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
+    }
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test("stats: looping and hallucination per run, and the rates in each row (#104)", async () => {

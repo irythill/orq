@@ -60,7 +60,7 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
   the name matches more than one conductor (show the list, ask which); exit 1 = none. With the user's OK,
   `orq claim -w $WS --from "<name>" -f` takes them all. **Resuming** an issue someone else started: don't start over.
   Read `$O/` first — `impl-<repo>.md`/`.out.md` (prompt, answer, `## Decisions`), `.pick` files, the last
-  `fix-<n>.md` and `review-<repo>.out.md`, `verify-<repo>.txt` — and the Plane comments, then go on from the step the
+  `fix-<n>.md`, `review-<repo>.out.md` / `review2-<repo>.out.md`, `verify-<repo>.txt` — and the Plane comments, then go on from the step the
   files show (a `.pane`/`.id` without `.done` = a child still running: `orq wait` for it instead of dispatching again).
 - `mcp__plane__workitem` `retrieve_by_identifier` with `workitem_identifier: "<ID>"`; then `workitem_comment list`.
 - Extract: goal, **acceptance criteria**, affected repos, links. No acceptance criteria → write a short proposal and
@@ -128,6 +128,8 @@ verification commands, "base: origin/<BASE>; don't rebase/merge other branches; 
 messages following <path of the repo's commit conventions, see step 7>").
 Always include:
 - **Repo checklist:** copy the repo's "Checklist" column from the workspace `ORQ.md`.
+- **Comments:** "follow the repo's conventions; by default JSDoc on modules and important functions, inline only where
+  the code is hard to follow; no comments that restate the code or narrate history".
 - **Decisions:** "end your final answer with a `## Decisions` section, at most 10 lines: what you chose and what you
   ruled out, trade-offs, and what you left out on purpose and why". The reviewer reads it (step 5), so a deliberate
   choice doesn't come back as a blocker.
@@ -211,22 +213,33 @@ outside the issue's domain: ask the user first (then it ships as its own PR, not
 "early" fix) while this round's verify is pending, even if it is queued behind another verify: wait for
 the `... verify ...` done line (end your turn or keep looping, per your waiting strategy).
 
-## 5. Cross review (always another vendor)
+## 5. Cross review
 ```bash
-orq pick review --level <level> --impl-agent <who implemented> > $O/review-<repo>.pick   # round 2+ reuses it
+orq pick review --count auto --level <level> --impl-agent <a> --base $BASE -d $WT > $O/review-<repo>.picks
+sed -n '1p' $O/review-<repo>.picks > $O/review-<repo>.pick
+sed -n '2p' $O/review-<repo>.picks > $O/review2-<repo>.pick   # empty when no second reviewer
 orq agent $(cat $O/review-<repo>.pick) -b $BASE \
   -g <group> -t "<ID> review <repo>" -d $WT -o $O/review-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
   -i $O/verify-<repo>.txt \
   -- $O/review-<repo>.md
+if [ -s $O/review2-<repo>.pick ]; then
+  orq agent $(cat $O/review2-<repo>.pick) -b $BASE \
+    -g <group> -t "<ID> review2 <repo>" -d $WT -o $O/review2-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
+    -i $O/verify-<repo>.txt \
+    -- $O/review-<repo>.md
+fi
 ```
-`-b $BASE` attaches the diff (`origin/$BASE...HEAD`): always use it. One live review per repo per issue: `orq agent` refuses (exit 3) a `review-<repo>*` prefix while another one for that repo is still running — `orq wait` for it, never start a parallel one. The review prompt works for any reviewer and says
+`-b $BASE` attaches the diff (`origin/$BASE...HEAD`): always use it. Start both picks in parallel when the second line
+exists. One live review per reviewer prefix per repo per issue: `orq agent` allows `review-<repo>*` and
+`review2-<repo>*` to run together, but refuses two live prefixes of the same reviewer — wait for that prefix with
+`orq wait`. The review prompt works for any reviewer and says
 "the diff is attached; for context, open files with your file-reading tool; don't run lint, tsc or tests (the results
 are in the attached verify)". A headless review that ends with no verdict is redone by `orq agent` itself with another
 reviewer on the same prefix (a `[HERDR-AGENT RETRY]` line tells you; no action: keep waiting for that prefix, the failed
 try stays in `<prefix>.try<n>.out.md`). If the DONE line still says `status=fail` and no verdict (`reason=empty|no-review|no-verdict|agent-error|interrupted` in `.done`, or a
 `jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` (every agent that failed) and redo it.
-`--exclude-agent` applies **only to redoing that review** (save the new pick to `review-<repo>.pick`); the next
-round reuses whoever gave the verdict. An agent that failed twice in a row with no verdict →
+`--exclude-agent` applies **only to redoing that review** (save the new pick to that reviewer's `.pick`); the next
+round reuses whoever gave the verdict. An automatic retry excludes the sibling reviewer's agent. An agent that failed twice in a row with no verdict →
 `orq block <agent> --days 1` and tell the user. If it stopped on a quota limit, use `orq block <agent> --quota` (until
 the window resets; a fixed period outlives it and keeps the agent out of `orq pick` for nothing). If `orq pick` finds no
 candidate, its output is empty and `orq agent` refuses to start: stop and tell the user.
@@ -253,11 +266,13 @@ Fixed review checklist, besides the criteria: (a) identifiers/keys consistent ac
 repo checklist.
 
 ## 6. Loop
-**Only `[blocker]` items open a round.** An item tagged blocker without `file:line` and a concrete failure, or that
+Merge both verdicts: a blocker from either reviewer sends the change to fix. Deduplicate similar findings when writing
+`fix-<n>.md`. If one reviewer approves and the other's only blockers look doubtful, use `orq pick opinion` to break the
+tie instead of deciding alone. **Only `[blocker]` items open a round.** An item tagged blocker without `file:line` and a concrete failure, or that
 only restates a `## Decisions` choice, counts as a suggestion. When you downgrade a blocker or promote a suggestion,
-record the effective severity with `orq rounds <ID> --severity review-<repo>[-<n>] <item> <severity> --why "<one line>"`
+record the effective severity with `orq rounds <ID> --severity <review-prefix> <item> <severity> --why "<one line>"`
 and say why in the Plane comment. A finding that is **wrong** (the code already does it, the file or function doesn't
-exist, it misreads the diff) gets marked with `orq rounds <ID> --invalid review-<repo>[-<n>] <item> --why "<one line>"`
+exist, it misreads the diff) gets marked with `orq rounds <ID> --invalid <review-prefix> <item> --why "<one line>"`
 (without `<item>` either command lists the review's findings with the numbers to use). `--invalid` means the finding is
 wrong; `--severity` means it is right but blocking or not. Invalid findings count against that reviewer in `orq pick`.
 No blockers left → APPROVED, even with suggestions.
@@ -271,13 +286,16 @@ each blocker add or adjust a test that fails without the fix, when the code is t
 item is wrong or conflicts with a criterion, don't fix it: say why"; and it ends with "update the `## Decisions`
 section of your final answer for the whole branch". **Before dispatching the fix:** `git -C $WT rev-parse HEAD > $O/round-<n>.sha`.
 Then a new `orq verify` (4b) and the **round review** (step 5 with these changes):
-- Same reviewer as the round before: `$(cat $O/review-<repo>.pick)`. Only if it is over quota, blocked or fails with
-  no verdict → a new `orq pick review` (saved to the same file).
+- Only the reviewer(s) that rejected review the delta, as `review-<repo>-<n>` and/or `review2-<repo>-<n>`, each reusing
+  its own `.pick`. Only if that reviewer is over quota, blocked or fails with no verdict → a new `orq pick review`
+  (saved to that reviewer's `.pick`).
 - Extra attachments: `git -C $WT diff $(cat $O/round-<n>.sha)..HEAD > $O/fix-<n>.diff` → `-i $O/fix-<n>.md -i $O/fix-<n>.diff`
   (the full `-b $BASE` diff stays, as context). **A review tool** gets `-b $(cat $O/round-<n>.sha)` instead of `-b $BASE`:
-  `{base}` becomes that commit, so it reviews only the round's delta, not the whole branch again. Pick the round reviewer with
-  `orq pick review --base $(cat $O/round-<n>.sha) ...`: a tool with `base_commit = false` is skipped. Dispatched anyway, `orq agent`
-  falls back to the branch base (`--base-branch $BASE`) and its answer says the review covers the whole branch.
+  `{base}` becomes that commit, so it reviews only the round's delta, not the whole branch again. Reuse each rejecting
+  reviewer's saved `.pick`; if it is over quota, blocked or fails without a verdict, re-pick only that reviewer with
+  `orq pick review --base $(cat $O/round-<n>.sha) ...` and save the result to its own `.pick`. A tool with
+  `base_commit = false` is skipped by the pick. Dispatched anyway, `orq agent` falls back to the branch base
+  (`--base-branch $BASE`) and its answer says the review covers the whole branch.
 - The prompt asks a closed question: "for each item in fix-<n>.md: RESOLVED or NOT RESOLVED (why); then the fix diff:
   any regression it introduced, as `[blocker]`/`[suggestion]`. Outside the fix diff, report only a blocker you missed
   before that would break production, and say why it wasn't in the first review". Anything else is a suggestion. If a review

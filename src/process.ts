@@ -1,20 +1,19 @@
-// ProcessHost — run a command under a memory cap, on any OS.
-//   kernel    Linux with a systemd user session: `systemd-run --user --scope -p MemoryMax=` (the kernel kills only
-//             that command, as orq always did)
-//   watchdog  everywhere else (macOS, Windows, Linux without systemd): orq samples the command's process tree every
-//             few seconds and kills the whole tree above the cap
-//   off       no cap
-// mode "auto" = kernel when available, else watchdog. (Windows Job Objects need a native addon: later, if the
-// watchdog proves too coarse.)
+/**
+ * ProcessHost — run a command under a memory cap, on any OS. Mode "kernel" uses `systemd-run --user
+ * --scope -p MemoryMax=` on Linux with a systemd user session (the kernel kills just that command);
+ * "watchdog" (macOS, Windows, Linux without systemd) samples the command's process tree periodically
+ * and kills the whole tree above the cap; "off" applies no cap. "auto" = kernel when available, else
+ * watchdog.
+ */
 import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "node:child_process";
 import { getPriority, setPriority } from "node:os";
 import { m } from "./i18n.js";
 
 export type MemMode = "auto" | "kernel" | "watchdog" | "off";
 
-// Scheduling priority for agents (machine.agent_priority). Agents batch-compile while a person uses the desktop: under
-// contention they should yield. CPUWeight/IOWeight only bite when the machine is busy, so an idle box runs them at full
-// speed. Nice is inherited by the agent's children (tsc, npm, bun), where the CPU actually goes.
+/** Scheduling priority for agents (machine.agent_priority). CPUWeight/IOWeight only bite when the
+ *  machine is busy, so an idle box runs at full speed; nice is inherited by the agent's children
+ *  (tsc, npm, bun), where the CPU actually goes. */
 export type Priority = "low" | "normal" | "idle";
 const PRIO: Record<Priority, { nice: number; props: string[] }> = {
   normal: { nice: 0, props: [] },

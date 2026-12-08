@@ -39,6 +39,27 @@ orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implem
 `orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
+## Second reviewer
+
+`orq pick review --count 1` keeps the current single-review behavior. `--count auto` follows `[policy.review]`;
+`--count 2` requests a second reviewer regardless of the policy. Both picks print one runner-argument line each, in
+dispatch order. The second reviewer excludes the implementer and first reviewer, prefers a third vendor, then falls
+back to a different model. If no second reviewer qualifies, the command keeps the first pick and reports why.
+
+```toml
+[policy.review]
+second = "auto"       # never | auto | always (default: never)
+levels = ["heavy"]
+min_lines = 400       # added + deleted lines from --base
+max_scarcity = 0.5    # auto mode skips a second reviewer above this scarcity
+```
+
+In auto mode, a configured level or a diff at least `min_lines` triggers the second pick. The scarcity gate applies
+only to that policy-driven auto choice; explicit `--count 2` bypasses the scarcity gate. Pass
+`--base <ref> -d <worktree>` to measure the diff; without a measurable base, only the level trigger can apply.
+`--explain` shows the decision and the second pick's candidate list. `orq stats` (and `orq stats --second-reviewer [--json]` alone) summarizes paired verdicts and
+heavy findings raised only by the second reviewer.
+
 ## Runtime guard: loops, budget and runaway tokens
 
 `orq pick` judges a run only after it ends. While it runs, the runner watches it: every 30 s it reads the agent's own

@@ -1,20 +1,4 @@
-// orq agent — run a headless agent as a child of the conductor (port of herdr-agent), on its AgentDef (src/agents.ts),
-// under its memory cap (src/process.ts), in a herdr tab, a tmux window or the background (src/terminal.ts).
-// Writes <prefix>.out.md (final answer) / .log / .id (session, for -R) / .pane / .done ("status=ok|fail rc=N at=...").
-// Returns at once; `orq wait <prefix>` blocks until .done. A conductor in herdr (HERDR_PANE_ID) also gets ONE line
-// "[HERDR-AGENT DONE] <title> status=... answer: <prefix>.out.md" typed into its pane by src/notice.ts.
-// The launcher writes <prefix>.job.json and starts `orq agent --run <job>` on the terminal host; that runner does the rest.
-// From its liveness check until the runner writes .pid, the launcher holds <prefix>.lock (created O_EXCL): one dispatch per prefix.
-// -T (or machine.tui / HERDR_AGENT_TUI=1): the agent's own screen (its `tui` template) in a herdr tab or tmux window,
-// same cap and files. The agent calls `orq agent --turn <job> <kind>` at every end of turn, which writes .out.md/.id/
-// .done and notifies; the screen stays open (holding memory) until you close it. -T -R with the screen still open types
-// the follow-up into it; with the screen closed it reopens the session (tui_resume). A session already open on another
-// prefix is never reused: a completed screen gets a short chance to close, otherwise the follow-up is refused.
-// Screen changes on either host count as a start. Prompts that never start warn after machine.tui_start_timeout_min
-// and fail after machine.tui_idle_close_min; if the screen cannot be read, the start check only warns.
-// A write run also leaves <prefix>.refs (HEAD and the files its answer names that don't exist) for orq stats.
-// A headless review that ends status=fail is retried with another reviewer on the same prefix (policy.review_retry, needs
-// the --impl-agent/--impl-vendor that `orq pick review` prints): the failed try stays as <prefix>.try<n>.*.
+/** Launches agents, tracks their sessions and results, and enforces run and TUI lifecycle limits. */
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -186,9 +170,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       return 3;
     }
   }
-  // Fix rounds: every -R on the same session counts, whatever the prefix is called. policy.max_rounds is enforced here,
-  // not left to the conductor to remember (a 7-round fix loop is what burns the tokens). -F = the user said go on.
-  // Only --reason review counts; every follow-up is logged. Written at launch, so a later refusal costs no round.
+  // Count rounds per session, independent of the prefix; only review follow-ups count toward the limit.
   let countRound: (() => void) | undefined;
   if (resume) {
     const lf = join(dirname(O), `.rounds-${resume}.log`);
@@ -205,7 +187,6 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       return 4;
     }
     // -F past the limit also needs the watchdog's diagnosis of this round count (-F -F skips it: the user's own call).
-    // The issue folder is the prefix's folder, .orquestra/<ID>/ (where the .rounds-<session> counter lives).
     if (n >= max && force === 1 && basename(dirname(dirname(O))) === ".orquestra") {
       const g = gateFor(dirname(O)), id = basename(dirname(O));
       if (g.verdict !== "ok") {
@@ -251,7 +232,6 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
     writeFileSync(`${O}.prompt.md`, text); P = `${O}.prompt.md`;
   }
-  // Follow-ups (-R) reuse the prefix: remove the previous round's result so ".done exists" means "this one finished".
   // -T -R with the screen still open: the follow-up is typed into it (its runner, and .pid, carry on). Open = the agent
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
@@ -494,9 +474,9 @@ function runLive(O: string, pid: number): boolean {
   } catch { return false; }
 }
 
-/** review-<repo>, its rounds (-<n>) and redos (-<n>b, -b) share one stem: one live reviewer per repo per issue. */
+/** Each reviewer prefix, its rounds and redos share a stem; first and second reviewers can run together. */
 export const reviewStem = (name: string): string | undefined =>
-  /^review-/.test(name) ? name.replace(/-(\d+[a-z]?|[a-z])$/, "") : undefined;
+  /^review2?-/.test(name) ? name.replace(/-(\d+[a-z]?|[a-z])$/, "") : undefined;
 
 /** A live review run in the same issue folder on the same repo as prefix O, by its prefix name. */
 function liveSiblingReview(O: string): string | undefined {
@@ -589,7 +569,7 @@ function turn(file: string, kind: string, rest: string[]): number {
     } else if (kind === "opencode") {
       sid = rest[0];
       try { answer = readFileSync(rest[1], "utf8"); rmSync(rest[1], { force: true }); } catch { /* none */ }
-      // An older plugin passes no outcome: every end counted as a finished turn.
+      // An older plugin passes no outcome: every end counts as a finished turn.
       outcome = rest[2] || "succeeded";
       if (outcome === "failed") {
         const err = (rest[3] || "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -939,9 +919,19 @@ function retryReview(j: Job, done: string): string | undefined {
   if (r.conductor) env.ORQ_CONDUCTOR_AGENT = r.conductor;
   const orq = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, [CLI, ...args], { cwd: r.cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 120_000 });
-  const p = orq(["pick", ...r.pick, ...r.tried.flatMap((x) => ["--exclude-agent", x])]);
+  const stem = reviewStem(basename(O));
+  const siblingStem = stem?.startsWith("review2-") ? `review-${stem.slice("review2-".length)}`
+    : stem?.startsWith("review-") ? `review2-${stem.slice("review-".length)}` : undefined;
+  let siblingPick = "";
+  if (siblingStem) { try { siblingPick = readFileSync(`${join(dirname(O), siblingStem)}.pick`, "utf8"); } catch { /* no sibling pick */ } }
+  const siblingAgent = /(?:^|\s)-a\s+(\S+)/.exec(siblingPick)?.[1];
+  const excluded = [...new Set([...r.tried, ...(siblingAgent ? [siblingAgent] : [])])];
+  const p = orq(["pick", ...r.pick, ...excluded.flatMap((x) => ["--exclude-agent", x])]);
   const next = p.status === 0 ? p.stdout.trim().split("\n").pop()!.trim() : "";
-  if (!/(^|\s)-a \S/.test(next)) { log(`no other reviewer to retry with: ${(p.stderr ?? "").trim()}`); return undefined; }
+  if (!/(^|\s)-a \S/.test(next)) {
+    log(`no other reviewer to retry with (pick exit ${p.status}): ${(p.stderr ?? "").trim()}${p.stdout?.trim() ? `; output: ${p.stdout.trim()}` : ""}`);
+    return undefined;
+  }
   let n = 1;
   while (existsSync(`${O}.try${n}.done`)) n++;
   const T = `${O}.try${n}`, moved = TRY_FILES.filter((s) => existsSync(O + s));
@@ -955,6 +945,7 @@ function retryReview(j: Job, done: string): string | undefined {
     log(`the retry with ${next} did not start (exit ${a.status}): ${(a.stderr ?? "").trim()}`);
     return undefined;
   }
+  if (stem) writeFileSync(`${join(dirname(O), stem)}.pick`, `${next}\n`);
   if (j.parent) {
     const why = done.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
     notify(j.parent, `[HERDR-AGENT RETRY] ${j.title} ${j.agent} ${readableDeniedField(why)} → ${m("retrying with", "refazendo com")} ${next} `
