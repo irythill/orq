@@ -8,8 +8,13 @@
 // with similar words (token overlap, see similar()).
 // .invalid.log: findings the conductor judged wrong (`orq rounds <ID> --invalid`), "<review prefix> <n> <iso> <why>"
 // per line, n = the finding's place in parseFindings() order (1-based); they count against the reviewer in orq stats.
-import { appendFileSync, readdirSync, readFileSync, statSync } from "node:fs";
+// Fronts: an issue split into batches has one implementer session per front, impl-<front>.id, with its own .rounds-<session>
+// counter. The limit and the alert look only at open fronts: one whose work landed (merged) or that nobody touched since a
+// newer front started (superseded) no longer counts, nor do its reviews.
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { gh } from "./ci.js";
 
 export type Level = "ok" | "warn" | "stop";
 export interface Finding { round: number; severity: string; file: string; title: string }
@@ -19,7 +24,12 @@ export interface Metrics {
   issue: string; rounds: number; max: number; secs: number; perRound: RoundTime[];
   findings: number; repeats: Repeat[]; level: Level; reasons: Reason[];
   followups?: Record<string, number>; // -R follow-ups per reason; only "review" counts in `rounds`
+  fronts?: Front[]; // when the folder has implementer sessions; `rounds` is then the highest of the open ones
 }
+export type FrontState = "open" | "merged" | "superseded";
+/** One implementer line of work (impl-<name>, its sessions and reviews). start/last are epoch ms; start is unknown without
+ *  impl-<name>.md or a logged follow-up. */
+export interface Front { name: string; rounds: number; followups: Record<string, number>; state: FrontState; start?: number; last: number }
 /** Why the level is not ok: a code plus numbers, translated where it is shown (orq rounds), kept as is in --json. */
 export interface Reason { code: "over_max" | "at_max" | "same_finding" | "repeated" | "fresh" | "slow"; n: number; max?: number; rounds?: number[] }
 export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number }
@@ -139,15 +149,87 @@ export function metrics(issue: string, f: Facts): Metrics {
   return { issue, rounds: f.rounds, max: f.max, secs: f.secs, perRound: f.perRound, findings: f.findings.length, repeats: reps, level, reasons };
 }
 
-/** Rounds of an issue folder: the highest .rounds-<session> counter or fix-<n>.md. Shared by `orq rounds` and the -F gate. */
-export function countRounds(dir: string, names: string[]): number {
-  let n = 0;
-  for (const f of names) {
-    const fx = /^fix-(\d+)\.md$/.exec(f);
-    if (fx) n = Math.max(n, Number(fx[1]));
-    else if (f.startsWith(".rounds-") && !f.endsWith(".log")) n = Math.max(n, Number(read(join(dir, f))) || 0);
+/** Rounds of an issue folder: the highest counter of an open front; with no front (no .rounds-* file), the highest
+ *  fix-<n>.md. Shared by `orq rounds` and the -F gate. */
+export function countRounds(dir: string, names: string[], merged?: (front: string) => boolean): number {
+  const fs = fronts(dir, names, merged);
+  if (fs.length) return Math.max(0, ...fs.filter((f) => f.state === "open").map((f) => f.rounds));
+  return Math.max(0, ...names.map((f) => Number(/^fix-(\d+)\.md$/.exec(f)?.[1] ?? 0)));
+}
+
+/** review-<x>[-<n>|-<n>b|-b].out.md → the front it reviews: x itself when it is a front, else x without the round suffix. */
+export function frontOfReview(file: string, names: Set<string>): string | undefined {
+  const x = /^review-(.+)\.out\.md$/.exec(file)?.[1];
+  if (!x) return undefined;
+  if (names.has(x)) return x;
+  const y = x.replace(/-(\d+[a-z]?|[a-z]|final)$/, "");
+  return names.has(y) ? y : undefined;
+}
+
+/** The fronts of an issue folder, from its .rounds-<session> files: a session is named by the impl-<name>.id holding it,
+ *  else by the prefix its log names. Sessions of one name (a replaced implementer) are one front. `merged(name)` is only
+ *  asked about fronts still open after the superseded check (it may run git). */
+export function fronts(dir: string, names: string[], merged?: (front: string) => boolean): Front[] {
+  const mt = (n: string) => { try { return statSync(join(dir, n)).mtimeMs; } catch { return 0; } };
+  const owner = new Map<string, string>();
+  for (const n of names) { const f = /^impl-(.+)\.id$/.exec(n)?.[1], s = f && read(join(dir, n)).trim(); if (f && s) owner.set(s, f); }
+  const by = new Map<string, Front>();
+  for (const s of new Set(names.map((n) => /^\.rounds-(.+?)(?:\.log)?$/.exec(n)?.[1]).filter((s): s is string => !!s))) {
+    const log = read(join(dir, `.rounds-${s}.log`)).split("\n").map((l) => l.split(" ")).filter((l) => l[1]);
+    const name = owner.get(s) ?? log.at(-1)?.[2]?.replace(/^impl-/, "") ?? s.slice(0, 8);
+    const f = by.get(name) ?? { name, rounds: 0, followups: {}, state: "open" as FrontState, last: 0 };
+    f.rounds = Math.max(f.rounds, Number(read(join(dir, `.rounds-${s}`))) || 0);
+    const ts = log.map((l) => Date.parse(l[0])).filter((t) => !Number.isNaN(t));
+    for (const l of log) f.followups[l[1]] = (f.followups[l[1]] ?? 0) + 1;
+    if (ts.length) f.start = Math.min(f.start ?? Infinity, ...ts);
+    f.last = Math.max(f.last, mt(`.rounds-${s}`), mt(`.rounds-${s}.log`), ...ts);
+    by.set(name, f);
   }
-  return n;
+  const known = new Set(by.keys());
+  for (const n of names) {
+    const own = [...known].find((f) => n.startsWith(`impl-${f}.`) || n.startsWith(`verify-${f}.`)) ?? frontOfReview(n, known);
+    if (!own) continue;
+    const f = by.get(own)!;
+    f.last = Math.max(f.last, mt(n));
+    if (n === `impl-${own}.md`) f.start = Math.min(f.start ?? Infinity, mt(n));
+  }
+  const all = [...by.values()];
+  for (const f of all) {
+    if (all.some((g) => g !== f && g.start !== undefined && g.start > f.last)) f.state = "superseded";
+    else if (merged?.(f.name)) f.state = "merged";
+  }
+  return all;
+}
+
+const git = (cwd: string, ...a: string[]) => {
+  const r = spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8", timeout: 15_000 });
+  return r.status === 0 ? r.stdout.trim() : undefined;
+};
+
+/** Did front <name> of an issue folder land? Its worktree (impl-<name>.job.json) is clean and its head commit is on a remote
+ *  branch other than its own, or its content is already in the remote default branch (a squash), or gh has a merged PR of
+ *  its branch at that head. Local refs only, no fetch. With the worktree gone, the head of impl-<name>.refs is looked up
+ *  in the workspace's repos. */
+export function frontMerged(ws: string, dir: string, name: string): boolean {
+  let wt: string | undefined;
+  try { wt = String(JSON.parse(read(join(dir, `impl-${name}.job.json`))).dir ?? ""); } catch { /* no job file */ }
+  if (!wt || !existsSync(wt)) wt = undefined;
+  if (wt && git(wt, "status", "--porcelain") !== "") return false;
+  const head = (wt && git(wt, "rev-parse", "HEAD")) || /\bhead=([0-9a-f]{7,40})\b/.exec(read(join(dir, `impl-${name}.refs`)))?.[1];
+  if (!head) return false;
+  let repos: string[] = [];
+  try { repos = readdirSync(ws).map((d) => join(ws, d)).filter((d) => existsSync(join(d, ".git"))); } catch { /* no workspace */ }
+  const repo = wt ?? repos.find((r) => git(r, "cat-file", "-e", `${head}^{commit}`) !== undefined);
+  if (!repo) return false;
+  const branch = wt && git(wt, "symbolic-ref", "--short", "-q", "HEAD");
+  const holders = (git(repo, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes") ?? "").split("\n")
+    .filter((r) => r && !r.endsWith("/HEAD") && !(branch && r.endsWith(`/${branch}`)));
+  if (holders.length) return true;
+  const base = git(repo, "symbolic-ref", "-q", "refs/remotes/origin/HEAD"), tree = base && git(repo, "rev-parse", `${base}^{tree}`);
+  if (tree && git(repo, "merge-tree", "--write-tree", base, head) === tree) return true;
+  if (!branch) return false;
+  const pr = gh(repo, ["pr", "list", "--head", branch, "--state", "merged", "--json", "headRefOid", "--limit", "5"]);
+  try { return pr.status === 0 && (JSON.parse(pr.stdout) as { headRefOid?: string }[]).some((p) => p.headRefOid === head); } catch { return false; }
 }
 
 /** Follow-ups per reason (review|verify|unblock|external) from the .rounds-<session>.log files `orq agent -R` appends to. */
@@ -160,8 +242,9 @@ export function roundReasons(dir: string, names: string[]): Record<string, numbe
   return out;
 }
 
-/** The impure part: read .orquestra/<issue>/. undefined when the issue has no fix or review files at all. */
-export function collectRounds(ws: string, issue: string, max: number): Metrics | undefined {
+/** The impure part: read .orquestra/<issue>/. undefined when the issue has no fix or review files at all.
+ *  gitMerged: also retire fronts whose work landed (frontMerged, runs git and maybe gh); without it only superseded ones. */
+export function collectRounds(ws: string, issue: string, max: number, gitMerged = false): Metrics | undefined {
   const dir = join(ws, ".orquestra", issue);
   let names: string[];
   try { names = readdirSync(dir); } catch { return undefined; }
@@ -177,7 +260,10 @@ export function collectRounds(ws: string, issue: string, max: number): Metrics |
     if (rv) reviews.set(k, [...(reviews.get(k) ?? []), n]);
   }
   if (!reviews.size && !fixes.size) return undefined;
-  const rounds = countRounds(dir, names);
+  const fs = fronts(dir, names, gitMerged ? (f) => frontMerged(ws, dir, f) : undefined);
+  const closed = new Set(fs.filter((f) => f.state !== "open").map((f) => f.name)), known = new Set(fs.map((f) => f.name));
+  for (const [k, rs] of reviews) reviews.set(k, rs.filter((n) => !closed.has(frontOfReview(n, known) ?? "")));
+  const rounds = fs.length ? Math.max(0, ...fs.filter((f) => f.state === "open").map((f) => f.rounds)) : countRounds(dir, names);
   const all = names.filter((n) => !n.startsWith(".") && !/^(diagnosis|watchdog)-/.test(n)).map(mt), t0 = Math.min(...all), t1 = Math.max(...all);
   // Round k runs from fix-k.md (round 0: the oldest file) to the next fix, the last one to the newest file.
   const starts = [t0, ...Array.from({ length: rounds }, (_, i) => fixes.get(i + 1) ?? NaN)];
@@ -188,7 +274,7 @@ export function collectRounds(ws: string, issue: string, max: number): Metrics |
   const findings = [...reviews].flatMap(([k, fs]) => fs.flatMap((n) => parseFindings(read(join(dir, n)), k)));
   const x = metrics(issue, { rounds, max, perRound, findings, secs: Math.round((t1 - t0) / 1000) });
   const fu = roundReasons(dir, names);
-  return Object.keys(fu).length ? { ...x, followups: fu } : x;
+  return { ...x, ...(Object.keys(fu).length ? { followups: fu } : {}), ...(fs.length ? { fronts: fs } : {}) };
 }
 
 export const INVALID_LOG = ".invalid.log";
@@ -217,7 +303,7 @@ export function markInvalid(dir: string, review: string, ns: number[], why = "")
 /** Cheap change signature of an issue folder (names + mtimes, no reads) for caching collectRounds between redraws. */
 export function roundsSig(ws: string, issue: string): string {
   const dir = join(ws, ".orquestra", issue);
-  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review-.+\.out\.md|\.rounds-.+)$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
+  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review-.+\.out\.md|\.rounds-.+|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
 }
 
 /** Board marker: "r2/2 ⚠", "r3/2 ✗"; just "r1/2" when ok. */

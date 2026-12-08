@@ -13,6 +13,12 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 - The `/issue` playbook has a `trivial` level that the conductor does itself instead of dispatching a child: queries and
   investigation, a one-off data-fix script with a dry run, tracker comments, config tweaks (#224, stage 1).
 
+### Fixed
+- `orq rounds` counts rounds per front (each implementer session of a split issue) and shows them; a front that was
+  merged, or that nobody touched since a newer front started, no longer counts towards `max_rounds` or the alert, nor do
+  its reviews. `--diagnose` tells the watchdog the fronts and their state, so it stops recommending a split that was
+  already done, and the `orq agent -R -F` gate uses the same count (#42).
+
 ## [0.17.0] — 2026-12-05
 
 ### Added

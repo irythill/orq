@@ -12,7 +12,7 @@ import { getPath, loadConfig } from "../config.js";
 import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagnose.js";
 import { m } from "../i18n.js";
 import { expand } from "../paths.js";
-import { collectRounds, mark, markInvalid, type Metrics, parseFindings, type Reason } from "../rounds.js";
+import { collectRounds, type FrontState, mark, markInvalid, type Metrics, parseFindings, type Reason } from "../rounds.js";
 import { alive } from "../lock.js";
 import { wait } from "./wait.js";
 
@@ -34,6 +34,8 @@ const why = (r: Reason) => ({
   slow: m(`round ${r.rounds?.join(", ")} much slower than the others`, `rodada ${r.rounds?.join(", ")} bem mais lenta que as outras`),
 })[r.code];
 
+const state = (s: FrontState) => ({ open: m("open", "aberta"), merged: m("merged", "mergeada"), superseded: m("superseded by a newer front", "substituída por uma frente mais nova") })[s];
+
 export async function rounds(argv: string[]): Promise<number> {
   let ws: string | undefined, id: string | undefined, json = false, diagnose = false, invalid: string | undefined, note = "";
   const nums: number[] = [];
@@ -51,7 +53,7 @@ export async function rounds(argv: string[]): Promise<number> {
   ws ??= (getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd();
   if (invalid) return invalidate(join(ws, ".orquestra", id), invalid, nums, note);
   const { cfg } = loadConfig(ws); // the workspace's own policy.max_rounds
-  const x = collectRounds(ws, id, Number(getPath(cfg, "policy.max_rounds") ?? 2));
+  const x = collectRounds(ws, id, Number(getPath(cfg, "policy.max_rounds") ?? 2), true);
   if (!x) { console.error(m(`no rounds recorded for ${id} in ${ws}/.orquestra`, `nenhuma rodada registrada para ${id} em ${ws}/.orquestra`)); return 1; }
   if (diagnose) return diagnoseIssue(ws, id, x);
   if (json) { console.log(JSON.stringify(x, null, 2)); return 0; }
@@ -59,6 +61,8 @@ export async function rounds(argv: string[]): Promise<number> {
   console.log(m(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews`,
     `rodadas ${x.rounds} de no máx. ${x.max}; tempo total ${dur(x.secs)}; ${x.findings} achado(s) nas revisões`));
   if (x.followups) console.log(m("follow-ups (only review counts): ", "follow-ups (só review conta): ") + Object.entries(x.followups).map(([k, n]) => `${k} ${n}`).join(", "));
+  if (x.fronts?.length) console.log(m("fronts (only open ones count):", "frentes (só as abertas contam):"));
+  for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
   for (const r of x.perRound) console.log(`  ${r.round === 0 ? m("impl + review", "impl + revisão") : m(`fix ${r.round} + review`, `fix ${r.round} + revisão`)}: ${dur(r.secs)}`);
   if (x.repeats.length) console.log(m("repeated findings:", "achados repetidos:"));
   for (const r of x.repeats) console.log(`  [${m("rounds", "rodadas")} ${r.rounds.join(",")}] ${r.title.slice(0, 100)}`);
@@ -100,7 +104,7 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
     const pid = Number(readFileSync(join(dir, n), "utf8"));
     if (pid && alive(pid)) { console.error(m(`a watchdog for ${id} is still running (${n}, pid ${pid}); wait for it or stop it first`, `um watchdog de ${id} ainda está rodando (${n}, pid ${pid}); espere ou encerre antes`)); return 1; }
   }
-  const ev = evidence(dir);
+  const ev = evidence(dir, new Set(x.fronts?.filter((f) => f.state !== "open").map((f) => f.name)), new Set(x.fronts?.map((f) => f.name)));
   writeFileSync(`${prefix}.md`, buildPrompt(x, ev.fixes, ev.reviews));
   // A failed watchdog (e.g. a model catalog timeout) gets one retry with the next candidate, never the same agent.
   const excluded: string[] = [];
