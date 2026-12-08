@@ -77,6 +77,12 @@ review_retry = 1                         # a headless review that ends without a
 review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
 review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
+[policy.review]
+rule = "other-vendor"                    # cross-vendor rule; old `policy.review = "any"` configs still work
+second = "never"                         # never | auto | always; `orq pick review --count auto` opts into this policy
+levels = ["heavy"]                       # levels that trigger a second review in auto mode
+min_lines = 400                          # changed lines (added + deleted) that trigger it when the level does not
+max_scarcity = 0.5                       # auto mode skips the second review above this account scarcity
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
 tokens   = 0.45                          # did it spend little? (weighted tokens when available; otherwise new tokens per approved delivery)

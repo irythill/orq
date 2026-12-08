@@ -1,6 +1,6 @@
 // Watchdog layer 1: per-issue round metrics from the files already in .orquestra/<ID>/, no LLM and no extra recording.
 //   fix-<n>.md                    the blockers sent to the implementer in fix round n (its mtime = the round started)
-//   review-<repo>.out.md          the first review (round 0);  review-<repo>-<n>.out.md  the review after fix round n
+//   review-<repo>.out.md / review2-<repo>.out.md          round 0; -<n>.out.md after fix round n
 // Rounds = highest fix-<n> (or the .rounds-<session> counter `orq agent -R` keeps). Findings are the tagged list items
 // of each review ("- [blocker] src/a.ts:10 title", or a leading bold severity word in PT/EN: "1. **Bloqueante** — ...",
 // "- **Sugestão — `a.ts:7–8`:** ..."; "**Critério 1**" is not one). Files may be markdown links; a ".worktrees/<dir>/" prefix is
@@ -160,9 +160,9 @@ export function countRounds(dir: string, names: string[], merged?: (front: strin
   return Math.max(0, ...names.map((f) => Number(/^fix-(\d+)\.md$/.exec(f)?.[1] ?? 0)));
 }
 
-/** review-<x>[-<n>|-<n>b|-b].out.md → the front it reviews: x itself when it is a front, else x without the round suffix. */
+/** review[-2]-<x>[-<n>|-<n>b|-b].out.md → the front it reviews. */
 export function frontOfReview(file: string, names: Set<string>): string | undefined {
-  const x = /^review-(.+)\.out\.md$/.exec(file)?.[1];
+  const x = /^review2?-(.+)\.out\.md$/.exec(file)?.[1];
   if (!x) return undefined;
   if (names.has(x)) return x;
   const y = x.replace(/-(\d+[a-z]?|[a-z]|final)$/, "");
@@ -259,7 +259,7 @@ export function collectRounds(ws: string, issue: string, max: number, gitMerged 
   }
   for (const n of names) {
     // A trailing -<n> is a round only when fix-<n>.md exists; otherwise it is part of the repo name (round 0).
-    const rv = /^review-(.+?)(?:-(\d+))?\.out\.md$/.exec(n), k = rv && rv[2] !== undefined && fixes.has(Number(rv[2])) ? Number(rv[2]) : 0;
+    const rv = /^review2?-(.+?)(?:-(\d+))?\.out\.md$/.exec(n), k = rv && rv[2] !== undefined && fixes.has(Number(rv[2])) ? Number(rv[2]) : 0;
     if (rv) reviews.set(k, [...(reviews.get(k) ?? []), n]);
   }
   if (!reviews.size && !fixes.size) return undefined;
@@ -349,7 +349,7 @@ export function markInvalid(dir: string, review: string, ns: number[], why = "")
 /** Cheap change signature of an issue folder (names + mtimes, no reads) for caching collectRounds between redraws. */
 export function roundsSig(ws: string, issue: string): string {
   const dir = join(ws, ".orquestra", issue);
-  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review-.+\.out\.md|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
+  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review2?-.+\.out\.md|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
 }
 
 /** Board marker: "r2/2 ⚠", "r3/2 ✗"; just "r1/2" when ok. */

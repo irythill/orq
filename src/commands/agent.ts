@@ -494,9 +494,9 @@ function runLive(O: string, pid: number): boolean {
   } catch { return false; }
 }
 
-/** review-<repo>, its rounds (-<n>) and redos (-<n>b, -b) share one stem: one live reviewer per repo per issue. */
+/** Each reviewer prefix, its rounds and redos share a stem; first and second reviewers can run together. */
 export const reviewStem = (name: string): string | undefined =>
-  /^review-/.test(name) ? name.replace(/-(\d+[a-z]?|[a-z])$/, "") : undefined;
+  /^review2?-/.test(name) ? name.replace(/-(\d+[a-z]?|[a-z])$/, "") : undefined;
 
 /** A live review run in the same issue folder on the same repo as prefix O, by its prefix name. */
 function liveSiblingReview(O: string): string | undefined {
@@ -939,9 +939,19 @@ function retryReview(j: Job, done: string): string | undefined {
   if (r.conductor) env.ORQ_CONDUCTOR_AGENT = r.conductor;
   const orq = (args: string[], extra: NodeJS.ProcessEnv = {}) =>
     spawnSync(process.execPath, [CLI, ...args], { cwd: r.cwd, env: { ...env, ...extra }, encoding: "utf8", timeout: 120_000 });
-  const p = orq(["pick", ...r.pick, ...r.tried.flatMap((x) => ["--exclude-agent", x])]);
+  const stem = reviewStem(basename(O));
+  const siblingStem = stem?.startsWith("review2-") ? `review-${stem.slice("review2-".length)}`
+    : stem?.startsWith("review-") ? `review2-${stem.slice("review-".length)}` : undefined;
+  let siblingPick = "";
+  if (siblingStem) { try { siblingPick = readFileSync(`${join(dirname(O), siblingStem)}.pick`, "utf8"); } catch { /* no sibling pick */ } }
+  const siblingAgent = /(?:^|\s)-a\s+(\S+)/.exec(siblingPick)?.[1];
+  const excluded = [...new Set([...r.tried, ...(siblingAgent ? [siblingAgent] : [])])];
+  const p = orq(["pick", ...r.pick, ...excluded.flatMap((x) => ["--exclude-agent", x])]);
   const next = p.status === 0 ? p.stdout.trim().split("\n").pop()!.trim() : "";
-  if (!/(^|\s)-a \S/.test(next)) { log(`no other reviewer to retry with: ${(p.stderr ?? "").trim()}`); return undefined; }
+  if (!/(^|\s)-a \S/.test(next)) {
+    log(`no other reviewer to retry with (pick exit ${p.status}): ${(p.stderr ?? "").trim()}${p.stdout?.trim() ? `; output: ${p.stdout.trim()}` : ""}`);
+    return undefined;
+  }
   let n = 1;
   while (existsSync(`${O}.try${n}.done`)) n++;
   const T = `${O}.try${n}`, moved = TRY_FILES.filter((s) => existsSync(O + s));
@@ -955,6 +965,7 @@ function retryReview(j: Job, done: string): string | undefined {
     log(`the retry with ${next} did not start (exit ${a.status}): ${(a.stderr ?? "").trim()}`);
     return undefined;
   }
+  if (stem) writeFileSync(`${join(dirname(O), stem)}.pick`, `${next}\n`);
   if (j.parent) {
     const why = done.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
     notify(j.parent, `[HERDR-AGENT RETRY] ${j.title} ${j.agent} ${readableDeniedField(why)} → ${m("retrying with", "refazendo com")} ${next} `

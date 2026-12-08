@@ -39,6 +39,28 @@ orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implem
 `orq block` aceita nomes de agentes e de contas/cotas configurados. Se `orq stats` não encontrar `.orquestra/` no
 workspace escolhido, ele encerra com uma dica dos workspaces recentes que têm execuções; passe um deles com `-w`.
 
+## Segundo revisor
+
+`orq pick review --count 1` mantém o comportamento atual de uma revisão. `--count auto` segue `[policy.review]`;
+`--count 2` solicita um segundo revisor independentemente da política. Os dois picks imprimem uma linha de argumentos
+para o runner, na ordem de despacho. O segundo revisor exclui o implementador e o primeiro revisor, prefere um terceiro
+fornecedor e depois tenta um modelo diferente. Se nenhum segundo revisor for elegível, o comando mantém o primeiro pick
+e informa o motivo.
+
+```toml
+[policy.review]
+second = "auto"       # never | auto | always (padrão: never)
+levels = ["heavy"]
+min_lines = 400       # linhas adicionadas + removidas desde --base
+max_scarcity = 0.5    # no modo auto, pula um segundo revisor acima desta escassez
+```
+
+No modo auto, um nível configurado ou um diff com pelo menos `min_lines` aciona o segundo pick. O limite de escassez
+vale apenas para essa escolha automática da política; `--count 2` ignora o limite de escassez. Informe
+`--base <ref> -d <worktree>` para medir o diff; sem uma base mensurável, só o nível pode acionar a segunda revisão.
+`--explain` mostra a decisão e os candidatos do segundo pick. `orq stats` (e só `orq stats --second-reviewer [--json]`) resume pares com veredito e achados graves
+levantados apenas pelo segundo revisor.
+
 ## Guarda em execução: loops, orçamento e tokens descontrolados
 
 O `orq pick` só julga uma execução depois que ela termina. Enquanto ela roda, o runner a acompanha: a cada 30 s lê o

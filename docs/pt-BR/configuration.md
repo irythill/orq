@@ -77,6 +77,12 @@ review_retry = 1                         # review headless que termina sem vered
 review_fail_streak = 2                   # revisor (agente + modelo) cujas últimas N reviews falharam sai do `orq pick review`
 review_fail_hours = 24                   # … contando só as reviews das últimas N horas, a não ser que ninguém mais possa revisar
 # [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25
+[policy.review]
+rule = "other-vendor"                    # regra entre fornecedores; configs antigas com `policy.review = "any"` continuam funcionando
+second = "never"                         # never | auto | always; `orq pick review --count auto` ativa esta política
+levels = ["heavy"]                       # níveis que acionam uma segunda revisão no modo auto
+min_lines = 400                          # linhas alteradas (adicionadas + removidas) que acionam quando o nível não aciona
+max_scarcity = 0.5                       # no modo auto, pula a segunda revisão acima desta escassez da conta
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
 tokens   = 0.45                          # gastou pouco? (tokens ponderados quando disponíveis; senão, novos por entrega aprovada)
