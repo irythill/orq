@@ -9,7 +9,7 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ### Adicionado
 - `orq pick review --count auto|1|2` pode imprimir um segundo pick de revisor, guiado pelos níveis, tamanho do diff e
   escassez da conta em `[policy.review]`; `orq stats` informa pares com veredito e achados graves encontrados só pelo
-  segundo revisor (#168).
+  segundo revisor (`--second-reviewer [--json]` só para essa tabela; o placar em `--json` não muda) (#168).
 
 ## [0.18.0] — 2026-12-08
 

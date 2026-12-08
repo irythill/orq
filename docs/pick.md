@@ -57,7 +57,7 @@ max_scarcity = 0.5    # auto mode skips a second reviewer above this scarcity
 In auto mode, a configured level or a diff at least `min_lines` triggers the second pick. The scarcity gate applies
 only to that policy-driven auto choice; explicit `--count 2` bypasses the scarcity gate. Pass
 `--base <ref> -d <worktree>` to measure the diff; without a measurable base, only the level trigger can apply.
-`--explain` shows the decision and the second pick's candidate list. `orq stats` summarizes paired verdicts and
+`--explain` shows the decision and the second pick's candidate list. `orq stats` (and `orq stats --second-reviewer [--json]` alone) summarizes paired verdicts and
 heavy findings raised only by the second reviewer.
 
 ## Runtime guard: loops, budget and runaway tokens

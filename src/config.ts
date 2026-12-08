@@ -77,6 +77,12 @@ export function loadFile(path: string): Obj {
   }
 }
 
+/** A legacy `policy.review = "<rule>"` reads as `[policy.review] rule = "<rule>"`, so it merges with a table in another layer. */
+export function legacyReview(layer: Obj): Obj {
+  const p = layer.policy;
+  return isObj(p) && typeof p.review === "string" ? { ...layer, policy: { ...p, review: { rule: p.review } } } : layer;
+}
+
 const firstFile = (...c: (string | undefined)[]) => c.find((f) => f && existsSync(f));
 
 export function findWorkspace(start: string): { root?: string; file?: string } {
@@ -97,7 +103,7 @@ export function loadConfig(workspace?: string): Loaded {
   const files: string[] = [];
   for (const f of [user, ws.file]) {
     if (!f) continue;
-    cfg = merge(cfg, loadFile(f));
+    cfg = merge(cfg, legacyReview(loadFile(f)));
     files.push(f);
   }
   cfg = expandAll(cfg) as Obj;

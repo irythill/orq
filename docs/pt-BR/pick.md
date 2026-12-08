@@ -58,7 +58,7 @@ max_scarcity = 0.5    # no modo auto, pula um segundo revisor acima desta escass
 No modo auto, um nível configurado ou um diff com pelo menos `min_lines` aciona o segundo pick. O limite de escassez
 vale apenas para essa escolha automática da política; `--count 2` ignora o limite de escassez. Informe
 `--base <ref> -d <worktree>` para medir o diff; sem uma base mensurável, só o nível pode acionar a segunda revisão.
-`--explain` mostra a decisão e os candidatos do segundo pick. `orq stats` resume pares com veredito e achados graves
+`--explain` mostra a decisão e os candidatos do segundo pick. `orq stats` (e só `orq stats --second-reviewer [--json]`) resume pares com veredito e achados graves
 levantados apenas pelo segundo revisor.
 
 ## Guarda em execução: loops, orçamento e tokens descontrolados

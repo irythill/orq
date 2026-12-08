@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isCommitBase, missingBinary } from "../agents.js";
-import { loadConfig, type Obj } from "../config.js";
+import { DEFAULTS, loadConfig, merge, type Obj } from "../config.js";
 import { m } from "../i18n.js";
 import { asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose, pickSecondReview, secondReview, type PickInput, type ReviewCount } from "../pick.js";
 import { expand, stateDir } from "../paths.js";
@@ -44,8 +44,8 @@ export function diffLines(worktree: string, base: string | undefined): number | 
   }, 0);
 }
 
-const reviewPolicyOf = (policy: Obj): Obj => typeof policy.review === "object" && policy.review !== null && !Array.isArray(policy.review)
-  ? policy.review as Obj : { second: "never" };
+const reviewPolicyOf = (policy: Obj): Obj => merge((DEFAULTS.policy as Obj).review as Obj,
+  typeof policy.review === "object" && policy.review !== null && !Array.isArray(policy.review) ? policy.review as Obj : {});
 
 function explainCandidates(res: ReturnType<typeof choose>): void {
   for (const c of res.cands)

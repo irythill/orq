@@ -4367,16 +4367,25 @@ test("stats --json reports weighted tokens with workspace and agent overrides", 
   process.env.XDG_CONFIG_HOME = join(root, "cfg"); delete process.env.ORQ_CONFIG; console.log = (s: string) => output.push(s);
   try {
     assert.equal(stats(["-w", ws, "--json"]), 0);
-    const { agents, secondReviewer } = JSON.parse(output[0]);
-    const [row] = agents;
+    const [row] = JSON.parse(output[0]);
     assert.deepEqual([row.new, row.tot, row.wtok], [115, 1115, 335]);
-    assert.equal(secondReviewer, null);
   } finally {
     console.log = log;
     if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
     if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("config: a legacy policy.review string merges with a [policy.review] table in another layer", async () => {
+  const { DEFAULTS, legacyReview, merge } = await import("./config.js");
+  const { resolveRole } = await import("./roles.js");
+  const asString = merge(merge(DEFAULTS, legacyReview({ policy: { review: "any" } })), legacyReview({ policy: { review: { second: "auto" } } }));
+  assert.deepEqual(asString.policy && (asString.policy as Record<string, unknown>).review,
+    { rule: "any", second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
+  const asTable = merge(merge(DEFAULTS, legacyReview({ policy: { review: { min_lines: 50 } } })), legacyReview({ policy: { review: "any" } }));
+  assert.equal(((asTable.policy as Record<string, unknown>).review as Record<string, unknown>).min_lines, 50);
+  assert.equal(resolveRole({ ...asString, agents: { a: {} } }, "review").rule, "any");
 });
 
 test("stats: pairs second reviews and counts only valid, effective heavy findings absent from the first", async () => {
@@ -4411,9 +4420,9 @@ test("stats: pairs second reviews and counts only valid, effective heavy finding
     process.env.XDG_CONFIG_HOME = join(ws, "empty-config"); delete process.env.ORQ_CONFIG; console.log = (s: string) => printed.push(s);
     try {
       assert.equal(stats(["-w", ws, "--json"]), 0);
-      const json = JSON.parse(printed[0]);
-      assert.ok(Array.isArray(json.agents));
-      assert.equal(json.secondReviewer.onlySecondCatches, 1);
+      assert.ok(Array.isArray(JSON.parse(printed[0])));
+      assert.equal(stats(["-w", ws, "--json", "--second-reviewer"]), 0);
+      assert.equal(JSON.parse(printed[1]).onlySecondCatches, 1);
     } finally {
       console.log = log;
       if (oldConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = oldConfig;
