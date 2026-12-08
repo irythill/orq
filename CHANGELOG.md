@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- Trimmed redundant source comments and added comment guidance to implementer prompts (#84).
+
 ## [0.19.0] — 2026-12-08
 
 ### Added

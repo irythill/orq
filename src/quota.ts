@@ -1,20 +1,4 @@
-// Quota per agent/account, from the sources in the [quota] config section:
-//   "builtin"            claude: the account's usage (Anthropic OAuth usage endpoint, same login Claude Code uses)
-//                        codex:  the rate_limits Codex writes into its latest session file
-//                        antigravity: quota per model group from `agy -p /quota` (the keyring login agy keeps only
-//                                 identifies the account: src/keyring.ts, Secret Service, Keychain, Credential Manager)
-//                        opencode: the MiniMax Token Plan (/v1/token_plan/remains) with $MINIMAX_API_KEY or the key
-//                                 OpenCode keeps in its auth.json; $MINIMAX_API_HOST for the China region
-//                        copilot: premium requests left this month (`gh api /copilot_internal/user`; a monthly
-//                                 allowance, shown in the week slot)
-//   false                left out of the list entirely
-//   "none"               no collector: never skipped for quota; use `orq block` when it runs out
-//   { command = "..." }  any command printing lines "<name> 5h=NN% week=NN% [note]"
-// Output line (read by orq-pick and the board): "<name> 5h=NN% week=NN% [reset5h=epoch] [resetweek=epoch] [asof=epoch] [note]".
-//   -  = the plan has no such window (not limiting);  ? = no data (expired login, collector failed).
-//   reset5h/resetweek (epoch seconds, optional) sit between the windows and the note: whichever window's reset time
-//   the collector could read, when it's known. asof (epoch seconds): when the figures were read, on a line that is not
-//   a fresh reading (Codex's last session, a cached reading); orq pick weighs an old one less.
+/** Collects and formats quota readings from configured sources for `orq pick` and the board. */
 import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
@@ -34,8 +18,7 @@ export interface QuotaLine { name: string; five: Pct; week: Pct; reset5h?: numbe
 export type Source = "builtin" | "none" | false | { command: string };
 
 const show = (p: Pct) => (typeof p === "number" ? `${Math.floor(p)}%` : p);
-// reset5h/resetweek (epoch seconds) sit between the windows and the note: parseQuota/parseWindows only look at the
-// first three words, so old cached lines (no reset fields) and lines with them both parse the same way.
+// Keep reset fields after the first three words so existing quota parsers remain compatible.
 export const format = (q: QuotaLine) => `${q.name} 5h=${show(q.five)} week=${show(q.week)}`
   + (q.reset5h !== undefined ? ` reset5h=${q.reset5h}` : "") + (q.resetWeek !== undefined ? ` resetweek=${q.resetWeek}` : "")
   + (q.span5h !== undefined ? ` span5h=${q.span5h}` : "") + (q.spanWeek !== undefined ? ` spanweek=${q.spanWeek}` : "")
@@ -52,10 +35,7 @@ export function humanReset(epochSec: number, now = Date.now()): string {
   return `${m(en, pt)} ${hhmm}`;
 }
 
-// --- last good reading per account ----------------------------------------------------------------------------------
-// The usage endpoint rate-limits (HTTP 429) — often exactly when an account is busy or exhausted. Then the last good
-// reading beats "?": orq-pick must keep seeing an account at 100 %. Each window's figure holds until that window
-// resets (then it is 0 %); a window without a reset time is kept for up to 5 h.
+// Keep the last good reading through transient rate limits; expire each window at its reset.
 interface Cached { pct: Pct; resetsAt?: string }
 const KEEP_MS = 5 * 3600_000;
 const cacheFile = (name: string) => join(stateDir(), "quota", `${name}.json`);
@@ -65,8 +45,7 @@ const resetOf = (w: Cached): number | undefined => {
   return Number.isNaN(t) ? undefined : Math.floor(t / 1000);
 };
 
-// `acct` identifies the login behind a reading (antigravity: one login per machine, swapped by the user): a cache
-// written under another login must never stand in for this one.
+// A cached reading is only valid for the login that produced it.
 function remember(name: string, five: Cached, week: Cached, acct?: string, extra?: Record<string, unknown>): QuotaLine {
   try { writeAtomic(cacheFile(name), JSON.stringify({ five, week, at: Date.now(), ...(acct ? { acct } : {}), ...extra })); } catch { /* best effort */ }
   const r5 = resetOf(five), rw = resetOf(week);
@@ -193,10 +172,7 @@ export function codexQuota(): QuotaLine {
     + m(`from the last session, ${age} min ago`, `da última sessão, há ${age} min`) };
 }
 
-// --- antigravity ----------------------------------------------------------------------------------------------------
-// Antigravity meters quota per model group (Gemini; Claude and GPT), each with a 5-hour and a weekly window. Only agy's
-// own `/quota` sees every group (a direct Cloud Code call with the same login leaves the Gemini group out, and the old
-// per-model `fetchAvailableModels` figures stay at 0% used), so the collector runs `agy -p /quota` and reads its JSON.
+// Antigravity reports quota by model group; agy's `/quota` is the source that includes every group.
 /** A learned bucket for one model: % used, when it resets, and whether that is the weekly window (reset more than 6 h away). */
 export interface ModelBucket { used: number; resetsAt: string; week: boolean; learned?: boolean }
 /** One model group's pair of windows. */

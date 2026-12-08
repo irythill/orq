@@ -1,28 +1,4 @@
-// Picks agent, model, effort and account for a role (port of orq-pick, plus fixed roles).
-//   fixed role: the first agent of [agent, ...fallback] that passes the filters wins — no scoring, never swapped
-//               for an agent the user didn't list.
-//   auto role:  every (agent, model) pair that passes is scored (a level may list several models):
-//     quality * delivery + tokens * economy + speed * quickness − rotation * (picks in the last `window`)
-//     − scarcity * account scarcity + prefer (a watchdog from the opinion pool) + explore (fewer than `min_samples` runs, fading with n, none after
-//     `explore_streak` picks in a row) + looping * loop-free + hallucination * grounded (1 − the rates orq stats measures:
-//     looping for impl/fix/worker on its impl and fix rows; hallucination also for review/opinion/watchdog).
-//     Each axis is (prior·k + observed·n)/(k + n), k = min_samples. Economy compares weighted tokens per approved
-//     delivery when all passing candidates with token data have a split; otherwise every candidate uses new tokens.
-// Filters: --exclude-agent, orq block, a CLI that doesn't resolve on PATH, nobody reviews their own code (unless no other agent can),
-// a watchdog is neither the implementer nor the issue's reviewer (unless no other agent can), cross-vendor rule, a model for the role/level,
-// quota under the limits: policy.quota_week (95) on the weekly window, and on the 5h one policy.quota_5h per level
-// (simple 90, medium 85, heavy 80): a heavy task needs more room left to finish.
-// An agent's `headroom` (points) lowers both limits for it: that share of its accounts stays for the conductors.
-// An account whose quota reading says the login expired is skipped, with the fix command in the note.
-// Review cool-down: an (agent, model) whose latest review runs all failed (see coolingDown) is out while anyone else passes.
-// Scarcity: per account, pressure = the highest of (usage at the pace so far, used ÷ elapsed share, or the reading when it
-// can't be projected) ÷ that window's pick limit; × weights.shared on accounts shared with the conductors (agents.<name>.shared,
-// true or a list of accounts; default: the conductor's agent). scarcity = (min(pressure, 2) ÷ 2)², so it stays near 0 for
-// a quiet account and reaches 1 at twice the limit. An agent with several accounts takes the least scarce one.
-// A reading that isn't fresh (asof on its quota line: Codex's last session, a cached reading) is projected from when it
-// was taken, and its pressure fades toward 0.5 with a half-life of 6 h: what the account did since is unknown.
-// Second reviews are requested separately from this single-choice core: prefer a vendor outside the implementer and
-// first reviewer, then relax to a different model. Candidate scarcity is the selected account's measured scarcity.
+/** Selects an eligible agent, model, effort, and account for a role. */
 import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";

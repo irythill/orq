@@ -1,11 +1,4 @@
-// orq board — live orchestration board from orq's own state files (port of herdr-board; no /proc, systemd or jq):
-//   agents      <state>/agents/<unit>.json written by `orq agent --run` (alive = process.kill(pid, 0)), tree memory
-//               against the cap from the process table (ps, or CIM on Windows — sampled asynchronously)
-//   test queue  the "verify" lock (src/lock.ts)            conductors  .orquestra/<ID>/owner per workspace (orq claim)
-//   quota       `orq quota` lines cached in <state>/board/quota.txt, refreshed in the background every 5 min
-//   blocks      <state>/blocks.json (orq block)            scoreboard  src/stats.ts, last 7 days
-// Refreshes every --interval s on a TTY; otherwise (or with --once) prints once; --json for scripts.
-// Keys: q quits · r refreshes the quota · l language · t theme (ui.theme: gunmetal | chrome | lcd | terminal).
+/** Renders the live orchestration board from orq's state files and cached quota/CI data. */
 import { execFile, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { freemem, homedir, totalmem } from "node:os";
@@ -229,7 +222,6 @@ const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?
 const herdrAlive = (id: string) => new Promise<boolean>((res) =>
   execFile("herdr", ["agent", "get", id], { timeout: 5000, windowsHide: true }, (e) => res(!e)));
 
-// The board redraws every few seconds: reread an issue's reviews only when its folder changed.
 const roundsCache = new Map<string, { sig: string; x: Metrics | undefined }>();
 function cachedRounds(ws: string, id: string, max: number): Metrics | undefined {
   const key = `${ws}\0${id}\0${max}`, sig = roundsSig(ws, id), hit = roundsCache.get(key);
@@ -392,7 +384,6 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
 }
 
 // --- render -----------------------------------------------------------------------------------------------------
-// Palettes from the irythill SYNTH.DECK portfolio (as herdr-board): paper surface ink ink2 muted rule accent ok warn err.
 const PAL: Record<string, string[]> = {
   gunmetal: ["25;27;29", "36;39;41", "230;232;234", "172;174;176", "139;142;145", "83;86;89", "160;187;215", "160;187;215", "214;180;110", "224;120;110"],
   chrome: ["220;222;224", "237;238;240", "29;32;34", "59;61;64", "83;85;88", "150;152;155", "59;88;118", "59;88;118", "150;105;30", "165;55;45"],
