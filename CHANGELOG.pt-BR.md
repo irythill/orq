@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-08
+
 ### Alterado
 - Branches de issues usam `git.branch_prefix` configurável (vazio por padrão), e agentes filhos embutidos desativam servidores MCP configurados, exceto os listados em `policy.child_mcp` (#69).
 
