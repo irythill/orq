@@ -318,6 +318,7 @@ function expandWords(ws: string[], vars: Vars, optional: boolean): string[] {
 
 /** Template → argv. */
 export function expandTemplate(t: string, vars: Vars): string[] {
+  vars = { codex_mcp: [], copilot_mcp: [], ...vars };
   const words = tokenize(t), out: string[] = [];
   for (let i = 0; i < words.length;) {
     const g = words[i].group;
