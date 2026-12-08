@@ -569,6 +569,7 @@ function turn(file: string, kind: string, rest: string[]): number {
     } else if (kind === "opencode") {
       sid = rest[0];
       try { answer = readFileSync(rest[1], "utf8"); rmSync(rest[1], { force: true }); } catch { /* none */ }
+      // An older plugin passes no outcome: every end counts as a finished turn.
       outcome = rest[2] || "succeeded";
       if (outcome === "failed") {
         const err = (rest[3] || "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);

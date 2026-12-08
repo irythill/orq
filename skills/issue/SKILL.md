@@ -127,8 +127,9 @@ Write the prompt to `$WS/.orquestra/<ID>/impl-<repo>.md` (short: goal, acceptanc
 verification commands, "base: origin/<BASE>; don't rebase/merge other branches; local commits, no push; commit
 messages following <path of the repo's commit conventions, see step 7>").
 Always include:
-- In the implementer prompt: "comments: follow the repo's conventions; by default JSDoc on modules and important functions, inline only where the code is hard to follow; no comments that restate the code or narrate history".
 - **Repo checklist:** copy the repo's "Checklist" column from the workspace `ORQ.md`.
+- **Comments:** "follow the repo's conventions; by default JSDoc on modules and important functions, inline only where
+  the code is hard to follow; no comments that restate the code or narrate history".
 - **Decisions:** "end your final answer with a `## Decisions` section, at most 10 lines: what you chose and what you
   ruled out, trade-offs, and what you left out on purpose and why". The reviewer reads it (step 5), so a deliberate
   choice doesn't come back as a blocker.
