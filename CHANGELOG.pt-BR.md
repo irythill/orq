@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-08
+
 ### Adicionado
 - `orq agent -R --reason external`: uma rodada de fix para achados de um revisor fora do ciclo do `orq pick review`
   (uma ferramenta de revisão que o usuário roda, um bot de revisão no PR) fica registrada mas não conta para

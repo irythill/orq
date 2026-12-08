@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-08
+
 ### Added
 - `orq agent -R --reason external`: a fix round for findings from a reviewer outside the `orq pick review` cycle (a
   review tool the user runs, a review bot on the PR) is logged but doesn't count towards `policy.max_rounds`, so it no
