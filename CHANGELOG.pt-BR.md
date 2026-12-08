@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-08
+
 ### Adicionado
 - `orq pick review --count auto|1|2` pode imprimir um segundo pick de revisor, guiado pelos níveis, tamanho do diff e
   escassez da conta em `[policy.review]`; `orq stats` informa pares com veredito e achados graves encontrados só pelo
