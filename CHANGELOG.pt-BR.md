@@ -6,6 +6,23 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.18.0] — 2026-12-08
+
+### Adicionado
+- `orq rounds <ID> --severity <review> <n> <severidade> [--why <texto>]` registra a severidade efetiva escolhida pelo conductor para um achado; `--invalid` continua reservado aos achados julgados errados. A contagem por severidade exclui os achados inválidos da análise de repetição (#43).
+- `orq agent -R --reason external`: uma rodada de fix para achados de um revisor fora do ciclo do `orq pick review`
+  (uma ferramenta de revisão que o usuário roda, um bot de revisão no PR) fica registrada mas não conta para
+  `policy.max_rounds`, então não para mais o conductor no limite de rodadas (#223).
+- O playbook `/issue` tem um nível `trivial` que o próprio conductor faz em vez de despachar um filho: consultas e
+  investigação, um script avulso de correção de dados com simulação, comentários no tracker, ajustes de config (#224,
+  etapa 1).
+
+### Corrigido
+- `orq rounds` conta as rodadas por frente (cada sessão de implementador de uma issue dividida) e as mostra; uma frente
+  mergeada, ou que ninguém tocou desde que uma frente mais nova começou, deixa de contar para `max_rounds` e para o
+  alerta, assim como suas revisões. O `--diagnose` passa ao watchdog as frentes e o estado delas, e ele para de
+  recomendar uma divisão já feita; o bloqueio de `orq agent -R -F` usa a mesma contagem (#42).
+
 ## [0.17.0] — 2026-12-05
 
 ### Adicionado

@@ -2,8 +2,8 @@
 // Advisory only (read only agent, no edits). Its answer is kept in .orquestra/<ID>/diagnosis-<rounds>.md; `orq agent -R -F`
 // past policy.max_rounds needs that file for the current round count, newer than the latest fix/review file.
 import { readdirSync, readFileSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { countRounds, type Metrics, type Reason } from "./rounds.js";
+import { dirname, join } from "node:path";
+import { countRounds, frontMerged, frontOfReview, type Metrics, type Reason } from "./rounds.js";
 
 export const DIAG_CAP = 24000; // characters of fix/review text put in the prompt
 export const RECOMMENDATIONS = ["continue", "split", "change-implementer", "ask-user"] as const;
@@ -42,6 +42,11 @@ export function buildPrompt(x: Metrics, fixes: Doc[], reviews: Doc[], cap = DIAG
     ...x.perRound.map((r) => `- ${r.round === 0 ? "implementation + first review" : `fix ${r.round} + review`}: ${mins(r.secs)}`),
     ...(x.reasons.length ? [`- why the alert: ${x.reasons.map(reason).join("; ")}`] : []),
     ...(x.repeats.length ? [`- heavy findings that repeat:`, ...x.repeats.map((r) => `  - rounds ${r.rounds.join(",")}: ${r.file ? `${r.file} ` : ""}${r.title.slice(0, 160)}`)] : []),
+    ...(x.fronts?.length ? [
+      `- fronts (one implementer session each; rounds count per front, only open fronts count and only their reviews are below):`,
+      ...x.fronts.map((f) => `  - ${f.name}: ${f.rounds} fix round(s), ${f.state}${Object.keys(f.followups).length ? ` (follow-ups: ${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`),
+      ...(x.fronts.length > 1 ? [`  The issue is already split into these fronts: recommend split only if an open front itself is too big.`] : []),
+    ] : []),
     ``,
     `## What to decide`,
     `Look for the real cause, for example: reviewer and implementer disagree about the requirement or the style; the scope is too big for one`,
@@ -85,13 +90,15 @@ const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { re
 
 /** The impure part of the gate: the folder .orquestra/<ID>/ → verdict and the round count it was judged for. */
 export function gateFor(dir: string): { verdict: "ok" | "missing" | "stale"; rounds: number } {
-  const files = times(dir), rounds = countRounds(dir, files.map((f) => f.name)); // the same count `orq rounds` shows
+  // The same count `orq rounds` shows (merged fronts included out); the workspace is the folder above .orquestra/.
+  const ws = dirname(dirname(dir)), files = times(dir), rounds = countRounds(dir, files.map((f) => f.name), (f) => frontMerged(ws, dir, f));
   return { verdict: diagnosisGate(rounds, files), rounds };
 }
 
-/** fix-<n>.md and review-*.out.md of an issue folder, in round order, as documents for buildPrompt. */
-export function evidence(dir: string): { fixes: Doc[]; reviews: Doc[] } {
-  const names = times(dir).map((f) => f.name);
+/** fix-<n>.md and review-*.out.md of an issue folder, in round order, as documents for buildPrompt; reviews of the
+ *  `closed` fronts are left out. */
+export function evidence(dir: string, closed: Set<string> = new Set(), fronts: Set<string> = closed): { fixes: Doc[]; reviews: Doc[] } {
+  const names = times(dir).map((f) => f.name).filter((n) => !closed.has(frontOfReview(n, fronts) ?? ""));
   const fixes = names.filter((n) => /^fix-\d+\.md$/.test(n)).sort((a, b) => num(/(\d+)/, a)! - num(/(\d+)/, b)!);
   const rv = (n: string) => num(/-(\d+)\.out\.md$/, n) ?? 0;
   const reviews = names.filter((n) => /^review-.+\.out\.md$/.test(n)).sort((a, b) => rv(a) - rv(b) || a.localeCompare(b));

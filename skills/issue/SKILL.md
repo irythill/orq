@@ -5,8 +5,8 @@ description: Runs a Plane issue end to end by orchestrating coding agents in her
 
 # /issue <ID> — conductor playbook
 
-You are the **orchestrator**: you plan, dispatch, follow up and report. **Do not implement anything yourself** (it
-burns the conductor's model). Talk to the user in the user's language.
+You are the **orchestrator**: you plan, dispatch, follow up and report. **Do not implement an issue's code yourself** (it
+burns the conductor's model); a `trivial` task (step 2) you do yourself, since a child costs more than the task. Talk to the user in the user's language.
 
 **Ecosystem configuration:** in the folder named in your conductor instructions, read `ORQ.md` (legacy: `CLAUDE.md`). It defines
 the repositories and their groups (= herdr workspace or just a label, `-g`), **each repo's base branch**, verification commands,
@@ -71,6 +71,10 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
 
 ## 2. Classify
 One task per repo. Level:
+- **trivial** — you do it yourself, no child: no change to versioned repo code (or a few lines in one file with no new
+  business rule), no tests or cross-vendor review needed, and explaining it to a child would take longer than doing it.
+  E.g. queries and investigation, a one-off data-fix script (dry run first; production data still needs the user's OK),
+  tracker comments, config tweaks, running a command. Anything bigger goes to a child.
 - **simple** — CRUD, UI/text tweak, localized bug, 1–3 files.
 - **medium** — business rule, API↔front integration, several files.
 - **heavy** — architecture, data migration, hard/concurrency bug, security.
@@ -82,6 +86,8 @@ independent acceptance criteria.
   Plane (sub-issues or a checklist comment) before starting.
 - Scope too big mid-run (reviews hitting `policy.max_rounds`, repeated findings, the implementer asking to change
   scope): stop, split the remainder, don't force more rounds. `orq rounds <ID>` shows the alert; on warn/stop `orq rounds <ID> --diagnose` says why.
+  Each batch is a front: its own prefix `impl-<repo>-<batch>` and a fresh implementer session, so `orq rounds` counts
+  its rounds apart and drops a merged or abandoned front from the alert.
 
 ## 3. Pick agent and model: always `orq pick`, never by hand
 `orq pick` decides agent, model, effort and account (user config + delivery and token history + current quota +
@@ -193,8 +199,9 @@ instead of running tests by hand. `split=none` (a command with no report): `stat
 `$O/verify-<repo>.log` for them.
 `new>0` → follow-up with the failing tests, no review: write `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and add
 `--reason verify` to the `-R` call of step 6. `new=0` → review. A follow-up that only unblocks the child (files it
-couldn't fetch without network, a missing tool) uses `--reason unblock`. Only review rounds (the default `--reason
-review`) count towards `policy.max_rounds`.
+couldn't fetch without network, a missing tool) uses `--reason unblock`. A fix round for findings from a reviewer outside
+the `orq pick review` cycle (a review tool the user runs, a review bot on the PR) goes in `$O/external-fix-<n>.md` with
+`--reason external`. Only review rounds (the default `--reason review`) count towards `policy.max_rounds`.
 **Pre-existing failures get fixed too.** Any failure — tests listed as "already failing on origin/<BASE>", or a CI job
 (lint, biome, typecheck, shard, regression) failing on the PR or on the base — goes into a fix round on the issue's
 branch (separate `fix:`/`test:` commit naming the issue). Never close, move to In Review or call a PR done while
@@ -247,10 +254,12 @@ repo checklist.
 
 ## 6. Loop
 **Only `[blocker]` items open a round.** An item tagged blocker without `file:line` and a concrete failure, or that
-only restates a `## Decisions` choice, counts as a suggestion; when you downgrade one, say why in the Plane comment.
-A finding that is **wrong** (the code already does it, the file or function doesn't exist, it misreads the diff) — not
-merely downgraded — gets marked: `orq rounds <ID> --invalid review-<repo>[-<n>] <item> --why "<one line>"` (without
-`<item>` it lists the review's findings with the numbers to use). It counts against that reviewer in `orq pick`.
+only restates a `## Decisions` choice, counts as a suggestion. When you downgrade a blocker or promote a suggestion,
+record the effective severity with `orq rounds <ID> --severity review-<repo>[-<n>] <item> <severity> --why "<one line>"`
+and say why in the Plane comment. A finding that is **wrong** (the code already does it, the file or function doesn't
+exist, it misreads the diff) gets marked with `orq rounds <ID> --invalid review-<repo>[-<n>] <item> --why "<one line>"`
+(without `<item>` either command lists the review's findings with the numbers to use). `--invalid` means the finding is
+wrong; `--severity` means it is right but blocking or not. Invalid findings count against that reviewer in `orq pick`.
 No blockers left → APPROVED, even with suggestions.
 Blocking problems → write the list (blockers only) to `$O/fix-<n>.md` (always this name; reviews `$O/review-<repo>-<n>`, never `fix<n>-<repo>` or other variants — a later conductor counts rounds by these files) and continue the implementer's session (any agent):
 `orq agent $(orq pick fix --same $O/impl-<repo>.pick) -g <group> -t "<ID> fix<n> <repo>" -d $WT -o $O/impl-<repo> -R $(cat $O/impl-<repo>.id) -- $O/fix-<n>.md`.
@@ -274,7 +283,8 @@ Then a new `orq verify` (4b) and the **round review** (step 5 with these changes
   before that would break production, and say why it wasn't in the first review". Anything else is a suggestion. If a review
 still names something outside `fix-<n>.diff`, you do the matching — a finding is a blocker this round only if it is inside
 `fix-<n>.diff` or is a NOT RESOLVED item of `fix-<n>.md`; one you already decided on (fixed, rejected or downgraded) stays decided.
-**A finding outside the fix diff never opens a round by itself**, however serious: it goes to a "deferred" list in the
+**A finding outside the fix diff never opens a round by itself**, however serious (this is the `orq pick review` cycle;
+an external reviewer's finding follows the review bots rule and uses `--reason external`): it goes to a "deferred" list in the
 Plane comment (a follow-up issue). If it is a security or personal-data leak, stop and ask the user (fix in this branch
 or follow-up) instead of dispatching. `orq rounds <ID>` warns `fresh` when two fix rounds brought new heavy findings:
 the branch is too big — split, don't keep reviewing it whole. **Maximum: `orq config get policy.max_rounds` rounds** — `orq agent -R` refuses the next one (exit 4) and counts per session, so a renamed prefix doesn't reset it; on exit 4 stop and tell the user. With their OK run `orq rounds <ID> --diagnose` (a cheap independent agent, advisory: read its `RECOMMENDATION` — continue / split / change-implementer / ask-user — and tell the user), then `-F` (refused without a diagnosis newer than the last fix/review; `-F -F` skips that, only if the user says so); over it → `orq pick impl
@@ -302,8 +312,8 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
 - **Review bots on the PR**: `orq ci` reports the latest bot review and sends a notice for a new review on the head,
   including after `orq claim -r` via the recorded last owner. React to notices instead of polling. Treat it as one more
   input, not a new review cycle. Only a finding with
-  high severity, `file:line` and a concrete failure, not already decided in the rounds, goes into a fix round (it
-  counts towards `policy.max_rounds`); the rest goes into the Plane comment or a follow-up issue. Don't re-request the
+  high severity, `file:line` and a concrete failure, not already decided in the rounds, goes into a fix round
+  (`--reason external`: it doesn't count towards `policy.max_rounds`); the rest goes into the Plane comment or a follow-up issue. Don't re-request the
   bot's review to "get it clean".
 - **CI after every push:** the collector sends a notice for a red check, including after `orq claim -r` via the recorded
   last owner. React to notices instead of polling. Use `gh pr checks <n>` for details (no `--watch`).
