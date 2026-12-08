@@ -68,9 +68,11 @@ max_per_account = 2                      # an account already holding this many 
 reset_grace_min = 15                     # every window over the trigger resetting within this many minutes skips the move
 
 [git]
+branch_prefix = ""                      # issue branches: empty by default; e.g. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Branch/worktree name → issue ID, for `orq gc` and `orq ci` — default shown; regex, named group `issue` (else group 1)
 
 [policy]
+child_mcp = []                           # MCP server names children may use; built-in agents disable every other configured server
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
 review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
@@ -93,6 +95,15 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+`git.branch_prefix` applies to issue branch names. The default is empty; set a personal value such as `"me/"` to keep your
+branches distinct. Worktree directories use `<repo>-<lowercase-id>` regardless of the branch prefix. `git.issue_pattern`
+continues to find issue IDs in existing names, including legacy `plane-<id>` branches and worktrees.
+
+Built-in child agents start with no configured MCP servers enabled. Add server names to `policy.child_mcp` to let children
+use those servers; the names are read from each CLI's own MCP config. Claude already starts with strict, empty MCP config.
+This policy applies to built-in Codex, Copilot, and OpenCode launch templates; custom `agents.<name>.run` templates remain
+under the user's control.
 
 The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
 tables partially override the policy values; omitted keys keep the policy value.

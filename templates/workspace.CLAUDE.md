@@ -32,8 +32,8 @@ rules — read the repo's own before touching it. This file only holds the map a
 
 ## Branches
 - Work starts from an **updated `origin/<Base>`** (Base column) and comes back through a PR to the same base.
-- **Branch prefix:** `{{prefix, e.g. your-user/ — or empty}}` → one branch per issue `<prefix>plane-<lowercase-id>`.
-  Worktrees in `{{WORKSPACE}}/.worktrees/<repo>-plane-<id>`.
+- **Branch prefix:** read the developer's `git.branch_prefix` with `orq config get git.branch_prefix` (defaults to empty).
+  One branch per issue `<prefix><lowercase-id>`. Worktrees in `{{WORKSPACE}}/.worktrees/<repo>-<lowercase-id>`.
 - Commit/PR conventions live **in each repo** (`.claude|.agents/skills/commit-conventions`,
   `.github/pull_request_template.md`, `commitlint`) — don't copy them here; the `/issue` skill tells the implementer
   to follow them.

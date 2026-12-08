@@ -68,9 +68,11 @@ max_per_account = 2                      # conta que já tem esse tanto de condu
 reset_grace_min = 15                     # toda janela acima do gatilho renova dentro desses minutos → pula a mudança
 
 [git]
+branch_prefix = ""                      # branches de issues: vazio por padrão; ex. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Nome de branch/worktree → ID da issue, para `orq gc` e `orq ci` — padrão mostrado; regex, grupo nomeado `issue` (senão o grupo 1)
 
 [policy]
+child_mcp = []                           # nomes de servidores MCP permitidos nos filhos; agentes embutidos desativam os demais configurados
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
 review_retry = 1                         # review headless que termina sem veredito é refeita esse tanto de vezes por outro revisor, no mesmo prefixo (0 = desliga)
@@ -93,6 +95,15 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalidade para a conta que está acabando (ritmo vs reset, contra o limite do pick); 0 = desliga
 shared   = 1.50                          # conta dividida com os conductors conta o uso × isto
 ```
+
+`git.branch_prefix` é aplicado aos nomes das branches de issues. O padrão é vazio; defina um valor pessoal como `"me/"`
+para distinguir suas branches. Os diretórios das worktrees usam `<repo>-<id-em-minúsculas>`, independentemente do prefixo.
+`git.issue_pattern` continua encontrando IDs em nomes existentes, inclusive branches e worktrees legadas `plane-<id>`.
+
+Agentes filhos embutidos começam sem nenhum servidor MCP configurado habilitado. Adicione nomes a `policy.child_mcp` para
+permitir que os filhos usem esses servidores; os nomes são lidos da configuração MCP de cada CLI. Claude já inicia com uma
+configuração MCP estrita e vazia. Esta política se aplica aos modelos de inicialização embutidos de Codex, Copilot e
+OpenCode; modelos personalizados `agents.<name>.run` continuam sob controle do usuário.
 
 O eixo de economia usa `[policy.token_weights]` para estimar o custo relativo de cada tipo de token informado. As tabelas
 dos agentes sobrescrevem parcialmente os valores da política; chaves omitidas mantêm o valor da política.

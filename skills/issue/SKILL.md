@@ -142,12 +142,13 @@ Always include:
 Worktree with `git worktree add` (not `herdr worktree create`: that opens a separate herdr workspace per worktree, and
 children are grouped by the repo's `-g`).
 ```bash
-R=$WS/<repo>; BASE=<repo base>; B=<prefix>plane-<lowercase-id>; WT=$WS/.worktrees/<repo>-plane-<lowercase-id>
+R=$WS/<repo>; BASE=<repo base>; B="$(orq config get git.branch_prefix)<lowercase-id>"; WT=$WS/.worktrees/<repo>-<lowercase-id>
 O=$WS/.orquestra/<ID>
 git -C $R fetch origin $BASE
 git -C $R worktree add -b $B $WT origin/$BASE         # already exists? reuse $WT, don't recreate it
 git -C $WT log -1 --format='%h %s'                    # check HEAD == origin/$BASE before launching
 ```
+`git.branch_prefix` is optional and defaults to empty. Set it in your personal `config.toml` (for example, `branch_prefix = "me/"`) to add your own branch prefix; the worktree directory stays `<repo>-<lowercase-id>`.
 **Dependencies — NEVER install inside the worktree** (each `node_modules` is ~1 GB and tens of thousands of files;
 on a modest disk that saturates I/O and memory and freezes the machine). The worktree uses a **link** to the main
 repo's `node_modules`:
