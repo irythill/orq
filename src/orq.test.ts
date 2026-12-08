@@ -2650,6 +2650,12 @@ test("orq agent -R: policy.max_rounds is enforced per session, whatever the pref
   assert.equal(r.status, 4);
   assert.match(r.stderr, /round limit/);
   assert.equal(readFileSync(join(root, "o", ".rounds-S1"), "utf8"), "1");
+  // An external reviewer's fix round passes the limit (here it stops later, on the missing folder) and isn't counted.
+  const ext = ["agent", "-a", "claude", "-t", "t", "-d", join(root, "nope"), "-o", join(root, "o", "fix3"), "-R", "S1", "--reason", "external", "--", join(root, "p.md")];
+  const e = spawnSync(process.execPath, [CLI, ...ext], { env, cwd: root, encoding: "utf8" });
+  assert.equal(e.status, 2);
+  assert.doesNotMatch(e.stderr, /round limit/);
+  assert.equal(readFileSync(join(root, "o", ".rounds-S1"), "utf8"), "1");
   void run;
 });
 
@@ -2989,7 +2995,7 @@ test("rounds: follow-up reasons come from .rounds-<session>.log and the log neve
 
 test("agent: --reason is validated and only applies to -R", async () => {
   const { agent, ROUND_REASONS } = await import("./commands/agent.js");
-  assert.deepEqual(ROUND_REASONS, ["review", "verify", "unblock"]);
+  assert.deepEqual(ROUND_REASONS, ["review", "verify", "unblock", "external"]);
   assert.equal(await agent(["-a", "codex", "-t", "x", "-d", ".", "-o", "x", "--reason", "nope", "--", "p.md"]), 2);
   assert.equal(await agent(["-a", "codex", "-t", "x", "-d", ".", "-o", "x", "--reason", "verify", "--", "p.md"]), 2);
 });

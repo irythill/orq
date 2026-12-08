@@ -232,7 +232,7 @@ export function frontMerged(ws: string, dir: string, name: string): boolean {
   try { return pr.status === 0 && (JSON.parse(pr.stdout) as { headRefOid?: string }[]).some((p) => p.headRefOid === head); } catch { return false; }
 }
 
-/** Follow-ups per reason (review|verify|unblock) from the .rounds-<session>.log files `orq agent -R` appends to. */
+/** Follow-ups per reason (review|verify|unblock|external) from the .rounds-<session>.log files `orq agent -R` appends to. */
 export function roundReasons(dir: string, names: string[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const f of names) {

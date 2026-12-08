@@ -6,6 +6,14 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq agent -R --reason external`: uma rodada de fix para achados de um revisor fora do ciclo do `orq pick review`
+  (uma ferramenta de revisão que o usuário roda, um bot de revisão no PR) fica registrada mas não conta para
+  `policy.max_rounds`, então não para mais o conductor no limite de rodadas (#223).
+- O playbook `/issue` tem um nível `trivial` que o próprio conductor faz em vez de despachar um filho: consultas e
+  investigação, um script avulso de correção de dados com simulação, comentários no tracker, ajustes de config (#224,
+  etapa 1).
+
 ### Corrigido
 - `orq rounds` conta as rodadas por frente (cada sessão de implementador de uma issue dividida) e as mostra; uma frente
   mergeada, ou que ninguém tocou desde que uma frente mais nova começou, deixa de contar para `max_rounds` e para o
