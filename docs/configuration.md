@@ -100,10 +100,10 @@ shared   = 1.50                          # an account shared with the conductors
 branches distinct. Worktree directories use `<repo>-<lowercase-id>` regardless of the branch prefix. `git.issue_pattern`
 continues to find issue IDs in existing names, including legacy `plane-<id>` branches and worktrees.
 
-Built-in child agents start with no configured MCP servers enabled. Add server names to `policy.child_mcp` to let children
-use those servers; the names are read from each CLI's own MCP config. Claude already starts with strict, empty MCP config.
-This policy applies to built-in Codex, Copilot, and OpenCode launch templates; custom `agents.<name>.run` templates remain
-under the user's control.
+Codex, Copilot and OpenCode children start with none of the MCP servers in their CLI's own config enabled; add server
+names to `policy.child_mcp` to let children use them. Claude children always start with an empty MCP config
+(`--strict-mcp-config`), and Antigravity children still load their MCP config (#238). Custom `agents.<name>.run`
+templates remain under the user's control.
 
 The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
 tables partially override the policy values; omitted keys keep the policy value.

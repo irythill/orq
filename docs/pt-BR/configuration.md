@@ -100,10 +100,10 @@ shared   = 1.50                          # conta dividida com os conductors cont
 para distinguir suas branches. Os diretórios das worktrees usam `<repo>-<id-em-minúsculas>`, independentemente do prefixo.
 `git.issue_pattern` continua encontrando IDs em nomes existentes, inclusive branches e worktrees legadas `plane-<id>`.
 
-Agentes filhos embutidos começam sem nenhum servidor MCP configurado habilitado. Adicione nomes a `policy.child_mcp` para
-permitir que os filhos usem esses servidores; os nomes são lidos da configuração MCP de cada CLI. Claude já inicia com uma
-configuração MCP estrita e vazia. Esta política se aplica aos modelos de inicialização embutidos de Codex, Copilot e
-OpenCode; modelos personalizados `agents.<name>.run` continuam sob controle do usuário.
+Filhos de Codex, Copilot e OpenCode começam sem nenhum dos servidores MCP da configuração da própria CLI habilitado;
+adicione nomes a `policy.child_mcp` para liberá-los. Filhos do Claude sempre começam com a configuração MCP vazia
+(`--strict-mcp-config`), e filhos do Antigravity ainda carregam a configuração MCP dele (#238). Modelos personalizados
+`agents.<name>.run` continuam sob controle do usuário.
 
 O eixo de economia usa `[policy.token_weights]` para estimar o custo relativo de cada tipo de token informado. As tabelas
 dos agentes sobrescrevem parcialmente os valores da política; chaves omitidas mantêm o valor da política.
