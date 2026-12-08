@@ -1,8 +1,10 @@
-// Test runs for orq verify / orq baseline: the repo's test command (repos.<repo>.test: a preset or a command template,
-// else detected from package.json "test"), run under the test memory cap (src/process.ts); its report — JUnit XML, or
-// jest/vitest JSON — read into "<file relative to the repo> :: <full test name>" lines. A command with no {report} is
-// judged by its exit code only (split=none). A JS tool's own bin (node_modules/<tool>/package.json "bin") runs with
-// this node, so Windows needs no shell. Also the background job both share (launch on a TerminalHost, queue, .pid/.done, notify).
+/**
+ * Test runs for `orq verify` / `orq baseline`: resolves the repo's test command (repos.<repo>.test,
+ * or detected from package.json), runs it under the test memory cap (src/process.ts), and reads its
+ * report — JUnit XML or jest/vitest JSON — into "<file relative to the repo> :: <full test name>" lines.
+ * A command with no {report} is judged by its exit code only. Also holds the background job both
+ * share: launch on a TerminalHost, queue, .pid/.done, notify.
+ */
 import { spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";

@@ -716,7 +716,7 @@ test("codexFromSession: last rate_limits, windows by length, reset windows read 
   // the 5h window already reset (past resets_at): it reads 0 and carries no reset time; the week one is still ahead.
   assert.deepEqual(codexFromSession(ev(10, 20, 500), 1000), { five: 0, week: 20, resetWeek: 1500 });
   assert.equal(codexFromSession('{"nothing":true}', 1000), undefined);
-  // Free plan: a single 30-day window. It must count (it used to read "-", i.e. no limit, at 80 %).
+  // Free plan: a single 30-day window; it must count toward usage, not be treated as unlimited.
   const free = JSON.stringify({ payload: { rate_limits: { primary: { used_percent: 80, window_minutes: 43200, resets_at: 9000 },
     secondary: null } } });
   assert.deepEqual(codexFromSession(free, 1000), { five: "-", week: 80, span: 43200, resetWeek: 9000 });
@@ -2181,11 +2181,9 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   writeFileSync(join(st, "blocks.json"), JSON.stringify({ copilot: { until: now / 1000 + 86400, reason: "out" } }));
   writeFileSync(join(st, "board", "quota.txt"), "work 5h=42% week=7%\nopencode 5h=- week=- [no quota collector]\n");
   writeFileSync(join(st, "board", "ci.json"), JSON.stringify([{ ws, issue: "ABC-1", repo: "api", branch: "work/plane-abc-1", pr: 9, sha: "abc1234", state: "failed", at: now }]));
-  // Fake the cache's "collected at" marker too, else the board sees a never-collected workspace and starts a
-  // real detached `orq board --collect-ci`, which (finding no .worktrees here) would race to empty out this
-  // fake entry before the assertions below get to read it back. markCollected() resolves its path from
-  // XDG_STATE_HOME at call time (not from `env`, which only applies to the spawned `run()` children), so it's
-  // pointed at this test's own state dir just for the call.
+  // Fake the "collected at" marker too, else the board starts a real detached `orq board --collect-ci` that
+  // races to overwrite this fake entry. markCollected() reads XDG_STATE_HOME at call time, not from `env`, so
+  // it's pointed at this test's state dir just for the call.
   const { markCollected } = await import("./ci.js");
   const oldXdg = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = join(root, "state");
   try { markCollected(ws, now); } finally { if (oldXdg === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldXdg; }
@@ -3079,7 +3077,7 @@ test("agent: --reason is validated and only applies to -R", async () => {
 });
 
 test("rounds: a review answer has a verdict (findings or an explicit approval), bare [tag] lines count", () => {
-  // A reviewer that stopped before reviewing (seen 2026-11-07, rc=0): no verdict.
+  // A reviewer that stopped before reviewing (rc=0): no verdict.
   assert.equal(hasVerdict("I'll start by exploring the repo..."), false);
   assert.equal(hasVerdict("Looking at the diff now, will report back."), false);
   for (const ok of ["APPROVED", "Approved.", "## Verdict: APPROVED", "**APPROVED** — no blockers left", "LGTM", "Veredito: aprovado",
@@ -3599,7 +3597,7 @@ test("pick: economy compares tokens per approved delivery, and a shared account 
   const r = pickAgent({ ...base, cfg, quota: { a: 10, b: 10 }, stats: [row("a", 100_000, 50), row("b", 150_000, 100)] });
   assert.match(r.cands.find((c) => c.agent === "a")!.why, /economy=0\.\d+\(0\.60→0\.75\)/);
   assert.match(r.cands.find((c) => c.agent === "b")!.why, /economy=\S+\(0\.60→1\.00\)/);
-  // the 2026-11-10 case: a shared account at 80% against one at 13%, otherwise equal
+  // a shared account at 80% against one at 13%, otherwise equal
   const same = [row("a", 100_000, 80), row("b", 100_000, 80)];
   const sh = { ...cfg, agents: { a: { ...mk("a"), shared: true }, b: mk("b") } };
   const hot = pickAgent({ ...base, cfg: sh, quota: { a: 80, b: 13 }, stats: same });
@@ -3666,7 +3664,7 @@ test("conductor: model aliases map to the exact ids, anything else passes throug
   assert.equal(modelId("claude-foo-1"), "claude-foo-1");
   assert.deepEqual(claudeArgs(join("x", "ws-abc"), { model: "", resume: "" }, "P"), ["-n", "conductor-ws-abc", "--append-system-prompt-file", "P"]);
   assert.deepEqual(claudeArgs(join("x", "crm"), { model: "", resume: "" }, "P", "emp: Theme UI"),
-    ["-n", "conductor-crm:emp-theme-ui", "--append-system-prompt-file", "P"]); // #79: one name per conductor
+    ["-n", "conductor-crm:emp-theme-ui", "--append-system-prompt-file", "P"]); // a herdr label must slug into a single tmux-safe window name
   assert.deepEqual(claudeArgs(join("x", "ws"), { model: "opus", resume: "s1" }, "P"),
     ["--resume", "s1", "-n", "conductor-ws", "--model", "claude-opus-5-5", "--append-system-prompt-file", "P"]);
 });
