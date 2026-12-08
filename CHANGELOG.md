@@ -10,7 +10,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 - Trimmed redundant source comments and added comment guidance to implementer prompts (#84).
 
 ### Fixed
-- `orq verify` runs the package's whole test script when a Node test script includes a build step, and reports test-file load errors or zero-test reports as failures instead of passing them as pre-existing (#234).
+- `orq verify` runs the package's whole test script when a Node test script includes a build step, and reports test-file load errors or whole-suite reports with zero tests as failures instead of passing them as pre-existing (#234).
 
 ## [0.19.0] — 2026-12-08
 

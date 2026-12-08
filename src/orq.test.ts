@@ -2591,6 +2591,12 @@ if (out) fs.writeFileSync(out, '<testsuites><testcase name="' + file + '" classn
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=0 reason=no-tests /);
   assert.match(readFileSync(`${O}.txt`, "utf8"), /# verify api .*: no tests ran/);
+
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node empty-runner.cjs --junit={report}"\nrelated = "node empty-runner.cjs {files} --junit={report}"\n`);
+  writeFileSync(join(repo, "src.js"), "related run\n"); git("add", "."); git("commit", "-qm", "related");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
 });
 
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {

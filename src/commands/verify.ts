@@ -87,9 +87,10 @@ async function run(j: TestJob): Promise<number> {
       process.stdout.write(text);
       return false;
     }
-    if (mine.total === 0) {
+    // A related run may rightly find no test for the diff; the whole suite with none means nothing ran.
+    if (mode === "all" && mine.total === 0) {
       reason = "no-tests";
-      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# selected ${files.length} changed test file(s)`, "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
+      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# tests ${scope}`, "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
       writeFileSync(`${O}.txt`, text);
       process.stdout.write(text);
       return false;
