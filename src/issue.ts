@@ -8,8 +8,8 @@ import { stateDir } from "./paths.js";
 /** Finds "<LETTERS>-<DIGITS>" anywhere in the name, as its own token; anything after the number is a suffix. */
 export const DEFAULT_ISSUE_PATTERN = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])";
 
-/** The issue ID (as written in the name) from a branch or worktree name like "me/plane-proj-68-api-2" or
- *  "feature/ABC-123". `pattern` is [git] issue_pattern: a case-insensitive regex whose named group "issue"
+/** The issue ID (as written in the name) from a branch or worktree name like "me/proj-68-api-2" or
+ *  "feature/ABC-123". Existing tracker-prefixed names such as "plane-proj-68" still match. `pattern` is [git] issue_pattern: a case-insensitive regex whose named group "issue"
  *  (else group 1, else the whole match) is the ID. */
 export function issueFromName(name: string, pattern: string = DEFAULT_ISSUE_PATTERN): string | undefined {
   let re: RegExp;

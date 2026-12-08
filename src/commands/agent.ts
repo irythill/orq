@@ -8,7 +8,7 @@ import { claudeAccounts } from "../accounts.js";
 import { gateFor } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
@@ -262,9 +262,9 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   // OpenCode through a plugin orq writes next to the job.
   const hook = [process.execPath, CLI, "agent", "--turn", `${O}.job.json`, def.turn_hook ?? "text"];
   // OpenCode v2 drops a partial MCP entry without a word: each one turned off needs its type and command too.
-  const off = { type: "local", command: ["true"], enabled: false };
+  const mcpOverrides = childMcpOverrides(a, cfg);
   const ocCfg: Obj = {
-    mcp: { plane: off, shadcn: off, "linear-server": off },
+    mcp: mcpOverrides.opencode,
     permission: { bash: "allow", question: "deny", webfetch: "deny",
       external_directory: { "*": "deny", ...(gd ? { [`${gd}/*`]: "allow" } : {}), "/tmp/*": "allow", ...(nm ? { [`${nm}/*`]: "allow" } : {}) },
       edit: ro ? "deny" : "allow" },
@@ -280,12 +280,17 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     prompt_hint: `Read the file ${PF} (in the current folder, with your file-reading tool): it holds your complete instructions for this task. Follow them. ${PF} is not part of the code: don't review or edit it.`,
     prefix: O, out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
     gitdir: gd ?? "", gitroots: roots, gitroots_json: JSON.stringify(roots), mode: [], opencode_config: JSON.stringify(ocCfg),
+    codex_mcp: "__ORQ_CODEX_MCP__", copilot_mcp: "__ORQ_COPILOT_MCP__",
     hook_cmd: hook.map(shq).join(" "), hook_json: JSON.stringify(hook),
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
   };
   vars.mode = expandTemplate((ro ? def.readonly : def.write) || "", vars);
   vars.net = net && def.net ? expandTemplate(def.net, vars) : [];
   const cmd = expandTemplate(tpl, vars);
+  for (const [placeholder, args] of [["__ORQ_CODEX_MCP__", mcpOverrides.codex], ["__ORQ_COPILOT_MCP__", mcpOverrides.copilot]] as const) {
+    const i = cmd.indexOf(placeholder);
+    if (i >= 0) cmd.splice(i, 1, ...args);
+  }
   if (!tpl.includes("{mode}") && !resume && !tui) cmd.push(...(vars.mode as string[]));
   if (!tpl.includes("{net}")) cmd.push(...(vars.net as string[]));
   // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.

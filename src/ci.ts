@@ -92,7 +92,7 @@ export function listWorktrees(ws: string): { repo: string; branch: string }[] {
 }
 
 /** The repo + branch an issue's worktree carries, the same match `orq gc` uses: a worktree branch ending in
- *  the issue ID (git.issue_pattern; any "plane-" prefix or suffix is ignored) under <ws>/.worktrees. An issue can have one per repo (several repos in play).
+ *  the issue ID (git.issue_pattern; name prefixes and suffixes are ignored) under <ws>/.worktrees. An issue can have one per repo (several repos in play).
  *  `all` lets a caller looping over several issues pass its own listWorktrees(ws) once instead of one per issue. */
 export function issueBranches(ws: string, issue: string, all = listWorktrees(ws), pattern?: string): { repo: string; branch: string }[] {
   return all.filter((b) => issueFromName(b.branch, pattern)?.toLowerCase() === issue.toLowerCase());

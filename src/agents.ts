@@ -35,6 +35,8 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
+import { homedir } from "node:os";
+import { parse as parseToml } from "smol-toml";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
 import { stateDir } from "./paths.js";
@@ -106,14 +108,84 @@ export const commitMessage = (answer: string, fallback: string) =>
 export const useThrowaway = (def: Pick<AgentDef, "throwaway">, ro: boolean, resume: boolean, inGit: boolean) =>
   Boolean(def.throwaway && ro && !resume && inGit);
 
-const NOMCP_CODEX = "-c mcp_servers.plane.enabled=false -c mcp_servers.shadcn.enabled=false";
+const CODEX_MCP = "{codex_mcp}";
 const CLAUDE = "claude -p --strict-mcp-config --output-format stream-json --verbose [--model {model}] --effort {effort:low}";
 const CLAUDE_TUI = "claude --strict-mcp-config [--model {model}] --effort {effort:low}";
 const OPENCODE ="opencode run --standalone --format json [-m {model}]"; // v2: effort goes in the model, "provider/model#variant"
 const AGY = "agy --output-format stream-json --sandbox [--model {model}] [--effort {effort}]";
-const COPILOT = "-s -C {dir} --disable-builtin-mcps --disable-mcp-server plane --allow-tool 'shell(git diff:*)' " +
+const COPILOT = "-s -C {dir} --disable-builtin-mcps {copilot_mcp} --allow-tool 'shell(git diff:*)' " +
   "--allow-tool 'shell(git log:*)' --allow-tool 'shell(git show:*)' --deny-tool write [--model {model}] " +
   "[--reasoning-effort {effort}] -p {prompt_text}";
+
+function configObject(path: string | undefined, toml = false): Obj {
+  if (!path) return {};
+  try {
+    const text = readFileSync(path, "utf8");
+    const value = toml ? parseToml(text) : JSON.parse(path.endsWith(".jsonc") ? stripJsonComments(text) : text);
+    return value && typeof value === "object" && !Array.isArray(value) ? value as Obj : {};
+  } catch { return {}; }
+}
+
+function stripJsonComments(text: string): string {
+  let out = "", quote = false, escape = false, line = false, block = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i], next = text[i + 1];
+    if (line) { if (c === "\n") { line = false; out += c; } continue; }
+    if (block) { if (c === "*" && next === "/") { block = false; i++; } else if (c === "\n") out += c; continue; }
+    if (quote) { out += c; if (escape) escape = false; else if (c === "\\") escape = true; else if (c === '"') quote = false; continue; }
+    if (c === '"') { quote = true; out += c; continue; }
+    if (c === "/" && next === "/") { line = true; i++; continue; }
+    if (c === "/" && next === "*") { block = true; i++; continue; }
+    out += c;
+  }
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+function firstConfig(paths: string[], toml = false): Obj {
+  for (const path of paths) if (existsSync(path)) return configObject(path, toml);
+  return {};
+}
+
+function serverMap(value: unknown): Obj {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Obj : {};
+}
+
+/** Server names configured for each native CLI, with unreadable or absent files treated as no servers. */
+export function childMcpConfigs(env: NodeJS.ProcessEnv = process.env, home = homedir()): { codex: Obj; opencode: Obj; copilot: Obj } {
+  const xdg = env.XDG_CONFIG_HOME || join(home, ".config");
+  const codexPath = join(env.CODEX_HOME || join(home, ".codex"), "config.toml");
+  const opencodePaths = env.OPENCODE_CONFIG ? [env.OPENCODE_CONFIG] : [join(xdg, "opencode", "opencode.json"), join(xdg, "opencode", "opencode.jsonc"), join(home, ".opencode", "opencode.json")];
+  const copilotPaths = [join(home, ".copilot", "mcp-config.json"), join(xdg, "github-copilot", "mcp-config.json")];
+  let opencodeEnv: Obj = {};
+  try {
+    const parsed = JSON.parse(env.OPENCODE_CONFIG_CONTENT ?? "{}");
+    opencodeEnv = serverMap(parsed.mcp);
+  } catch { /* malformed inline config does not prevent a child from starting */ }
+  return {
+    codex: serverMap(configObject(codexPath, true).mcp_servers),
+    opencode: { ...serverMap(firstConfig(opencodePaths).mcp), ...opencodeEnv },
+    copilot: serverMap((firstConfig(copilotPaths).mcpServers ?? firstConfig(copilotPaths).servers)),
+  };
+}
+
+function allowedServers(value: unknown): Set<string> {
+  return new Set(Array.isArray(value) ? value.filter((x): x is string => typeof x === "string") : []);
+}
+
+function tomlKey(key: string): string { return /^[A-Za-z0-9_-]+$/.test(key) ? key : JSON.stringify(key); }
+
+/** CLI-specific overrides that keep only explicitly opted-in MCP servers available to a child. */
+export function childMcpOverrides(agent: string, cfg: Obj, configs = childMcpConfigs()): { codex: string[]; copilot: string[]; opencode: Obj } {
+  const allow = allowedServers((cfg.policy as Obj | undefined)?.child_mcp);
+  const codex: string[] = [], copilot: string[] = [], opencode: Obj = {};
+  if (agent === "codex") for (const name of Object.keys(configs.codex))
+    codex.push("-c", `mcp_servers.${tomlKey(name)}.enabled=${allow.has(name) ? "true" : "false"}`);
+  if (agent === "copilot") for (const name of Object.keys(configs.copilot))
+    if (!allow.has(name)) copilot.push("--disable-mcp-server", name);
+  if (agent === "opencode") for (const [name, server] of Object.entries(configs.opencode))
+    opencode[name] = allow.has(name) ? { ...serverMap(server), enabled: true } : { type: "local", command: ["true"], enabled: false };
+  return { codex, copilot, opencode };
+}
 
 /** What herdr-agent did per agent, as templates. */
 export const BUILTIN_AGENTS: Record<string, AgentDef> = {
@@ -132,17 +204,17 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
     // Codex treats any .git inside a writable root as read only: the folders a commit needs are granted one by one.
     // Read only: its read-only sandbox doesn't even let jest write its cache, so it runs on a throwaway worktree.
     run: `codex exec [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -C {dir} ` +
-      `--skip-git-repo-check {mode} ${NOMCP_CODEX} -o {out} -`,
+      `--skip-git-repo-check {mode} ${CODEX_MCP} -o {out} -`,
     resume: `codex exec resume {session} -c model_reasoning_effort={effort:low} {net} ` +
-      `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -o {out} -`,
+      `-c sandbox_workspace_write.writable_roots={gitroots_json} ${CODEX_MCP} -o {out} -`,
     readonly: "", write: "[--add-dir {gitroots}]", stdin: true, format: "codex", answer: "file", throwaway: true, network: false,
     // Its sandbox blocks the network (HTTP, VPN); --net lifts only that, the file sandbox stays.
     net: "-c sandbox_workspace_write.network_access=true",
     // The screen: no approvals (nobody to approve), the same sandbox as exec; notify = end of turn.
     tui: `codex [-m {model}] -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never -C {dir} {mode} ` +
-      `${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
+      `${CODEX_MCP} -c notify={hook_json} {prompt_text}`,
     tui_resume: `codex resume {session} -c model_reasoning_effort={effort:low} -s workspace-write {net} -a never ` +
-      `-c sandbox_workspace_write.writable_roots={gitroots_json} ${NOMCP_CODEX} -c notify={hook_json} {prompt_text}`,
+      `-c sandbox_workspace_write.writable_roots={gitroots_json} ${CODEX_MCP} -c notify={hook_json} {prompt_text}`,
     turn_hook: "codex",
   },
   opencode: {
@@ -246,6 +318,7 @@ function expandWords(ws: string[], vars: Vars, optional: boolean): string[] {
 
 /** Template → argv. */
 export function expandTemplate(t: string, vars: Vars): string[] {
+  vars = { codex_mcp: [], copilot_mcp: [], ...vars };
   const words = tokenize(t), out: string[] = [];
   for (let i = 0; i < words.length;) {
     const g = words[i].group;
