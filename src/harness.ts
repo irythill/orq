@@ -1,4 +1,4 @@
-// Conductor harness capabilities and the wait/resume strategy they allow (#119).
+// Conductor harness capabilities and the wait/resume strategy they allow.
 // A harness is where the conductor talks to the user (Claude Code, Codex, OpenCode...). Being able to start a process in
 // the background is not the same as being woken up when it ends: only `resume_on_completion` lets the conductor end its
 // turn after dispatching. Everything else keeps an active, bounded `orq wait --timeout` loop.

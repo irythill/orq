@@ -3,7 +3,7 @@
 //   agents   <workspace>/AGENTS.md                        (Codex, OpenCode and others that read AGENTS.md)
 // AGENTS.md may hold the user's own text: orq only replaces its block between the orq:issue markers.
 //   orq instructions claude|agents [-w <workspace>] [--conductor <agent>] [--print]
-//   orq instructions strategy [-w <workspace>] [--conductor <agent>] [--json]   which wait/resume strategy applies (#119)
+//   orq instructions strategy [-w <workspace>] [--conductor <agent>] [--json]   which wait/resume strategy applies
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";

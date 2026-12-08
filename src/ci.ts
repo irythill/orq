@@ -1,13 +1,13 @@
-// CI/CD signal for open PRs on issue worktrees, for `orq ci` and the board's CI column. Each issue directory
-// under .orquestra matches the branch its worktree carries (as orq gc matches it:
-// <repo>-plane-<id-lower> under .worktrees) and that branch's PR checks via `gh pr view`, aggregated into
-// queued | running | passed | failed | none. Cached in the state dir (board/ci.json), like quota — orq board
-// never blocks on `gh`; a stale cache starts a background collection the same way quota does. `orq ci` itself is
-// the exception: it is the user explicitly asking for CI status right now, so it runs collectCi() in the
-// foreground (network and all) and prints the result — only `orq board` reads the cache.
-// On a transition to passed or failed: a herdr desktop notification; on failed, one line to the owning
-// conductor via testrun.ts's notify(), tracked by `${state}:${head SHA}` in the cache so a repeat collection of
-// the same commit never repeats it, but a new commit that is still red does.
+/**
+ * CI/CD signal for open PRs on issue worktrees, for `orq ci` and the board's CI column. Each issue
+ * directory under .orquestra is matched to its worktree's branch, and that branch's PR checks (`gh pr
+ * view`) are aggregated into queued | running | passed | failed | none. Cached in the state dir
+ * (board/ci.json), like quota: `orq board` never blocks on `gh` and relies on a background collection
+ * for a stale cache, while `orq ci` collects in the foreground and prints the result directly.
+ * On a transition to passed or failed: a herdr desktop notification, and on failed a line to the
+ * owning conductor, gated by `${state}:${head SHA}` so a repeat collection of the same commit doesn't
+ * re-notify, but a new still-red commit does.
+ */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -99,11 +99,9 @@ export function issueBranches(ws: string, issue: string, all = listWorktrees(ws)
 }
 
 export interface RollupItem { __typename?: string; status?: string; conclusion?: string; state?: string }
-// GitHub's statusCheckRollup mixes CheckRun (status/conclusion, the GitHub Actions / Checks API shape) with the
-// legacy commit-status shape (StatusContext: just `state`, no status/conclusion at all) for repos whose CI still
-// posts plain commit statuses (Jenkins, CircleCI, old GitLab integrations). Left unmapped, every StatusContext
-// item reads as still-running forever: conclusion is undefined (never "failed"), status is undefined (never
-// "queued"), and `status !== "COMPLETED"` is always true.
+// GitHub's statusCheckRollup mixes CheckRun (status/conclusion) with the legacy commit-status shape
+// (StatusContext: just `state`) for repos whose CI posts plain commit statuses (Jenkins, CircleCI…).
+// Left unmapped, a StatusContext item would read as still-running forever.
 const STATUS_STATE: Record<string, { status: string; conclusion?: string }> = {
   SUCCESS: { status: "COMPLETED", conclusion: "SUCCESS" }, FAILURE: { status: "COMPLETED", conclusion: "FAILURE" },
   ERROR: { status: "COMPLETED", conclusion: "ERROR" }, PENDING: { status: "PENDING" },
@@ -151,12 +149,10 @@ function prStatus(repo: string, branch: string): { pr?: number; sha?: string; st
   return { ...parsed, ...(reviews.status === 0 ? { bot: parseBotReview(reviews.stdout) } : {}) };
 }
 
-// `orq ci -w ws2` (foreground) and the board's detached `orq board --collect-ci` for ws1 can run at the same
-// time; both do a read-modify-write of the single shared ci.json, so without a lock the last one to save erases
-// the other's entries for its own workspace (and can drop a `notified` mark, causing a repeat notification).
-// A short-lived exclusive lock file around just the read-merge-write (never around the `gh`/network calls above
-// it) keeps that atomic; a stale lock (holder process died mid-write) is detected via lock.ts's `alive()` and
-// cleared instead of being waited on forever.
+// `orq ci -w ws2` and the board's detached collector for ws1 can run at the same time; both do a
+// read-modify-write of the single shared ci.json, so a short-lived exclusive lock around just that
+// read-merge-write (never around the `gh`/network calls above it) keeps it atomic. A stale lock
+// (holder died mid-write) is detected via lock.ts's `alive()` and cleared rather than waited on forever.
 function withCacheLock<T>(fn: () => T): T {
   const dir = join(stateDir(), "board"), lf = join(dir, "ci.lock");
   mkdirSync(dir, { recursive: true });
@@ -178,24 +174,16 @@ function notifyDesktop(issue: string, repo: string, state: CiState): void {
 }
 
 /**
- * This workspace's current CI entries, merged into the cache (other workspaces' entries untouched). On a genuine
- * transition (a known previous sighting, now a different head commit) to passed or failed: a herdr desktop
- * notification, and on failed one line to the owning conductor — gated by `${state}:${sha}` in `notified`, so a
- * repeat collection of the same head commit never notifies twice, but a new commit that is still red does (the
- * mark carries the sha, so it is never redundant with the `prev` gate that skips a first sighting).
- * The `prev` read, the notify decision and the `notified` mark all happen inside `withCacheLock`, alongside the
- * save — otherwise a concurrent collector of the same workspace (`orq ci` in the foreground racing the board's
- * detached collector) reads the same stale `prev`, both decide to notify and whichever saves last overwrites the
- * other's freshly written `notified` mark, causing a third notification on the next collection.
- * The notifications themselves fire after the lock is released: they must never hold up another collector's
- * read-modify-write while they run.
- * A non-herdr owner (a plain terminal conductor, same check as handoff.ts) has no pane herdr-notify can reach, so
- * the line goes through `hooks.notice` (console.log by default) instead — never silently dropped, and never a
- * crash from `herdr agent get` failing. The owner notify is always detached (background=true): collectCi() must
- * never block on a conductor stuck in a dialog.
- * `hooks` lets tests swap the notifiers for ones with no side effects, lets `orq ci --json` keep its stdout to
- * just the JSON, and lets the board's detached collector (stdio: "ignore") persist `notice` to a file instead of
- * the default console.log, which would otherwise vanish.
+ * This workspace's current CI entries, merged into the cache (other workspaces' entries untouched). On
+ * a genuine transition to passed or failed: a herdr desktop notification, and on failed one line to
+ * the owning conductor — gated by `${state}:${sha}` in `notified` so a repeat collection of the same
+ * head commit doesn't re-notify, but a still-red new commit does.
+ * The `prev` read, notify decision and `notified` mark all happen inside `withCacheLock` alongside the
+ * save, so a concurrent collector of the same workspace can't both decide to notify from the same
+ * stale `prev` and have one overwrite the other's mark. The notifications themselves fire after the
+ * lock is released, so they never hold up another collector's read-modify-write.
+ * A non-herdr owner has no pane herdr-notify can reach, so the line goes through `hooks.notice`
+ * (console.log by default) instead. `hooks` also lets tests swap in no-op notifiers.
  */
 export function collectCi(ws: string, hooks: { desktop?: typeof notifyDesktop; owner?: typeof notify; notice?: (line: string) => void } = {}): CiEntry[] {
   // Detached: collectCi() must never block on a conductor stuck in a dialog (herdr-notify waits up to 30 min).

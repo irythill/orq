@@ -1,13 +1,11 @@
-// Notices to the conductor: a finished child (orq agent / verify / baseline) or a red CI tells the conductor's herdr
-// pane. Delivery is its own detached process (`orq notice <pane> <line>`), so it outlives whoever sent it (a job tab
-// that closes, an end-of-turn hook), and everything it does is written to <state>/notices.jsonl, one JSON per line:
-//   notice     the line, the pane, the issue, loud or not        try        one attempt: agent state + result
-//   delivered  herdr accepted the prompt                         failed     gave up (retries exhausted)
-//   ack        the conductor acted on the issue afterwards (orq wait printed its result, or orq verify / orq agent ran)
-// Besides the typed line (which a busy or confused conductor can miss) a FAILURE is also signalled where a person
-// looks: a herdr notification with sound, a "✗" title on the conductor's pane (display only, expires by itself) and,
-// if ui.desktop_notify allows, a desktop notification. Successes stay quiet: a plain herdr notification, nothing else.
-// `orq board` reads the same log to show failures that were not delivered or not yet acknowledged.
+/**
+ * Notices to the conductor: a finished child (orq agent / verify / baseline) or a red CI tells the
+ * conductor's herdr pane. Delivery is its own detached process (`orq notice <pane> <line>`), so it
+ * outlives whoever sent it, and every step is written to <state>/notices.jsonl (events: notice, try,
+ * delivered, failed, ack). A FAILURE is also signalled where a person looks (sound, a "✗" pane title,
+ * and a desktop notification if allowed); successes stay quiet. `orq board` reads the same log to
+ * show failures that were not delivered or not yet acknowledged.
+ */
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";

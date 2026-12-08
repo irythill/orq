@@ -1,19 +1,9 @@
-// Agent scoreboard from the .orquestra/ history: what each agent delivered and what it cost (port of orq-stats).
-// Per run (<prefix>.run.sh + .log + .done + .out.md): agent, model, role (impl | fix | review | other), status,
-// duration, tokens. "New" tokens = excluding cache reads (what runtime budgets and quota totals use); weighted medians
-// use the reported split when available. Codex without a session file only reports the total. Implementation delivery = the
-// first review of the same repo in the issue said APPROVED.
-// Limitation: follow-ups (-R) reuse the implementation prefix, so the "impl" row shows the last round of that prefix.
-// Agent and model come from the job (<prefix>.job.json argv), then the pick (<prefix>.pick), then the log; a tool
-// without models (a review CLI) has model "-". Time runs to the first turn on a screen run (<prefix>.turns): later
-// turns wait on a person. Killed runs and older screen runs without .turns are counted but left out of the time median.
-// A run starts at its .run.sh's mtime (a follow-up typed into an open screen touches it); a resumed prefix keeps its
-// earlier turns in .turns, so the time runs to the first turn after that start. Claude's screen runs leave no stream:
-// their tokens come from the session transcript (and its subagents), counting only the messages within the run.
-// Looping (implementer, per issue): the issue's rounds (src/rounds.ts) hit max_rounds or repeated a heavy finding, or
-// needed a watchdog diagnosis. Hallucination: an implementer whose answer says the tests pass while `orq verify` of the
-// same commit has new failures, or whose answer names repo files that don't exist (<prefix>.refs, written by orq agent);
-// a reviewer with a finding the conductor marked invalid (`orq rounds <ID> --invalid`).
+/**
+ * Agent scoreboard built from the .orquestra/ run history (port of orq-stats).
+ * "new" tokens exclude cache reads (what budgets/quota use); "tot" includes them. Implementation
+ * delivery means the issue's first review of the same repo said APPROVED. A fix round (-R) reuses
+ * the implementation prefix, so the "impl" row reflects only the last round under that prefix.
+ */
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -298,11 +288,10 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
         repo, split: runSplit });
     }
   }
-  // Implementation delivery: the first review of the same repo in the issue.
   for (const r of runs.filter((x) => x.role === "impl")) {
     const rv = join(base, r.issue, `review-${r.repo}.out.md`);
     if (!existsSync(rv)) continue;
-    // "non-blocking suggestion" shows up in approved reviews: the verdict is the word APPROVED (APROVADO in older runs).
+    // Older runs wrote the verdict in Portuguese (APROVADO).
     const t = read(rv).slice(0, 4000).toUpperCase();
     r.approved = (t.includes("APPROVED") || t.includes("APROVADO")) &&
       !["NOT APPROVED", "REPROVADO", "NÃO APROVADO"].some((x) => t.includes(x));
@@ -311,7 +300,11 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
   return runs;
 }
 
-/** Sets loop/halluc on the runs that can be judged (see the header). */
+/** Sets loop/halluc on the runs that can be judged. Looping (implementer, per issue): the issue's
+ *  rounds (src/rounds.ts) hit max_rounds or repeated a heavy finding, or needed a watchdog diagnosis.
+ *  Hallucination: an implementer whose answer claims passing tests while `orq verify` of the same
+ *  commit has new failures, or names repo files that don't exist; a reviewer with a finding the
+ *  conductor marked invalid. */
 function judge(ws: string, runs: Run[], maxRounds: number): void {
   const base = join(ws, ".orquestra");
   const loops = new Map<string, boolean | undefined>(), invalid = new Map<string, Map<string, Set<number>>>();
