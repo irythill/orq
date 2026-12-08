@@ -5,7 +5,8 @@
 // to a herdr tab, a tmux window or the background (src/terminal.ts); -x runs it here, in the foreground.
 //   output: <prefix>.txt — NEW failures and failures that already exist on the base; <prefix>.done "status=ok|fail new=N"
 //   ("status=ok|fail split=none" for a command that writes no report: its exit code alone).
-//   status=ok only with no new failure. On-demand base check: only if some test fails, the SAME test files run in a
+//   load errors and zero-test reports fail with reason=load-error|no-tests; load errors also add load-error=<files> to .done.
+//   On-demand base check: only if an assertion fails, the SAME test files run in a
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
 // Same protocol as orq agent: `orq wait <prefix>`, or "[HERDR-AGENT DONE] verify <repo> ..." in the conductor's herdr pane.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -45,7 +46,7 @@ export async function verify(argv: string[]): Promise<number> {
 async function run(j: TestJob): Promise<number> {
   const O = j.out, R = j.repo, B = j.base, WT = j.wt;
   const { cfg } = loadConfig(j.ws);
-  let NEW = 0, claims: string[] = [], split = true;
+  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [];
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
     if (diff === undefined) throw new Error(m(`git diff against origin/${B} failed in ${WT}`, `o git diff contra origin/${B} falhou em ${WT}`));
@@ -77,6 +78,22 @@ async function run(j: TestJob): Promise<number> {
       c.say(m(`no test report in ${WT} (did the runner die? see ${O}.log)`, `sem relatório de testes em ${WT} (o runner morreu? veja ${O}.log)`));
       throw new Error(m("the test run failed", "a execução dos testes falhou"));
     }
+    if (mine.loadErrors?.length) {
+      loadErrors = mine.loadErrors;
+      NEW = loadErrors.length;
+      reason = "load-error";
+      const text = [`# verify ${R} ${head} ${today()}: could not load selected test files`, "", "## Could not load", ...loadErrors].join("\n") + "\n";
+      writeFileSync(`${O}.txt`, text);
+      process.stdout.write(text);
+      return false;
+    }
+    if (mine.total === 0) {
+      reason = "no-tests";
+      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# selected ${files.length} changed test file(s)`, "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
+      writeFileSync(`${O}.txt`, text);
+      process.stdout.write(text);
+      return false;
+    }
     const failed = mine.failed;
     let baseFailed: string[] = [], baseInfo = "no failure on the branch: base not checked";
     if (failed.length) baseInfo = await onBase(j, c, tc, failed, cap, (f) => { baseFailed = f; });
@@ -92,7 +109,9 @@ async function run(j: TestJob): Promise<number> {
     process.stdout.write(text);
     return NEW === 0;
   }, (st) => {
-    const f = `status=${st}${split ? ` new=${NEW}` : " split=none"}${claims.length ? ` claimed-pass=${claims.join(",")}` : ""}`;
+    const f = `status=${st}${split ? ` new=${NEW}` : " split=none"}${reason ? ` reason=${reason}` : ""}`
+      + (loadErrors.length ? ` load-error=${loadErrors.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
+      + (claims.length ? ` claimed-pass=${claims.join(",")}` : "");
     return { fields: f, notice: `verify ${R} ${f} answer: ${O}.txt` };
   });
 }

@@ -11,7 +11,7 @@ If the screen cannot be read, this check only warns; it does not fail the run as
 | `orq instructions claude\|agents` | Writes the `/issue` playbook as `SKILL.md` (Claude Code) or into `AGENTS.md` (Codex, OpenCode…) |
 | `orq notice [--list] [-n N]` | The delivery log of notices to conductors: each attempt, retry and failure (`<state>/notices.jsonl`) |
 | `orq wait <prefix>...` | Blocks until those agents finish; prints `status=` and the answer file (any conductor, any terminal) |
-| `orq verify ...` (`herdr-verify`) | Tests related to the diff (any runner: [`repos.<repo>.test`](configuration.md#tests-orq-verify-orq-baseline)), queued and memory-capped; failures that also fail on the base count as pre-existing |
+| `orq verify ...` (`herdr-verify`) | Tests related to the diff (any runner: [`repos.<repo>.test`](configuration.md#tests-orq-verify-orq-baseline)), queued and memory-capped; failures that also fail on the base count as pre-existing. A plain, single-command `node --test` script uses the Node preset; scripts that chain a build or test paths under `dist/` or `build/` run `npm test` for the whole suite. A file load error always fails (`reason=load-error`, `load-error=<files>` in `.done`), even if it fails on the base; a report with zero tests also fails (`reason=no-tests`) |
 | `orq board` (`herdr-board`) | Live board: queue, agents, conductors, quota, blocks, scoreboard |
 | `orq conductor [agent] [account|-] [model] [-r <id>]` (`herdr-conductor`) | Opens the configured conductor in the current terminal with its instructions, account and model; `-r` resumes a session |
 | `orq claim` (`herdr-claim`) | Owner of each issue among conductors |

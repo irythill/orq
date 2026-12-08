@@ -55,12 +55,17 @@ export const PRESETS: Record<string, Omit<TestCmd, "name">> = {
 };
 
 /** The runner in a package.json "test" script (vitest first, as herdr-verify did). */
-export function detect(dir: string): { preset?: string; script: string } {
+export function detect(dir: string): { preset?: string; script: string; wholeSuite?: boolean } {
   let script = "";
   try { script = String(JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).scripts?.test ?? ""); } catch { /* none */ }
+  const nodeTest = /\bnode\b[^&|;]*\s--test\b/.test(script);
+  const chained = /&&|\|\||;/.test(script);
+  const argv = tokens(script).map((t) => t.v), testAt = argv.indexOf("--test");
+  const plainNode = argv[0] === "node" && testAt > 0 && !chained
+    && !argv.slice(testAt + 1).some((arg) => /(?:^|[\\/])(?:dist|build|out|lib)[\\/]/.test(arg));
   const preset = script.includes("vitest") ? "vitest" : script.includes("jest") ? "jest" : /\bbun test\b/.test(script) ? "bun"
-    : /\bnode\b[^&|;]*\s--test\b/.test(script) ? "node" : undefined;
-  return { preset, script };
+    : nodeTest && plainNode ? "node" : undefined;
+  return { preset, script, ...(nodeTest && !plainNode ? { wholeSuite: true } : {}) };
 }
 
 /**
@@ -72,7 +77,8 @@ export function testCommand(cfg: Obj, repo: string, dir: string): TestCmd | stri
   const conf = (((cfg.repos ?? {}) as Obj)[repo] as Obj | undefined)?.test;
   const bad = (why: string) => `repos.${repo}.test: ${why}`;
   if (conf === undefined) {
-    const { preset, script } = detect(dir);
+    const { preset, script, wholeSuite } = detect(dir);
+    if (wholeSuite) return { name: "custom", all: "npm test", ext: JS_EXT, what: "JS/TS" };
     return preset ? { name: preset, ...PRESETS[preset] }
       : m(`unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`,
         `runner não suportado: '${script}' — defina repos.${repo}.test na config do workspace (um preset: ${Object.keys(PRESETS).join(", ")}; ou um comando com {report})`);
@@ -148,7 +154,7 @@ export function runTests(dir: string, argv: string[], cap: { cap?: number; mode:
 }
 
 /** Result of one run: exit code; failed/total from the report (undefined: no report, or the command writes none). */
-export interface SuiteRun { code: number; reported: boolean; failed?: string[]; total?: number }
+export interface SuiteRun { code: number; reported: boolean; failed?: string[]; loadErrors?: string[]; total?: number }
 
 /** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
 export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
@@ -174,7 +180,7 @@ export function relTo(dir: string, file: string): string {
 }
 
 /** Failed tests in a report — JUnit XML, or jest/vitest JSON — as sorted unique "<file> :: <test>" lines, plus the total. */
-export function failures(report: string, dir: string): { failed: string[]; total: number } | undefined {
+export function failures(report: string, dir: string): { failed: string[]; loadErrors?: string[]; total: number } | undefined {
   let text: string;
   try { text = readFileSync(report, "utf8"); } catch { return undefined; }
   if (text.trimStart().startsWith("<")) return junitFailures(text, dir);
@@ -202,14 +208,20 @@ function attrs(s: string): Record<string, string> {
  * blocks; not the one named after the file) and its own; a single suite that differs from the classname (pytest's
  * "pytest", around "pkg.module.Class") gives way to the classname.
  */
-export function junitFailures(xml: string, dir: string): { failed: string[]; total: number } {
+export function junitFailures(xml: string, dir: string): { failed: string[]; loadErrors: string[]; total: number } {
   const text = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
-  const suites: Record<string, string>[] = [], failed = new Set<string>();
+  const suites: Record<string, string>[] = [], failed = new Set<string>(), loadErrors = new Set<string>();
   let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean } | undefined;
   const done = (t: NonNullable<typeof tc>) => {
     if (!t.failed) return;
     const raw = t.a.file || [...t.in].reverse().find((s) => s.file)?.file;
     const file = raw ? relTo(dir, isAbsolute(raw) ? raw : join(dir, raw)) : undefined;
+    if (file && t.a.classname === "test" && t.a.name
+      && (t.a.name === raw || relTo(dir, isAbsolute(t.a.name) ? t.a.name : join(dir, t.a.name)) === file)) {
+      loadErrors.add(file);
+      failed.add(file);
+      return;
+    }
     let parts = t.in.map((s) => s.name ?? "").filter((n) => n && n !== file && !(raw && n === raw) && !t.in.some((s) => s.file === n));
     const cls = t.a.classname ?? "";
     if (parts.length === 1 && cls && cls !== parts[0]) parts = [cls];
@@ -226,7 +238,7 @@ export function junitFailures(xml: string, dir: string): { failed: string[]; tot
       if (self) done(t); else tc = t;
     } else if (!close && tc) tc.failed = true;
   }
-  return { failed: [...failed].sort(), total };
+  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total };
 }
 
 /** node_modules of the main clone into a temporary worktree (a junction on Windows: no admin rights needed). */
