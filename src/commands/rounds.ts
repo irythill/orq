@@ -3,6 +3,7 @@
 //   implementer when known) diagnoses why the rounds don't converge → .orquestra/<ID>/diagnosis-<rounds>.md (advisory)
 // orq rounds <ID> --invalid <review> [<n>...] [--why <text>]  marks findings of review-<...>.out.md wrong (orq stats counts
 //   them against the reviewer); without numbers, lists that review's findings with their numbers
+// orq rounds <ID> --severity <review> <n> <severity> [--why <text>]  overrides one finding's effective severity; without n, lists findings
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,13 +13,14 @@ import { getPath, loadConfig } from "../config.js";
 import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagnose.js";
 import { m } from "../i18n.js";
 import { expand } from "../paths.js";
-import { collectRounds, type FrontState, mark, markInvalid, type Metrics, parseFindings, type Reason } from "../rounds.js";
+import { collectRounds, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
 import { alive } from "../lock.js";
 import { wait } from "./wait.js";
 
 export const USAGE = `orq rounds <ID> [-w <workspace>] [--json]   rounds vs max_rounds, time per round, repeated findings, alert level
 orq rounds <ID> --diagnose [-w <workspace>]   on warn/stop: an independent cheap agent diagnoses why rounds don't converge (advisory; needed for orq agent -R -F)
-orq rounds <ID> --invalid <review> [<n>...] [--why <text>] [-w <workspace>]   mark a review's findings wrong (counts against the reviewer); no <n>: list them`;
+orq rounds <ID> --invalid <review> [<n>...] [--why <text>] [-w <workspace>]   mark a review's findings wrong (counts against the reviewer); no <n>: list them
+orq rounds <ID> --severity <review> <n> <severity> [--why <text>] [-w <workspace>]   override one finding's severity; no <n>: list findings`;
 
 export const WATCHDOG_TIMEOUT = 900; // seconds `orq rounds --diagnose` waits for the agent
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
@@ -37,29 +39,35 @@ const why = (r: Reason) => ({
 const state = (s: FrontState) => ({ open: m("open", "aberta"), merged: m("merged", "mergeada"), superseded: m("superseded by a newer front", "substituída por uma frente mais nova") })[s];
 
 export async function rounds(argv: string[]): Promise<number> {
-  let ws: string | undefined, id: string | undefined, json = false, diagnose = false, invalid: string | undefined, note = "";
+  let ws: string | undefined, id: string | undefined, json = false, diagnose = false, invalid: string | undefined, severityReview: string | undefined, severityNumber: number | undefined, severityValue: string | undefined, note = "";
   const nums: number[] = [];
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-w") { if (!argv[i + 1]) { console.error(USAGE); return 2; } ws = expand(argv[++i]); }
     else if (argv[i] === "--json") json = true;
     else if (argv[i] === "--diagnose") diagnose = true;
     else if (argv[i] === "--invalid" && argv[i + 1] && !argv[i + 1].startsWith("-")) invalid = argv[++i].replace(/\.out\.md$/, "").replace(/^.*[\\/]/, "");
+    else if (argv[i] === "--severity" && argv[i + 1] && !argv[i + 1].startsWith("-")) severityReview = argv[++i].replace(/\.out\.md$/, "").replace(/^.*[\\/]/, "");
     else if (argv[i] === "--why" && argv[i + 1] !== undefined) note = argv[++i];
     else if (invalid && /^\d+$/.test(argv[i])) nums.push(Number(argv[i]));
+    else if (severityReview && severityNumber === undefined && /^\d+$/.test(argv[i])) severityNumber = Number(argv[i]);
+    else if (severityReview && severityNumber !== undefined && severityValue === undefined) severityValue = argv[i];
     else if (!id && !argv[i].startsWith("-")) id = argv[i];
     else { console.error(USAGE); return 2; }
   }
-  if (!id || (diagnose && invalid)) { console.error(USAGE); return 2; }
+  if (!id || (diagnose && (invalid || severityReview)) || (invalid && severityReview)) { console.error(USAGE); return 2; }
   ws ??= (getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd();
   if (invalid) return invalidate(join(ws, ".orquestra", id), invalid, nums, note);
+  if (severityReview) return setSeverity(join(ws, ".orquestra", id), severityReview, severityNumber, severityValue, note);
   const { cfg } = loadConfig(ws); // the workspace's own policy.max_rounds
   const x = collectRounds(ws, id, Number(getPath(cfg, "policy.max_rounds") ?? 2), true);
   if (!x) { console.error(m(`no rounds recorded for ${id} in ${ws}/.orquestra`, `nenhuma rodada registrada para ${id} em ${ws}/.orquestra`)); return 1; }
   if (diagnose) return diagnoseIssue(ws, id, x);
   if (json) { console.log(JSON.stringify(x, null, 2)); return 0; }
   console.log(`${id}  ${mark(x)}  ${m("alert", "alerta")}: ${x.level}${x.reasons.length ? ` (${x.reasons.map(why).join("; ")})` : ""}`);
-  console.log(m(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews`,
-    `rodadas ${x.rounds} de no máx. ${x.max}; tempo total ${dur(x.secs)}; ${x.findings} achado(s) nas revisões`));
+  const sevName: Record<string, string> = { blocker: m("blocker", "bloqueante"), critical: m("critical", "crítico"), major: m("major", "importante"), minor: m("minor", "menor"), suggestion: m("suggestion", "sugestão"), nit: "nit" };
+  const counts = Object.entries(x.bySeverity).sort(([a], [b]) => a.localeCompare(b)).map(([s, n]) => `${n} ${sevName[s] ?? s}`).join(", ") || m("0 findings", "0 achados");
+  console.log(m(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews: ${counts}${x.invalid ? ` (${x.invalid} invalid)` : ""}`,
+    `rodadas ${x.rounds} de no máx. ${x.max}; tempo total ${dur(x.secs)}; ${x.findings} achado(s) nas revisões: ${counts}${x.invalid ? ` (${x.invalid} inválido(s))` : ""}`));
   if (x.followups) console.log(m("follow-ups (only review counts): ", "follow-ups (só review conta): ") + Object.entries(x.followups).map(([k, n]) => `${k} ${n}`).join(", "));
   if (x.fronts?.length) console.log(m("fronts (only open ones count):", "frentes (só as abertas contam):"));
   for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
@@ -78,7 +86,8 @@ function invalidate(dir: string, review: string, nums: number[], why: string): n
   if (!nums.length) {
     const fs = parseFindings(readFileSync(file, "utf8"), 0);
     if (!fs.length) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
-    fs.forEach((f, i) => console.log(`${i + 1}. [${f.severity}] ${f.title.slice(0, 120)}`));
+    const invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
+    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1))} ${f.title.slice(0, 120)}`));
     return 0;
   }
   try {
@@ -86,6 +95,27 @@ function invalidate(dir: string, review: string, nums: number[], why: string): n
     return 0;
   } catch (e) { console.error((e as Error).message); return 2; }
 }
+
+/** --severity: override one finding, or list a review's effective severities when no number is given. */
+function setSeverity(dir: string, review: string, n: number | undefined, raw: string | undefined, why: string): number {
+  const file = join(dir, `${review}.out.md`);
+  if (!existsSync(file)) { console.error(m(`no review answer ${file}`, `sem resposta de revisão ${file}`)); return 1; }
+  const fs = parseFindings(readFileSync(file, "utf8"), 0), invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
+  if (n === undefined) {
+    if (fs.length === 0) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
+    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1))} ${f.title.slice(0, 120)}`));
+    return 0;
+  }
+  if (!raw || !normalizeSeverity(raw)) { console.error(raw ? `unknown severity: ${raw}` : USAGE); return 2; }
+  try {
+    const f = markSeverity(dir, review, n, raw, why);
+    console.log(`${review} ${n}. ${findingLabel(fs[n - 1]?.severity ?? f.severity, f.severity, invalid.has(n))} ${f.title.slice(0, 120)}`);
+    return 0;
+  } catch (e) { console.error((e as Error).message); return 2; }
+}
+
+const findingLabel = (original: string, override: string | undefined, invalid: boolean) =>
+  invalid ? "[invalid]" : override && override !== original ? `[${override} ← ${original}]` : `[${override ?? original}]`;
 
 const orq = (...a: string[]) => spawnSync(process.execPath, [CLI, ...a], { encoding: "utf8" });
 

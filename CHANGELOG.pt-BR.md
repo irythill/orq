@@ -7,6 +7,7 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ## [Unreleased]
 
 ### Adicionado
+- `orq rounds <ID> --severity <review> <n> <severidade> [--why <texto>]` registra a severidade efetiva escolhida pelo conductor para um achado; `--invalid` continua reservado aos achados julgados errados. A contagem por severidade exclui os achados inválidos da análise de repetição (#43).
 - `orq agent -R --reason external`: uma rodada de fix para achados de um revisor fora do ciclo do `orq pick review`
   (uma ferramenta de revisão que o usuário roda, um bot de revisão no PR) fica registrada mas não conta para
   `policy.max_rounds`, então não para mais o conductor no limite de rodadas (#223).
