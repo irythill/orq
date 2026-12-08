@@ -2446,8 +2446,18 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
   const pj = (test: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { test } }));
   const cmd = (test?: unknown) => testCommand(test === undefined ? {} : { repos: { api: { test } } }, "api", dir);
-  for (const [script, preset] of [["vitest run", "vitest"], ["jest --ci", "jest"], ["bun test", "bun"], ["tsc && node --test dist/x.test.js", "node"],
+  for (const [script, preset] of [["vitest run", "vitest"], ["jest --ci", "jest"], ["bun test", "bun"], ["node --test x.js", "node"],
     ["mocha", undefined]] as const) { pj(script); assert.equal(detect(dir).preset, preset, script); }
+  for (const script of ["tsc && node --test dist/x.test.js", "npm run build; node --test", "node --test dist/x.test.js"]) {
+    pj(script);
+    assert.equal(detect(dir).preset, undefined, script);
+    assert.equal(detect(dir).wholeSuite, true, script);
+    assert.equal((cmd() as { name: string; all: string; files?: string }).all, "npm test");
+    assert.equal((cmd() as { files?: string }).files, undefined);
+  }
+  pj("tsc && node --test dist/x.test.js");
+  assert.deepEqual(detect(dir), { preset: undefined, script: "tsc && node --test dist/x.test.js", wholeSuite: true });
+  pj("mocha");
   assert.match(cmd() as string, /^unsupported runner: 'mocha' — set repos\.api\.test/);
   assert.equal((cmd("pytest") as { name: string }).name, "pytest");
   const custom = cmd("cargo nextest run {files} --junit={report}") as { name: string; all: string; files?: string; related?: string };
@@ -2467,17 +2477,19 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const node = `<?xml version="1.0"?><testsuites><testsuite name="grp"><testcase name="one" classname="grp" file="${dir}/sub/a.test.mjs">
 <failure message="1 == 2">Error &lt;testcase name="fake"&gt;</failure></testcase><testcase name="two" classname="grp" file="${dir}/sub/a.test.mjs"/></testsuite>
 <testcase name="top fails" classname="test" file="${dir}/sub/a.test.mjs"><failure message="x"/></testcase><!-- <testcase name="c"><failure/></testcase> --></testsuites>`;
-  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], total: 3 });
+  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3 });
+  const load = `<?xml version="1.0" encoding="utf-8"?><testsuites><testcase name="${dir}/src/orq.test.ts" time="0.1" classname="test" file="${dir}/src/orq.test.ts" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>`;
+  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1 });
   // bun: a suite per file (dropped), nested describes, relative file.
   const bun = `<testsuites name="bun test"><testsuite name="sub/a.test.ts" file="sub/a.test.ts"><testsuite name="grp" file="sub/a.test.ts">
 <testsuite name="inner" file="sub/a.test.ts"><testcase name="one" classname="inner &gt; grp" file="sub/a.test.ts"><failure type="AssertionError"/></testcase>
 </testsuite><testcase name="two" classname="grp" file="sub/a.test.ts" /></testsuite><testcase name="top" classname="" file="sub/a.test.ts"><error/></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], total: 3 });
+  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3 });
   // pytest (xunit1): the root suite "pytest" gives way to the classname. gotestsum: no file, the package as the name.
   const py = `<testsuites><testsuite name="pytest"><testcase classname="tests.test_x.TestA" name="test_y" file="tests/test_x.py"><failure/></testcase></testsuite></testsuites>`;
   assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
   const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], total: 1 });
+  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
 });
 
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
@@ -2541,6 +2553,50 @@ process.exit(fail ? 1 : 0);\n`);
   r = run("baseline", "-x", "-w", ws, "-r", "api", "-b", "main");
   assert.equal(r.status, 1);
   assert.match(r.stdout + r.stderr, /writes no report/);
+});
+
+test("verify: Node load errors and empty reports fail instead of passing as pre-existing or zero new failures", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { test: "node runner.cjs" } }));
+  writeFileSync(join(repo, ".gitignore"), "node_modules\n");
+  writeFileSync(join(repo, "tests", "broken.test.js"), "fixture\n");
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("node:fs"), path = require("node:path"); const out = process.argv.find((x) => x.startsWith("--junit="))?.slice(8); const file = "tests/broken.test.js";
+if (out) fs.writeFileSync(out, '<testsuites><testcase name="' + file + '" classname="test" file="' + path.join(process.cwd(), file) + '" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>'); process.exit(1);\n`);
+  writeFileSync(join(repo, "src.js"), "base\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "src.js"), "changed\n"); git("add", "."); git("commit", "-qm", "change");
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n`);
+  const O = join(ws, ".orquestra", "X-1", "verify-api");
+  const verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=load-error load-error=tests\/broken\.test\.js /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Could not load\ntests\/broken\.test\.js/);
+
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node empty-runner.cjs --junit={report}"\n`);
+  writeFileSync(join(repo, "empty-runner.cjs"), `const fs = require("node:fs"); const out = process.argv.find((x) => x.startsWith("--junit="))?.slice(8); fs.writeFileSync(out, "<testsuites><testsuite name='empty'></testsuite></testsuites>");\n`);
+  writeFileSync(join(repo, "src.js"), "changed again\n"); git("add", "."); git("commit", "-qm", "empty report");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=0 reason=no-tests /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /# verify api .*: no tests ran/);
+
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node empty-runner.cjs --junit={report}"\nrelated = "node empty-runner.cjs {files} --junit={report}"\n`);
+  writeFileSync(join(repo, "src.js"), "related run\n"); git("add", "."); git("commit", "-qm", "related");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
 });
 
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {
