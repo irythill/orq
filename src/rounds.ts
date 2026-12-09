@@ -51,34 +51,42 @@ const LINK = /\[([^\]]*)\]\(([^)\s]*)\)/g;
 // Reviews run in a different worktree per round (".worktrees/<repo>-<id>.review-<pid>/"): drop it so the same file matches across rounds.
 const repoRel = (f: string) => f.replace(/\\/g, "/").replace(/^.*\.worktrees\/[^/]+\//, "");
 
+const BOLD_TAG = /^\*\*\[(blocker|major|minor|nit|suggestion|important|critical)\](?=[ \t]+(?!\*\*)\S.*?\*\*)/i;
+const TAG = /(?<![\\*])\[(blocker|major|minor|nit|suggestion|important|critical)\]/i;
+const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+
+/** Extract the target and display title from the text after a finding label. */
+function finding(round: number, severity: string, rest: string): Finding {
+  const byTarget = rest.replace(LINK, (_, t, p) => ` ${URL.test(p) ? blobPath(p) ?? t : repoRel(p)} `)
+    .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, (u) => ` ${blobPath(u) ?? ""} `);
+  const m = /([\w@./\\-]+\.\w+)(?::\d+(?:[-\u2013]\d+)?)?/.exec(byTarget);
+  const file = m ? repoRel(m[1]) : "";
+  return { round, severity, file, title: rest.replace(LINK, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim() };
+}
+
 /** One review item → finding. Only tagged severities or explicit unresolved-item labels count. */
 export function parseFindings(text: string, round: number): Finding[] {
   const out: Finding[] = [];
   for (const line of text.split("\n")) {
-    // A list item, a bare severity tag, or a bold tag heading.
-    const it = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line) ?? /^\s*(\[(?:blocker|major|minor|nit|suggestion|important|critical)\].*)$/i.exec(line)
-      ?? /^\s*(\*\*\[(?:blocker|major|minor|nit|suggestion|important|critical)\].*\*\*.*)$/i.exec(line);
-    if (!it) continue;
+    const list = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    const item = list?.[1] ?? line.trimStart();
+    const boldTag = BOLD_TAG.exec(item);
+    if (!list && !boldTag && !item.startsWith("[")) continue;
     const sevOf = (w?: string) => { const k = fold(w ?? ""); return Object.hasOwn(SEV, k) ? SEV[k] : undefined; };
-    const resolution = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i.exec(it[1]);
+    const resolution = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i.exec(item);
     if (resolution) {
       if (/NOT\s+RESOLVED|NÃO\s+RESOLVIDO/i.test(resolution[1])) {
-        const rest = it[1].slice(resolution[0].length).replace(/^\s*[—–:-]?\s*/, "");
-        const target = /([\w@./\\-]+\.\w+)(?::\d+(?:[-\u2013]\d+)?)?/.exec(rest);
-        out.push({ round, severity: "blocker", file: target ? repoRel(target[1]) : "", title: rest.replace(/[\*_]/g, "").replace(/\s+/g, " ").trim() });
+        const rest = item.slice(resolution[0].length).replace(/^\s*[—–:-]?\s*/, "");
+        out.push(finding(round, "blocker", rest));
       }
       continue;
     }
-    let m0 = /^\*\*\s*(\p{L}+)/u.exec(it[1]); // a leading bold severity wins over a [tag]
-    if (!sevOf(m0?.[1])) m0 = /\[(blocker|major|minor|nit|suggestion|important|critical)\]/i.exec(it[1]);
+    let m0 = /^\*\*\s*(\p{L}+)/u.exec(item); // a leading bold severity wins over a [tag]
+    if (!sevOf(m0?.[1])) m0 = boldTag ?? TAG.exec(item.replace(CODE_SPAN, (span) => " ".repeat(span.length)));
     const sev = sevOf(m0?.[1]);
-    if (!m0 || !sev) continue;
-    const rest = it[1].replace(m0[0], " ");
-    const byTarget = rest.replace(LINK, (_, t, p) => ` ${URL.test(p) ? blobPath(p) ?? t : repoRel(p)} `)
-      .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, (u) => ` ${blobPath(u) ?? ""} `);
-    const m = /([\w@./\\-]+\.\w+)(?::\d+(?:[-\u2013]\d+)?)?/.exec(byTarget);
-    const file = m ? repoRel(m[1]) : "";
-    out.push({ round, severity: sev, file, title: rest.replace(LINK, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim() });
+    if (!m0 || !sev || (!list && m0.index !== 0)) continue;
+    const rest = item.slice(0, m0.index) + " " + item.slice(m0.index + m0[0].length);
+    out.push(finding(round, sev, rest));
   }
   return out;
 }

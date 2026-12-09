@@ -3330,7 +3330,7 @@ No new blocker or suggestion found in the fix diff.
 
 ## Outside the fix diff
 
-**[blocker] src/commands/setup.ts:125** — workspace setup has a regression.`;
+**[blocker] \`src/commands/setup.ts:125\`** — workspace setup has a regression.`;
   const fixtureFindings = parseFindings(reviewFixture, 0);
   assert.equal(hasVerdict(reviewFixture), true);
   assert.equal(fixtureFindings.length, 1);
@@ -3344,6 +3344,22 @@ No new blocker or suggestion found in the fix diff.
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
+});
+
+test("rounds: an approved review can quote severity tag syntax without adding findings (#247)", () => {
+  const approved = readFileSync(new URL("../src/fixtures/fixture-approved-review.md", import.meta.url), "utf8");
+  assert.deepEqual(parseFindings(approved, 0), []);
+  assert.equal(hasVerdict(approved), true);
+  assert.deepEqual(parseFindings("- Use **[blocker] file:line** for a finding.\n**[blocker]** is the tag format.", 0), []);
+});
+
+test("rounds: unresolved items use the same link targets as tagged findings (#247)", () => {
+  const detail = "[src/a.ts:12](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  const linked = "[source](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  for (const label of ["NOT RESOLVED", "NÃO RESOLVIDO"]) {
+    assert.equal(parseFindings(`1. **${label}** — ${detail}`, 1)[0].file, "src/a.ts");
+    assert.deepEqual(parseFindings(`1. **${label}** — ${linked}`, 1), parseFindings(`1. [blocker] ${linked}`, 1));
+  }
 });
 
 test("rounds: findings parse from tagged list items and match by file + word overlap", () => {
