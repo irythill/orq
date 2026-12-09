@@ -19,10 +19,12 @@ Two layers, to keep **your way of working** apart from **the team's project**:
 | File | Whose | What it holds |
 |---|---|---|
 | `~/.config/orq/config.toml` | yours, stays on your machine | agents, accounts, models per role and level, pick weights, memory limits |
-| `<workspace>/.orq/workspace.toml` | the team's, versioned | Plane (projects, issue standard), repos, base branch, verification, tests, dependencies |
+| `<workspace>/.orq/workspace.toml` | the team's, versioned | repos, base branch, verification, tests, dependencies |
 
 The more specific one wins, key by key. JSON works too (`config.json`). To see the merged result: `orq config`
 (everything), `orq config get policy.weights`, `orq config files`.
+
+The workspace's tracker, verb map and issue standard belong in `ORQ.md`; tracker selection is not part of developer config.
 
 ## Example: personal config
 
@@ -68,9 +70,11 @@ max_per_account = 2                      # an account already holding this many 
 reset_grace_min = 15                     # every window over the trigger resetting within this many minutes skips the move
 
 [git]
+branch_prefix = ""                      # issue branches: empty by default; e.g. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Branch/worktree name → issue ID, for `orq gc` and `orq ci` — default shown; regex, named group `issue` (else group 1)
 
 [policy]
+child_mcp = []                           # MCP server names children may use; built-in agents disable every other configured server
 quota_week = 95                          # ≥ 95% of the week → agent out
 quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, by task level
 review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
@@ -93,6 +97,15 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+`git.branch_prefix` applies to issue branch names. The default is empty; set a personal value such as `"me/"` to keep your
+branches distinct. Worktree directories use `<repo>-<lowercase-id>` regardless of the branch prefix. `git.issue_pattern`
+continues to find issue IDs in existing names, including legacy `plane-<id>` branches and worktrees.
+
+Codex, Copilot and OpenCode children start with none of the MCP servers in their CLI's own config enabled; add server
+names to `policy.child_mcp` to let children use them. Claude children always start with an empty MCP config
+(`--strict-mcp-config`), and Antigravity children still load their MCP config (#238). Custom `agents.<name>.run`
+templates remain under the user's control.
 
 The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
 tables partially override the policy values; omitted keys keep the policy value.

@@ -6,6 +6,12 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-09
+
+### Changed
+- The `/issue` playbook and workspace map use tracker verbs, with setup examples for Plane, Linear, Jira and GitHub Issues; tracker selection now lives in the workspace instead of `tracker.kind` (#68).
+- Issue branches use configurable `git.branch_prefix` (empty by default), and built-in child agents disable configured MCP servers unless listed in `policy.child_mcp` (#69).
+
 ## [0.19.0] — 2026-12-08
 
 ### Changed

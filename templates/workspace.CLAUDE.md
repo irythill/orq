@@ -16,7 +16,7 @@ rules — read the repo's own before touching it. This file only holds the map a
 ## Scope
 - Before dispatching, split big issues into sub-issues or sequential batches (one PR, one implementer each) when they touch
   several unrelated areas, change roughly >400 lines, mix refactor with behavior change, or have independent acceptance
-  criteria. Each batch must be testable and reviewable on its own; record the split in Plane before starting.
+  criteria. Each batch must be testable and reviewable on its own; record the split in the tracker before starting.
 - Reviews hitting `policy.max_rounds`, repeated findings or the implementer asking to change scope mean it was too big:
   stop and split the remainder instead of forcing more rounds. `orq rounds <ID> --diagnose` asks an independent agent why
   (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word).
@@ -32,28 +32,39 @@ rules — read the repo's own before touching it. This file only holds the map a
 
 ## Branches
 - Work starts from an **updated `origin/<Base>`** (Base column) and comes back through a PR to the same base.
-- **Branch prefix:** `{{prefix, e.g. your-user/ — or empty}}` → one branch per issue `<prefix>plane-<lowercase-id>`.
-  Worktrees in `{{WORKSPACE}}/.worktrees/<repo>-plane-<id>`.
+- **Branch prefix:** read the developer's `git.branch_prefix` with `orq config get git.branch_prefix` (defaults to empty).
+  One branch per issue `<prefix><lowercase-id>`. Worktrees in `{{WORKSPACE}}/.worktrees/<repo>-<lowercase-id>`.
 - Commit/PR conventions live **in each repo** (`.claude|.agents/skills/commit-conventions`,
   `.github/pull_request_template.md`, `commitlint`) — don't copy them here; the `/issue` skill tells the implementer
   to follow them.
 - **Never** merge, push to the base/`main` or deploy unless the user asks.
 
-## Plane ({{PLANE_URL}}, workspace `{{SLUG}}`)
-| Project | Identifier | project_id | Repos |
-|---|---|---|---|
-| {{name}} | `{{ID}}` | `{{uuid}}` | {{repos}} |
+## Tracker
+- **Tracker:** {{name and workspace or account}}
+- **MCP:** {{MCP server name, or file operations when a tracker needs no MCP}}
+- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format; map each verb used by the playbook.
+  | Playbook verb | MCP tool/call or file operation |
+  |---|---|
+  | read issue (including comments) | {{tool/call}} |
+  | comment | {{tool/call}} |
+  | set state | {{tool/call}} |
+  | create issue / sub-issue | {{tool/call}} |
+  | link / relate | {{tool/call, or — when unsupported/unneeded}} |
+- **States:** Backlog (ideas), Todo, In Progress, In Review and Done map to {{tracker state names or transition IDs}}.
 
-States: Backlog → Todo → In Progress → **In Review** → Done.
+### Projects
+| Project | Identifier | Project ID | Repos |
+|---|---|---|---|
+| {{name}} | `{{ID}}` | `{{project_id}}` | {{repos}} |
 
 ### Issue standard (when creating or triaging)
 - **State**: `Todo` if ready, `Backlog` if still an idea.
 - **Assignee**: `{{user}}` → `{{user_id}}`.
-- **Created by**: automatic (owner of the MCP token).
+- **Created by**: {{automatic, or required creator identity}}
 - **Priority**: `urgent` / `high` / `medium` (default) / `low`.
 - **Labels**: {{convention — e.g. 1 type + at least 1 area}}.
-- **Module**: pick an existing, active one; none fits → propose one to the user before creating it.
+- **Component/module/custom fields**: {{workspace convention, or —}}
 - **Parent/relation** to the originating issue, when there is one.
 
 ### MCP limitations
-- {{e.g. don't use `pql`; `workitem count` returns 404}}
+- {{tracker-specific constraints; use `—` when none}}

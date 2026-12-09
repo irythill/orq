@@ -26,6 +26,7 @@ export const DEFAULTS: Obj = {
   },
   agents: {}, // only agents declared here are available; run templates: built in for 5 (src/agents.ts), or `run = ...`
   policy: {
+    child_mcp: [], // MCP server names children may use; all others are disabled for built-in agents
     quota_limit: 90, // also caps the 5h pick limit; marks ! in `orq quota --line`
     quota_week: 95, // weekly % from which an agent/account is skipped
     quota_5h: { simple: 90, medium: 85, heavy: 80 }, // same for the 5h window, per task level
@@ -45,9 +46,8 @@ export const DEFAULTS: Obj = {
   // "claude" covers every account in claude-accounts.
   quota: { claude: "builtin", codex: "builtin", opencode: "builtin", antigravity: "builtin", copilot: "builtin" },
   // Issue ID in a branch/worktree name (orq gc, orq ci): case-insensitive regex, the named group "issue" (else group 1) is the ID.
-  // The default finds <LETTERS>-<DIGITS> anywhere (feature/ABC-123, abc-123-fix, plane-abc-123-api-2); suffixes are ignored.
-  git: { issue_pattern: "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])" },
-  tracker: { kind: "none" }, // plane | none
+  // The default finds <LETTERS>-<DIGITS> anywhere (feature/ABC-123, abc-123-fix); suffixes and legacy prefixes are ignored.
+  git: { branch_prefix: "", issue_pattern: "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])" },
   repos: {}, // defined by the workspace
 };
 

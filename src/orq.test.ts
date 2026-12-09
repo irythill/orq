@@ -12,7 +12,7 @@ import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { FORMATS, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { buildPrompt, diagnosisGate, recommendation, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
@@ -43,6 +43,45 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 
 test("merge is deep, key by key", () => {
   assert.deepEqual(merge({ a: { x: 1, y: 2 }, b: 1 }, { a: { y: 3 }, c: [1] }), { a: { x: 1, y: 3 }, b: 1, c: [1] });
+});
+
+test("git.branch_prefix defaults empty and accepts a personal prefix", () => {
+  assert.equal((DEFAULTS.git as Record<string, unknown>).branch_prefix, "");
+  assert.equal(((merge(DEFAULTS, { git: { branch_prefix: "me/" } }).git as Record<string, unknown>).branch_prefix), "me/");
+});
+
+test("legacy [tracker] config loads while tracker selection is no longer a default", () => {
+  const { root, env } = sandbox();
+  const config = join(root, "legacy.toml");
+  writeFileSync(config, '[tracker]\nkind = "plane"\n');
+  const result = spawnSync(process.execPath, [CLI, "config"], { env: { ...env, ORQ_CONFIG: config }, cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"tracker"\s*:\s*\{\s*"kind"\s*:\s*"plane"\s*\}/);
+  assert.equal("tracker" in DEFAULTS, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("child MCP overrides disable every configured server except explicit opt-ins", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-mcp-")), home = join(root, "home"), codexHome = join(home, ".codex");
+  mkdirSync(codexHome, { recursive: true });
+  writeFileSync(join(codexHome, "config.toml"), '[mcp_servers.jira-enterprise]\nurl = "https://example.invalid/mcp"\n\n[mcp_servers.keep-me]\nurl = "https://example.invalid/keep"\n');
+  const configs = childMcpConfigs({ CODEX_HOME: codexHome, XDG_CONFIG_HOME: join(root, "config") }, home);
+  assert.deepEqual(childMcpOverrides("codex", { policy: { child_mcp: ["keep-me"] } }, configs).codex,
+    ["-c", "mcp_servers.jira-enterprise.enabled=false", "-c", "mcp_servers.keep-me.enabled=true"]);
+  assert.deepEqual(childMcpOverrides("codex", {}, configs).codex,
+    ["-c", "mcp_servers.jira-enterprise.enabled=false", "-c", "mcp_servers.keep-me.enabled=false"]);
+  const all = { ...configs, opencode: { "jira-enterprise": { type: "remote", url: "https://example.invalid" } },
+    copilot: { "jira-enterprise": { type: "http", url: "https://example.invalid" } } };
+  const optIn = childMcpOverrides("opencode", { policy: { child_mcp: ["jira-enterprise"] } }, all);
+  assert.deepEqual(optIn.opencode["jira-enterprise"], { type: "remote", url: "https://example.invalid", enabled: true });
+  assert.deepEqual(childMcpOverrides("copilot", {}, all).copilot, ["--disable-mcp-server", "jira-enterprise"]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("missing CLI MCP config is tolerated", () => {
+  const configs = childMcpConfigs({ CODEX_HOME: join(tmpdir(), "orq-no-codex-config"), XDG_CONFIG_HOME: join(tmpdir(), "orq-no-cli-config") }, tmpdir());
+  assert.deepEqual(configs, { codex: {}, opencode: {}, copilot: {} });
+  assert.deepEqual(childMcpOverrides("codex", {}, configs).codex, []);
 });
 
 test("parseLocal reads a bare date as local midnight", () => {
