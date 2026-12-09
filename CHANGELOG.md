@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-09
+
 ### Fixed
 - Round review verdict parsing counts explicit RESOLVED / NOT RESOLVED items (Portuguese forms included), bold `[blocker]` headings and “no new findings” approvals; unresolved items count as blocker findings (#247).
 
