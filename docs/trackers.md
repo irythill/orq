@@ -4,6 +4,8 @@
 
 The `/issue` playbook uses these workspace verbs: **read issue** (including comments), **comment**, **set state**, **create issue / sub-issue**, and **link / relate** when the tracker supports it. Tool and call names depend on the MCP server and version; these examples show the mapping shape. Confirm the available calls in the MCP server you use.
 
+**Permissions:** orq does not pre-approve any MCP tool. To spare the conductor a prompt per call, allow only your tracker's tools in the workspace's Claude Code settings (`.claude/settings.local.json`), e.g. `"mcp__plane__workitem"`, `"mcp__plane__workitem_comment"`; never a wildcard such as `mcp__*`, which also approves every other server's tools.
+
 In `ORQ.md`, document the MCP server (or file operations for a future tracker without MCP), the calls for each verb, the states used by the playbook, projects, issue standard and limitations.
 
 ## Plane

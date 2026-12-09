@@ -4,6 +4,8 @@
 
 O playbook `/issue` usa estes verbos do workspace: **ler issue** (incluindo comentários), **comentar**, **definir estado**, **criar issue / sub-issue** e **vincular / relacionar** quando o tracker oferecer suporte. Os nomes de ferramentas e chamadas dependem do servidor MCP e da versão; estes exemplos mostram o formato do mapeamento. Confirme as chamadas disponíveis no servidor usado.
 
+**Permissões:** o orq não pré-aprova nenhuma ferramenta MCP. Para poupar o conductor de uma confirmação por chamada, libere só as ferramentas do seu tracker nas configurações do Claude Code do workspace (`.claude/settings.local.json`), por exemplo `"mcp__plane__workitem"`, `"mcp__plane__workitem_comment"`; nunca um curinga como `mcp__*`, que aprova também as ferramentas de todos os outros servidores.
+
 Em `ORQ.md`, documente o servidor MCP (ou operações em arquivos para um tracker futuro sem MCP), as chamadas de cada verbo, os estados usados pelo playbook, os projetos, o padrão de issue e as limitações.
 
 ## Plane
