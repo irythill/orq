@@ -18,7 +18,7 @@ import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
-import { parseUpArgs, plan as upPlan, sessionName as upSessionName } from "./commands/up.js";
+import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -44,7 +44,7 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 
 test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {
   assert.deepEqual(parseUpArgs(["./workspace", "codex", "-", "model-x"]),
-    { workspaceArg: "./workspace", rest: ["codex", "-", "model-x"], print: false, answer: false, help: false, error: undefined });
+    { workspaceArg: "./workspace", rest: ["codex", "-", "model-x"], print: false, help: false, error: undefined });
   assert.deepEqual(parseUpArgs(["codex", "--print"]).rest, ["codex"]);
   assert.equal(upSessionName("/tmp/project.name:one"), "orq-project-name-one");
   const p = upPlan("/tmp/project.name", ["codex", "-", "model"], "/tmp/cli.js");
@@ -54,43 +54,120 @@ test("orq up parses workspace and conductor arguments and makes tmux-safe sessio
   assert.match(p.commands.join("\n"), /status-interval.*15/);
   assert.match(p.commands.join("\n"), /status-right/);
   assert.match(p.commands.join("\n"), /@orq_ws/);
-  assert.match(p.commands.join("\n"), /choose-window/);
+  assert.match(p.commands.join("\n"), /choose-tree -Zw -t/);
+  const answerBinding = p.commands.find((c) => c[0] === "bind-key" && c[3] === ".")!;
+  assert.equal(answerBinding[7].match(/up --answer #\{pane_id\}/g)?.length, 2);
 });
 
 test("orq up --print emits a tmux session plan without invoking tmux", () => {
   const { root, env } = sandbox();
   writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
-  const r = spawnSync(process.execPath, [CLI, "up", "--print"], { env: { ...env, PATH: "" }, cwd: root, encoding: "utf8" });
+  const r = spawnSync(process.execPath, [CLI, "up", "--print"], { env: { ...env, PATH: "", TMUX: "" }, cwd: root, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /new-session/);
   assert.match(r.stdout, /status-interval/);
   assert.match(r.stdout, /attach-session/);
+  assert.match(r.stdout, /move-window -t/);
   rmSync(root, { recursive: true, force: true });
 });
 
-test("orq up creates once and attaches to an existing session with a fake tmux", () => {
+test("orq up reattaches and preserves the original prefix bindings across workspaces", { skip: process.platform === "win32" }, () => {
   const { root, env } = sandbox(), bin = join(root, "bin"), calls = join(root, "tmux.log"), marker = join(root, "session");
   mkdirSync(bin);
-  writeFileSync(join(bin, "tmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMUX_FAKE_CALLS\"\ncase \"$1\" in\n  has-session) test -f \"$TMUX_FAKE_SESSION\" ;;\n  new-session) touch \"$TMUX_FAKE_SESSION\" ;;\n  *) exit 0 ;;\nesac\n", { mode: 0o755 });
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$TMUX_FAKE_CALLS"
+case "$1" in
+  has-session) test -f "$TMUX_FAKE_SESSION-$3" ;;
+  new-session) touch "$TMUX_FAKE_SESSION-$4" ;;
+  list-keys)
+    if test -f "$TMUX_FAKE_SESSION-key-$4"; then
+      cat "$TMUX_FAKE_SESSION-key-$4"
+    elif test "$4" = w; then
+      printf '%s\\n' 'bind-key -r -N "Custom picker" -T prefix w display-message "my windows"'
+    else
+      exit 1
+    fi ;;
+  bind-key)
+    if test "$2" = -r; then shift; fi
+    printf 'bind-key -T prefix %s if-shell -F "%s" "orq action" "%s"\\n' "$4" "$7" "$9" > "$TMUX_FAKE_SESSION-key-$4" ;;
+esac
+`, { mode: 0o755 });
   writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
-  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, TMUX_FAKE_CALLS: calls, TMUX_FAKE_SESSION: marker };
+  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, TMUX: "", TMUX_FAKE_CALLS: calls, TMUX_FAKE_SESSION: marker };
   const first = spawnSync(process.execPath, [CLI, "up"], { env: e, cwd: root, encoding: "utf8" });
   const again = spawnSync(process.execPath, [CLI, "up", "codex"], { env: e, cwd: root, encoding: "utf8" });
   assert.equal(first.status, 0, first.stderr);
   assert.equal(again.status, 0, again.stderr);
   assert.match(again.stdout, /extra arguments ignored/);
+  const other = join(root, "other");
+  mkdirSync(other);
+  writeFileSync(join(other, ".orquestra-conductor.md"), "instructions\n");
+  const second = spawnSync(process.execPath, [CLI, "up", other], { env: e, cwd: root, encoding: "utf8" });
+  assert.equal(second.status, 0, second.stderr);
   const log = readFileSync(calls, "utf8");
-  assert.equal((log.match(/^new-session /gm) ?? []).length, 1);
-  assert.equal((log.match(/^attach-session /gm) ?? []).length, 2);
+  assert.equal((log.match(/^new-session /gm) ?? []).length, 2);
+  assert.equal((log.match(/^attach-session /gm) ?? []).length, 3);
+  assert.equal((log.match(/^list-keys -T prefix [w.]$/gm) ?? []).length, 4);
+  assert.equal((log.match(/^bind-key /gm) ?? []).length, 2);
+  assert.match(log, /^bind-key -r -T prefix w .* display-message "my windows"$/m);
+  assert.match(log, /^bind-key -T prefix \. .* command-prompt \{ move-window -t '%%' \}$/m);
   rmSync(root, { recursive: true, force: true });
 });
 
-test("board --line prints queue, running agents and cached quota in one line", () => {
-  const { root, env } = sandbox();
-  const r = spawnSync(process.execPath, [CLI, "board", "--line", "-w", root], { env, cwd: root, encoding: "utf8" });
+test("orq up --answer opens the given pane's answer even from another tmux pane", { skip: process.platform === "win32" }, () => {
+  const { root, env } = sandbox(), bin = join(root, "bin"), states = join(env.XDG_STATE_HOME, "orq", "agents");
+  const prefix = join(root, ".orquestra", "DEMO-1", "worker");
+  mkdirSync(bin);
+  mkdirSync(dirname(prefix), { recursive: true });
+  mkdirSync(states, { recursive: true });
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh
+case "$1" in
+  show-options) test "$4" = '$2' && printf '%s\\n' "$ORQ_TEST_WS" ;;
+  display-message) printf '%%99\\n' ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(states, "worker.json"), JSON.stringify({ prefix, pid: process.pid, at: new Date().toISOString() }));
+  writeFileSync(`${prefix}.pane`, "tmux:%7\n");
+  writeFileSync(`${prefix}.out.md`, "answer from pane 7\n");
+  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, ORQ_TEST_WS: root, PAGER: "cat" };
+  const r = spawnSync(process.execPath, [CLI, "up", "--answer", "%7", "$2"], { env: e, cwd: root, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout.trim(), /^q \d+ · run \d+ ·/);
-  assert.equal(r.stdout.trim().split("\n").length, 1);
+  assert.equal(r.stdout, "answer from pane 7\n");
+  writeFileSync(`${prefix}.done`, `status=ok at=${new Date().toISOString()}\n`);
+  const menu = spawnSync(process.execPath, [CLI, "up", "--answer", "%6", "$2"], { env: e, cwd: root, encoding: "utf8", input: "1\n" });
+  assert.equal(menu.status, 0, menu.stderr);
+  assert.match(menu.stdout, /^1\. worker ok \S+/);
+  assert.match(menu.stdout, /answer from pane 7\n$/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("orq up lists and selects the 15 most recent answers in its workspace", () => {
+  const workspace = resolve("demo"), prefix = (i: number) => join(workspace, ".orquestra", "DEMO-1", `agent-${i}`);
+  const answers = Array.from({ length: 17 }, (_, i) => ({ prefix: prefix(i), title: `Agent ${i}`, status: "ok", at: i * 1000 }));
+  answers.push({ prefix: resolve("elsewhere", ".orquestra", "DEMO-2", "agent"), title: "Another workspace", status: "fail", at: 17_000 });
+  const menu = recentAnswers(answers, workspace, 18_000);
+  assert.equal(menu.length, 15);
+  assert.deepEqual(menu[0], { file: `${prefix(16)}.out.md`, label: "1. Agent 16 ok 2s" });
+  assert.equal(selectAnswer(menu, " 15 "), `${prefix(2)}.out.md`);
+  for (const invalid of ["", "0", "16", "1x"]) assert.equal(selectAnswer(menu, invalid), undefined);
+});
+
+test("board --line scopes running agents to -w and keeps the test queue global", () => {
+  const { root, env } = sandbox();
+  const first = join(root, "first"), second = join(root, "second"), state = join(env.XDG_STATE_HOME, "orq");
+  const agents = join(state, "agents"), queue = join(state, "locks", "verify");
+  mkdirSync(agents, { recursive: true });
+  mkdirSync(queue, { recursive: true });
+  for (const [name, ws] of [["first", first], ["second", second]]) {
+    const prefix = join(ws, ".orquestra", "DEMO-1", "worker");
+    writeFileSync(join(agents, `${name}.json`), JSON.stringify({ prefix, pid: process.pid, at: new Date().toISOString() }));
+  }
+  writeFileSync(join(queue, "wait.json"), JSON.stringify({ pid: process.pid, label: "test", at: Date.now(), held: false }));
+  for (const [count, args] of [[1, ["-w", first]], [1, ["-w", second]], [2, ["-w", first, "-w", second]], [2, []]] as const) {
+    const r = spawnSync(process.execPath, [CLI, "board", "--line", ...args], { env, cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), `q 1 · run ${count} · -`);
+  }
   rmSync(root, { recursive: true, force: true });
 });
 

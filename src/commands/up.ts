@@ -2,13 +2,16 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
 import { ALIASES, onPath } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
 import { m } from "../i18n.js";
-import { stateDir } from "../paths.js";
+import { alive } from "../lock.js";
+import { stateDir, workspaceOfPrefix } from "../paths.js";
 import { parseArgs, findWorkspace, USAGE as CONDUCTOR_USAGE } from "./conductor.js";
+import { dur } from "./board.js";
 
 export const USAGE = m(
   "orq up [<workspace>] [agent] [account|-] [model] [--print]   open a conductor workspace in tmux",
@@ -28,13 +31,22 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 export interface UpPlan { session: string; workspace: string; commands: string[][]; attach: string[] }
 
+const bindingGuard = "#{&&:#{@orq_ws},#{@orq_session}}";
+
 /** Builds all commands for a new session; the same plan backs --print and execution. */
 export function plan(workspace: string, args: string[], commandPath = cliPath): UpPlan {
   const session = sessionName(workspace);
-  const conductor = [process.execPath, commandPath, "conductor", ...args].map(shq).join(" ");
+  const conductor = ["env", "ORQ_TERMINAL=tmux", `ORQ_CONDUCTOR_ID=${session}`, process.execPath, commandPath, "conductor", ...args].map(shq).join(" ");
   const orq = `${shq(process.execPath)} ${shq(commandPath)}`;
+  const server = "tmux -S #{q:socket_path}";
+  const windows = `${server} choose-tree -Zw -t #{pane_id} -f '##{==:##{session_id},#{session_id}}'`;
+  const answer = shq(`${orq} up --answer #{pane_id} '#{session_id}'`);
+  const popup = `${server} display-popup -EE -c #{q:client_name} ${answer}`;
+  const window = `${server} new-window -t '#{session_id}:' -n answer ${answer}`;
+  // run-shell expands the source pane and client before tmux opens another terminal.
+  const answerWindow = `case #{q:version} in [012].*|3.[01]|3.[01][!0-9]*) ${window} ;; *) ${popup} ;; esac`;
   const commands = [
-    ["new-session", "-d", "-s", session, "-n", "conductor", "-c", workspace, "-e", "ORQ_TERMINAL=tmux", "-e", `ORQ_CONDUCTOR_ID=${session}`, conductor],
+    ["new-session", "-d", "-s", session, "-n", "conductor", "-c", workspace, conductor],
     ["set-environment", "-t", session, "ORQ_TERMINAL", "tmux"],
     ["set-environment", "-t", session, "ORQ_CONDUCTOR_ID", session],
     ["set-option", "-t", session, "@orq_ws", workspace],
@@ -42,8 +54,8 @@ export function plan(workspace: string, args: string[], commandPath = cliPath): 
     ["set-option", "-t", session, "status-interval", "15"],
     ["set-option", "-t", session, "status-right-length", "100"],
     ["set-option", "-t", session, "status-right", `#[fg=colour39]orq #[default]#(${orq} board --line -w ${shq(workspace)})`],
-    ["bind-key", "-T", "prefix", "w", "if", "-F", "#{@orq_ws}", `choose-window -t ${session}`],
-    ["bind-key", "-T", "prefix", ".", "if", "-F", "#{@orq_ws}", `if-shell -F '#{>=:#{version},3.2}' 'display-popup -E \"${orq} up --answer\"' 'new-window -n answer \"${orq} up --answer\"'`],
+    ["bind-key", "-T", "prefix", "w", "if-shell", "-F", bindingGuard, `run-shell -b ${shq(windows)}`, "choose-tree -Zw"],
+    ["bind-key", "-T", "prefix", ".", "if-shell", "-F", bindingGuard, `run-shell -b ${shq(answerWindow)}`, "command-prompt { move-window -t '%%' }"],
   ];
   const attach = process.env.TMUX ? ["switch-client", "-t", session] : ["attach-session", "-t", session];
   return { session, workspace, commands, attach };
@@ -53,33 +65,114 @@ function tmux(args: string[], cwd?: string): ReturnType<typeof spawnSync> {
   return spawnSync("tmux", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
-/** Locates the answer belonging to the tmux pane in the current window, then opens it with the configured pager. */
-export function openAnswer(): number {
-  const pane = String(tmux(["display-message", "-p", "#{pane_id}"]).stdout ?? "").trim();
-  if (!pane) { console.error(m("orq up: could not identify the current tmux pane", "orq up: não foi possível identificar o pane atual do tmux")); return 2; }
-  let answer = "";
+/** Keep the existing command for sessions without the orq options. */
+function bindingWithFallback(command: string[]): string[] | undefined {
+  const key = command[3];
+  const listed = tmux(["list-keys", "-T", "prefix", key]);
+  if (listed.status !== 0) return command;
+  const match = /^bind(?:-key)?\s+((?:(?:-r|-N\s+(?:"(?:\\.|[^"\\])*"|'[^']*'|\S+))\s+)*)-T\s+prefix\s+(\S+)\s+(.+)$/
+    .exec(String(listed.stdout ?? "").trim());
+  if (!match || match[2] !== key) return command;
+  const previous = match[3];
+  if (previous.includes(bindingGuard)) return undefined;
+  if (/^if(?:-shell)?\s+-F\s+["']?#\{@orq_ws\}["']?\s/.test(previous)
+    && (key === "w" ? previous.includes("choose-window -t orq-") : previous.includes("up --answer"))) return command;
+  const binding = [...command.slice(0, -1), previous];
+  if (/(^|\s)-r(\s|$)/.test(match[1])) binding.splice(1, 0, "-r");
+  return binding;
+}
+
+interface Answer { prefix: string; title: string; status: string; at: number }
+
+/** Build the numbered menu from recorded answers in the session's workspace. */
+export function recentAnswers(answers: Answer[], workspace: string, now: number) {
+  return answers.filter((a) => workspaceOfPrefix(a.prefix) === workspace).sort((a, b) => b.at - a.at).slice(0, 15)
+    .map((a, i) => ({
+      file: `${a.prefix}.out.md`,
+      label: `${i + 1}. ${a.title.replace(/[\x00-\x1f\x7f]/g, " ")} ${a.status} ${dur(Math.max(0, Math.floor((now - a.at) / 1000)))}`,
+    }));
+}
+
+export function selectAnswer(answers: ReturnType<typeof recentAnswers>, choice: string): string | undefined {
+  const number = choice.trim();
+  return /^\d+$/.test(number) ? answers[Number(number) - 1]?.file : undefined;
+}
+
+interface AnswerRun { prefix: string; title?: string; status?: string; at: string; end?: string; pid?: number }
+
+/** A prefix can be reused, so only its latest state describes the current pane and answer files. */
+function answerRuns(): AnswerRun[] {
+  const dir = join(stateDir(), "agents"), latest = new Map<string, AnswerRun>();
+  let files: string[];
+  try { files = readdirSync(dir); } catch { return []; }
+  for (const file of files) {
+    if (!file.endsWith(".json")) continue;
+    try {
+      const run = JSON.parse(readFileSync(join(dir, file), "utf8")) as AnswerRun;
+      const at = Date.parse(run.at), previous = latest.get(run.prefix);
+      if (typeof run.prefix === "string" && Number.isFinite(at) && (!previous || at > Date.parse(previous.at))) latest.set(run.prefix, run);
+    } catch { /* a single unreadable run does not hide other answers */ }
+  }
+  return [...latest.values()];
+}
+
+const read = (file: string) => { try { return readFileSync(file, "utf8"); } catch { return ""; } };
+
+/** Opens a live pane's answer or offers recent answers from its session's workspace. */
+export async function openAnswer(pane = "", session = ""): Promise<number> {
+  if (!/^%\d+$/.test(pane) || !/^\$\d+$/.test(session)) return 2;
+  const result = tmux(["show-options", "-qv", "-t", session, "@orq_ws"]);
+  const workspace = String(result.stdout ?? "").replace(/\r?\n$/, "");
+  if (result.status !== 0 || !workspace) return 2;
+  const answers: Answer[] = [];
+  for (const run of answerRuns()) {
+    const file = `${run.prefix}.out.md`;
+    if (!existsSync(file)) continue;
+    const ws = workspaceOfPrefix(run.prefix);
+    const live = !run.end && !["ok", "fail", "killed"].includes(run.status ?? "") && alive(run.pid ?? 0);
+    if (live && (!ws || ws === workspace) && read(`${run.prefix}.pane`).trim() === `tmux:${pane}`) return pageAnswer(file);
+    if (ws !== workspace) continue;
+    const done = read(`${run.prefix}.done`);
+    const doneAt = Date.parse(done.match(/\bat=(\S+)/)?.[1] ?? "");
+    const status = doneAt >= Date.parse(run.at) ? done.match(/\bstatus=(\S+)/)?.[1] : undefined;
+    const at = status ? doneAt : Date.parse(run.end ?? run.at);
+    answers.push({ prefix: run.prefix, title: run.title || basename(run.prefix), status: status ?? run.status ?? (live ? "running" : "died"), at });
+  }
+  const menu = recentAnswers(answers, workspace, Date.now());
+  if (!menu.length) {
+    console.error(m("orq up: no agent answers recorded for this workspace", "orq up: nenhuma resposta de agente registrada para este workspace"));
+    return 1;
+  }
+  console.log(menu.map((item) => item.label).join("\n"));
+  process.stdout.write(m("Answer number (Enter to close): ", "Número da resposta (Enter para fechar): "));
+  const input = createInterface({ input: process.stdin });
   try {
-    for (const file of readdirSync(join(stateDir(), "agents"))) {
-      if (!file.endsWith(".json")) continue;
-      const state = JSON.parse(readFileSync(join(stateDir(), "agents", file), "utf8")) as { prefix?: string };
-      if (!state.prefix) continue;
-      const where = readFileSync(`${state.prefix}.pane`, "utf8").trim();
-      if (where === `tmux:${pane}` && existsSync(`${state.prefix}.out.md`)) { answer = `${state.prefix}.out.md`; break; }
+    for await (const choice of input) {
+      if (!choice.trim()) return 0;
+      const file = selectAnswer(menu, choice);
+      if (file) {
+        input.close();
+        process.stdin.pause();
+        return pageAnswer(file);
+      }
+      process.stdout.write(m("Choose a number from the list: ", "Escolha um número da lista: "));
     }
-  } catch { /* state may change while a run exits */ }
-  if (!answer) { console.error(m("orq up: no agent answer is recorded for this window", "orq up: nenhuma resposta de agente registrada para esta janela")); return 1; }
+  } finally { input.close(); }
+  return 0;
+}
+
+function pageAnswer(answer: string): number {
   const pager = process.env.PAGER || "less";
   const result = spawnSync("sh", ["-c", `exec ${pager} "$1"`, "orq-up", answer], { stdio: "inherit" });
   return result.status ?? 1;
 }
 
-export function parseUpArgs(argv: string[]): { workspaceArg?: string; rest: string[]; print: boolean; answer: boolean; help: boolean; error?: string } {
+export function parseUpArgs(argv: string[]): { workspaceArg?: string; rest: string[]; print: boolean; help: boolean; error?: string } {
   const tokens: { value: string; positional: boolean }[] = [];
-  let print = false, answer = false, help = false;
+  let print = false, help = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--print" || a === "--dry-run") print = true;
-    else if (a === "--answer") answer = true;
     else if (a === "-h" || a === "--help") help = true;
     else if (a === "--agent" || a === "-r" || a === "--resume") { tokens.push({ value: a, positional: false }, { value: argv[++i] ?? "", positional: false }); }
     else tokens.push({ value: a, positional: !a.startsWith("-") });
@@ -97,12 +190,12 @@ export function parseUpArgs(argv: string[]): { workspaceArg?: string; rest: stri
   }
   const rest = tokens.map((t) => t.value);
   const parsed = parseArgs(rest, undefined, claudeAccounts().map((x) => x.name));
-  return { workspaceArg, rest, print, answer, help, error: parsed.error };
+  return { workspaceArg, rest, print, help, error: parsed.error };
 }
 
 export async function up(argv: string[]): Promise<number> {
+  if (argv[0] === "--answer") return openAnswer(argv[1], argv[2]);
   const a = parseUpArgs(argv);
-  if (a.answer) return openAnswer();
   if (a.help) { console.log(`${USAGE}\n  ${CONDUCTOR_USAGE}`); return 0; }
   if (a.error) { console.error(a.error); return 2; }
   const cwd = process.cwd();
@@ -124,7 +217,9 @@ export async function up(argv: string[]): Promise<number> {
   if (has.status === 0) {
     if (a.rest.length) console.log(m(`orq up: session ${p.session} already exists; extra arguments ignored`, `orq up: a sessão ${p.session} já existe; argumentos extras ignorados`));
   } else {
-    for (const command of p.commands) {
+    for (const planned of p.commands) {
+      const command = planned[0] === "bind-key" ? bindingWithFallback(planned) : planned;
+      if (!command) continue;
       const r = tmux(command);
       if (r.status !== 0) { console.error(String(r.stderr || "").trim() || `orq up: tmux ${command[0]} failed`); return 1; }
     }

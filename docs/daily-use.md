@@ -23,9 +23,12 @@ When a step ends, the conductor gets `[HERDR-AGENT DONE] ...` typed into its her
 
 For a ready tmux workspace, run `orq up` from its folder. The session is named `orq-<folder>`; use
 `orq up <workspace> [agent] [account|-] [model]` to open a different workspace or override the conductor. Repeating the
-command attaches to that session. The status line refreshes every 15 seconds. Press the prefix then `w` to choose a
-window, or the prefix then `.` to open the current agent window's answer in `$PAGER` (or `less`). `orq up --print`
-displays the commands without contacting tmux.
+command attaches to that session. Every 15 seconds the status line shows the machine-wide test queue, running agents
+in the workspace, and cached quota. Press the prefix then `w` to choose a window in the session. Press the prefix then
+`.` to open the current agent window's answer in `$PAGER` (or `less`). If the pane has no available answer, pick by
+number from up to 15 recent workspace answers, newest first. The pager opens in a popup on tmux 3.2 and later,
+or in a window on older versions. Other sessions keep their existing actions for these keys, with tmux defaults
+when the bindings can't be read. `orq up --print` displays the commands using the default fallbacks.
 
 Open the conductor in any terminal, in your workspace folder (the one `orq setup` prepared):
 ```bash

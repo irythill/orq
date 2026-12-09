@@ -12,7 +12,7 @@ import { writeAtomic } from "../fsutil.js";
 import { m, setLang } from "../i18n.js";
 import { argvModel } from "../agents.js";
 import { alive, status as lockStatus } from "../lock.js";
-import { agentStateWorkspaces, expand, stateDir } from "../paths.js";
+import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
 import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
@@ -162,7 +162,7 @@ function idleMinutes(): number {
   return v > 0 ? v : IDLE_MIN;
 }
 
-function agents(table: Table | undefined, now: number): Agent[] {
+function agents(table: Table | undefined, now: number, workspaces?: string[]): Agent[] {
   const d = join(stateDir(), "agents"), out: Agent[] = [], running = new Set<string>(), cpu: CpuBase = (() => { try { return JSON.parse(read(cpuFile())) as CpuBase; } catch { return {}; } })();
   let idleMin: number | undefined, files: string[] = [];
   try { files = readdirSync(d).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
@@ -170,6 +170,7 @@ function agents(table: Table | undefined, now: number): Agent[] {
   for (const f of files) {
     try {
       const s = JSON.parse(read(join(d, f))) as Record<string, unknown>, prefix = String(s.prefix ?? "");
+      if (workspaces && !workspaces.includes(workspaceOfPrefix(prefix) ?? "")) continue;
       runs.push([f, s]);
       starts.set(prefix, [...(starts.get(prefix) ?? []), Date.parse(String(s.at))]);
     } catch { /* torn or foreign file */ }
@@ -562,7 +563,7 @@ export async function board(argv: string[]): Promise<number> {
   if (line) {
     try {
       const now = Date.now(), waiters = lockStatus("verify").waiters.length;
-      const running = agents(undefined, now).filter((a) => a.state === "running").length;
+      const running = agents(undefined, now, implicit ? undefined : wss).filter((a) => a.state === "running").length;
       const cachedQuota = quota(now, true);
       const quotaLine = cachedQuota.lines.filter((q) => !q.off && (q.five !== "-" || q.week !== "-"))
         .map((q) => `${q.name} ${q.five}/${q.week}`).join(" ") || "-";

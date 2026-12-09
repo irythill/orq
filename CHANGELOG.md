@@ -12,6 +12,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ### Added
 - `orq up` opens a conductor workspace in a named tmux session with a live status line and session-guarded window keys (#65).
 
+### Fixed
+- `orq up` preserves the prefix keys in other tmux sessions and can open recent answers after agent windows close. Its status line counts running agents in the workspace (#65).
+
 ## [0.21.0] — 2026-12-09
 
 ### Added
