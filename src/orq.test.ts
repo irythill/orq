@@ -50,6 +50,17 @@ test("git.branch_prefix defaults empty and accepts a personal prefix", () => {
   assert.equal(((merge(DEFAULTS, { git: { branch_prefix: "me/" } }).git as Record<string, unknown>).branch_prefix), "me/");
 });
 
+test("legacy [tracker] config loads while tracker selection is no longer a default", () => {
+  const { root, env } = sandbox();
+  const config = join(root, "legacy.toml");
+  writeFileSync(config, '[tracker]\nkind = "plane"\n');
+  const result = spawnSync(process.execPath, [CLI, "config"], { env: { ...env, ORQ_CONFIG: config }, cwd: root, encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /"tracker"\s*:\s*\{\s*"kind"\s*:\s*"plane"\s*\}/);
+  assert.equal("tracker" in DEFAULTS, false);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("child MCP overrides disable every configured server except explicit opt-ins", () => {
   const root = mkdtempSync(join(tmpdir(), "orq-mcp-")), home = join(root, "home"), codexHome = join(home, ".codex");
   mkdirSync(codexHome, { recursive: true });

@@ -19,10 +19,12 @@ Two layers, to keep **your way of working** apart from **the team's project**:
 | File | Whose | What it holds |
 |---|---|---|
 | `~/.config/orq/config.toml` | yours, stays on your machine | agents, accounts, models per role and level, pick weights, memory limits |
-| `<workspace>/.orq/workspace.toml` | the team's, versioned | Plane (projects, issue standard), repos, base branch, verification, tests, dependencies |
+| `<workspace>/.orq/workspace.toml` | the team's, versioned | repos, base branch, verification, tests, dependencies |
 
 The more specific one wins, key by key. JSON works too (`config.json`). To see the merged result: `orq config`
 (everything), `orq config get policy.weights`, `orq config files`.
+
+The workspace's tracker, verb map and issue standard belong in `ORQ.md`; tracker selection is not part of developer config.
 
 ## Example: personal config
 

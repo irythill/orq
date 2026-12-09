@@ -10,7 +10,7 @@ yours), asks about your agents and plans, writes `~/.config/orq/config.toml` (`%
 and prepares the folder that groups your repos for the conductor: `.orquestra/`, the map `ORQ.md` and the
 `/issue` playbook in the conductor's format. Pieces on their own: `orq setup --install` (no questions),
 `orq setup --workspace <folder> --conductor <agent>`. Inside Claude, **`/orq-setup`** does the same as a
-conversation and also fills in the repo table. Plane: [docs/plane.md](plane.md).
+conversation and also fills in the repo table. Tracker examples: [docs/trackers.md](trackers.md); Plane setup: [docs/plane.md](plane.md).
 
 ## Memory cap and keyring
 

@@ -1,6 +1,6 @@
 ---
 name: orq-setup
-description: Guided first-time setup of orq for a new developer — detects and smoke-tests the installed agent CLIs, asks which agents take which roles, models, Claude accounts and pick weights, writes ~/.config/orq/config.toml, then prepares a conductor workspace (orq setup --workspace + workspace ORQ.md) and checks Plane. Use when the user says "/orq-setup", "set up orq", "configure orq" or just installed orq (npm i -g @irythill/orq, or install.sh).
+description: Guided first-time setup of orq for a new developer — detects and smoke-tests the installed agent CLIs, asks which agents take which roles, models, Claude accounts and pick weights, writes ~/.config/orq/config.toml, then prepares a conductor workspace (orq setup --workspace + workspace ORQ.md) and checks the issue tracker. Use when the user says "/orq-setup", "set up orq", "configure orq" or just installed orq (npm i -g @irythill/orq, or install.sh).
 ---
 
 # /orq-setup — configure orq for this developer
@@ -101,18 +101,18 @@ Explain simply, then suggest the example's values and ask if they want to change
   - group: the repo folder name in lower case (the herdr workspace or tmux group for its children).
   - stack and verification: `package.json` scripts (lint, typecheck, test) with the package manager from the lockfile;
     otherwise `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`… Leave `—` when nothing fits.
-  Show the filled table and write it only after the OK. Plane projects and the issue standard: ask, or leave the
+  Show the filled table and write it only after the OK. Tracker projects and the issue standard: ask, or leave the
   placeholders and say so.
 
-## 7. Plane
-- Point to `$ORQ/docs/plane.md` (on GitHub without a clone). Check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every
-  account that will run a conductor) for a `plane` server.
-- Missing → tell the user to follow docs/plane.md; the API key goes in **their** MCP config, typed by them, never in
-  this chat or in a repo.
+## 7. Tracker
+- Ask which issue tracker the workspace uses. Check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every
+  account that will run a conductor) for that tracker's MCP server. Plane is one supported example.
+- Missing → point to the tracker's setup guide when available. Credentials go in **their** MCP config, typed by them, never in
+  this chat or in a repo. Map the playbook verbs and states in the workspace `ORQ.md`.
 
 ## 8. Wrap up
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,
-Plane ok/pending, anything skipped. Then how to start:
+tracker MCP ok/pending, anything skipped. Then how to start:
 ```bash
 cd <folder> && claude                     # any terminal (or codex, opencode… reading AGENTS.md)
 cd <folder> && herdr-conductor            # or inside a herdr pane (clone + install.sh)

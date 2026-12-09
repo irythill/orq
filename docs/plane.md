@@ -3,6 +3,8 @@
 # Plane MCP (self-hosted)
 A self-hosted Plane isn't reachable through `mcp.plane.so` → use **stdio**, with a pinned version.
 
+For the workspace verb map and examples for other trackers, see [Trackers](trackers.md).
+
 **Key in a single place** (terminal, desktop apps and the herdr server):
 ```bash
 mkdir -p ~/.config/environment.d

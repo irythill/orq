@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- The `/issue` playbook and workspace map use tracker verbs, with setup examples for Plane, Linear, Jira and GitHub Issues; tracker selection now lives in the workspace instead of `tracker.kind` (#68).
+
 ## [0.20.0] — 2026-12-08
 
 ### Changed
