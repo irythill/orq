@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
+
 ## [0.20.0] — 2026-12-09
 
 ### Alterado

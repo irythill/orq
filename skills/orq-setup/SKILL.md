@@ -105,14 +105,20 @@ Explain simply, then suggest the example's values and ask if they want to change
   placeholders and say so.
 
 ## 7. Tracker
-- Ask which issue tracker the workspace uses. Check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every
-  account that will run a conductor) for that tracker's MCP server. Plane is one supported example.
-- Missing → point to the tracker's setup guide when available. Credentials go in **their** MCP config, typed by them, never in
-  this chat or in a repo. Map the playbook verbs and states in the workspace `ORQ.md`.
+- Ask which issue tracker the workspace uses — **or none** (`orq issue`, the file tracker: issues as plain files
+  under `.orquestra/<ID>/`, no MCP, no account, no network).
+- A tracker named → check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every account that will
+  run a conductor) for that tracker's MCP server. Plane is one supported example. Missing → point to the tracker's
+  setup guide when available, or offer the file tracker instead. Credentials go in **their** MCP config, typed by
+  them, never in this chat or in a repo.
+- **No tracker MCP found (or the user wants none): default to the file tracker.** Nothing to install or log into —
+  fill the workspace `ORQ.md` Tracker section straight from the "File (no tracker)" example in `docs/trackers.md`
+  (each playbook verb → its `orq issue` subcommand).
+- Either way, map the playbook verbs and states in the workspace `ORQ.md`.
 
 ## 8. Wrap up
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,
-tracker MCP ok/pending, anything skipped. Then how to start:
+tracker ok/pending (MCP, or the file tracker with nothing left to configure), anything skipped. Then how to start:
 ```bash
 cd <folder> && claude                     # any terminal (or codex, opencode… reading AGENTS.md)
 cd <folder> && herdr-conductor            # or inside a herdr pane (clone + install.sh)

@@ -16,6 +16,7 @@ import { deps, USAGE as DEPS } from "./commands/deps.js";
 import { gc, USAGE as GC } from "./commands/gc.js";
 import { handoff, USAGE as HANDOFF } from "./commands/handoff.js";
 import { instructions, USAGE as INSTRUCTIONS } from "./commands/instructions.js";
+import { issue, USAGE as ISSUE } from "./commands/issue.js";
 import { lang, USAGE as LANG } from "./commands/lang.js";
 import { lock, USAGE as LOCK } from "./commands/lock.js";
 import { noticeCmd, USAGE as NOTICE } from "./notice.js";
@@ -29,7 +30,7 @@ import { stats, USAGE as STATS } from "./commands/stats.js";
 import { verify, USAGE as VERIFY } from "./commands/verify.js";
 import { wait, USAGE as WAIT } from "./commands/wait.js";
 
-const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, set, board, lang, block, quota, pick, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, instructions, verify, baseline, notice: noticeCmd,
+const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, set, board, lang, block, quota, pick, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, instructions, issue, verify, baseline, notice: noticeCmd,
   completion: (a) => completion(a, Object.keys(COMMANDS)) };
 
 const usage = () => `orq <command> [args]
@@ -54,6 +55,7 @@ ${INSTRUCTIONS}
 ${NOTICE}
 ${CONDUCTOR}
 ${CLAIM}
+${ISSUE}
 ${DEPS}
 ${GC}
 ${CI}

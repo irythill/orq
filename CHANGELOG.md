@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq issue new|show|comment|state|list|relate`: a file tracker, so orq runs the `/issue` flow with no tracker and no MCP at all. Issues live as plain files in `.orquestra/<ID>/issue.md` (+ append-only `log.md` for comments and state changes); `orq setup`/`orq-setup` offer it as the default when no tracker MCP is found (#70).
+
 ## [0.20.0] — 2026-12-09
 
 ### Changed

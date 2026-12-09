@@ -1425,6 +1425,144 @@ esac
   assert.match(from.stdout, /X-1 "emp: orq-cms" \(alive\)/);
 });
 
+test("orq issue: new, show, comment, state, list and relate with no tracker", () => {
+  const { root, run } = sandbox();
+  const first = run("issue", "new", "-w", root, "--description", "do the thing", "--acceptance", "it works", "First issue");
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout.trim(), "LOCAL-1");
+  const second = run("issue", "new", "-w", root, "Second issue");
+  assert.equal(second.stdout.trim(), "LOCAL-2", "sequential ids, not reused");
+
+  const issueMd = readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8");
+  assert.match(issueMd, /^---\nid: LOCAL-1\ntitle: First issue\nstate: Backlog\ncreated: .*\n---\n\n## Description\ndo the thing\n\n## Acceptance criteria\nit works\n$/);
+
+  const shown = run("issue", "show", "-w", root, "LOCAL-1");
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /title: First issue/);
+  assert.match(shown.stdout, /## Log/);
+  assert.match(shown.stdout, /— .+\ncreated/);
+
+  assert.equal(run("issue", "comment", "-w", root, "LOCAL-1", "looking into it").status, 0);
+  const log = readFileSync(join(root, ".orquestra", "LOCAL-1", "log.md"), "utf8");
+  assert.match(log, /looking into it/);
+  assert.equal((log.match(/^## /gm) ?? []).length, 2, "created + the new comment, appended");
+
+  const state = run("issue", "state", "-w", root, "LOCAL-1", "In Progress");
+  assert.equal(state.status, 0, state.stderr);
+  assert.match(state.stdout, /LOCAL-1: Backlog → In Progress/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /state: In Progress/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "log.md"), "utf8"), /state: Backlog → In Progress/);
+  assert.match(run("issue", "state", "-w", root, "LOCAL-1", "In Progress").stdout, /already In Progress/);
+
+  const badState = run("issue", "state", "-w", root, "LOCAL-1", "Nope");
+  assert.notEqual(badState.status, 0);
+  assert.match(badState.stderr, /invalid state/);
+
+  const unknown = run("issue", "show", "-w", root, "LOCAL-404");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown issue/);
+
+  const list = run("issue", "list", "-w", root);
+  assert.equal(list.status, 0, list.stderr);
+  assert.equal(list.stdout.trim().split("\n").length, 2);
+  assert.match(list.stdout, /LOCAL-1\tIn Progress\tFirst issue/);
+  assert.match(list.stdout, /LOCAL-2\tBacklog\tSecond issue/);
+
+  const filtered = run("issue", "list", "-w", root, "--state", "backlog");
+  assert.match(filtered.stdout, /LOCAL-2/);
+  assert.doesNotMatch(filtered.stdout, /LOCAL-1/);
+
+  const related = run("issue", "relate", "-w", root, "LOCAL-1", "LOCAL-2");
+  assert.equal(related.status, 0, related.stderr);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /relates: \[LOCAL-2\]/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/, "relate is symmetric for issues that exist locally");
+});
+
+test("orq issue new: sequential ids survive concurrent calls (lock-serialized, no duplicates)", async () => {
+  const { root, env } = sandbox();
+  const calls = Array.from({ length: 6 }, (_, i) => new Promise<string>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "new", "-w", root, `Issue ${i}`], { env });
+    let out = "";
+    kid.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    kid.on("close", (code) => (code === 0 ? res(out.trim()) : rej(new Error(`exit ${code}`))));
+  }));
+  const ids = await Promise.all(calls);
+  assert.equal(new Set(ids).size, 6, "no duplicate ids under concurrency");
+  assert.deepEqual([...ids].sort(), ["LOCAL-1", "LOCAL-2", "LOCAL-3", "LOCAL-4", "LOCAL-5", "LOCAL-6"]);
+});
+
+test("orq issue comment: concurrent comments on the same issue are both appended (no read-modify-write race)", async () => {
+  const { root, env } = sandbox();
+  const id = spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "Issue"], { env, encoding: "utf8" }).stdout.trim();
+  const say = (text: string) => new Promise<void>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "comment", "-w", root, id, text], { env });
+    kid.on("close", (code) => (code === 0 ? res() : rej(new Error(`exit ${code}`))));
+  });
+  await Promise.all([say("comment A"), say("comment B")]);
+  const log = readFileSync(join(root, ".orquestra", id, "log.md"), "utf8");
+  assert.match(log, /comment A/);
+  assert.match(log, /comment B/);
+  assert.equal((log.match(/^## /gm) ?? []).length, 3, "created + both comments, none lost to a lost write");
+});
+
+test("orq issue new: a title with embedded newlines can't inject frontmatter fields", () => {
+  const { root, run } = sandbox();
+  const r = run("issue", "new", "-w", root, "Evil\nstate: Done\ntitle: pwned");
+  assert.equal(r.status, 0, r.stderr);
+  const md = readFileSync(join(root, ".orquestra", r.stdout.trim(), "issue.md"), "utf8");
+  assert.equal((md.match(/^state: /gm) ?? []).length, 1, "only one state: line in the frontmatter");
+  assert.match(md, /^state: Backlog$/m);
+  assert.doesNotMatch(md, /^title: pwned$/m);
+});
+
+test("orq issue: ids and --parent are validated as a safe path segment (no path traversal)", () => {
+  const { root, run } = sandbox();
+  run("issue", "new", "-w", root, "First"); // LOCAL-1
+
+  for (const bad of [["show", "../outside"], ["comment", "../outside", "hi"], ["state", "../outside", "Todo"]]) {
+    const r = run("issue", ...bad, "-w", root);
+    assert.equal(r.status, 2, bad.join(" "));
+    assert.match(r.stderr, /invalid issue id/);
+  }
+
+  const badRelateOther = run("issue", "relate", "-w", root, "LOCAL-1", "../outside");
+  assert.equal(badRelateOther.status, 2);
+  assert.match(badRelateOther.stderr, /invalid issue id/);
+  assert.equal(existsSync(join(root, ".orquestra", "LOCAL-1", "issue.md")) && readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8").includes("relates:"), false,
+    "the rejected relate never touched LOCAL-1 either");
+  assert.equal(existsSync(join(dirname(root), "outside")), false, "nothing was created outside the workspace");
+
+  const badRelateId = run("issue", "relate", "-w", root, "../outside", "LOCAL-1");
+  assert.equal(badRelateId.status, 2);
+
+  const badParent = run("issue", "new", "-w", root, "--parent", "../outside", "Second");
+  assert.equal(badParent.status, 2);
+  assert.match(badParent.stderr, /invalid issue id/);
+});
+
+test("orq issue new: an unsafe tracker.id_prefix is rejected instead of escaping .orquestra", () => {
+  const { root, run } = sandbox();
+  mkdirSync(join(root, ".orq"), { recursive: true });
+  writeFileSync(join(root, ".orq", "workspace.toml"), '[tracker]\nid_prefix = "../evil"\n');
+  const r = run("issue", "new", "-w", root, "Title");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /invalid tracker\.id_prefix/);
+});
+
+test("orq issue relate: concurrent calls in opposite order don't deadlock (locks taken in a sorted, stable order)", async () => {
+  const { root, env } = sandbox();
+  spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "First"], { env }); // LOCAL-1
+  spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "Second"], { env }); // LOCAL-2
+  const relate = (a: string, b: string) => new Promise<void>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "relate", "-w", root, a, b], { env });
+    const timer = setTimeout(() => rej(new Error("timed out: possible deadlock")), 10_000);
+    kid.on("close", (code) => { clearTimeout(timer); code === 0 ? res() : rej(new Error(`exit ${code}`)); });
+  });
+  await Promise.all([relate("LOCAL-1", "LOCAL-2"), relate("LOCAL-2", "LOCAL-1")]);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /relates: \[LOCAL-2\]/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/);
+});
+
 test("ownerAlive: a herdr timeout reads as alive (indeterminate), never the same as a clean 'not found'", async () => {
   const { ownerAlive } = await import("./commands/claim.js");
   assert.equal(ownerAlive({ status: 0 }), true); // found, running
