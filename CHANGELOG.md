@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- Windows: atomic state writes retry a rename that fails for a moment while another process reads the file (EPERM/EACCES/EBUSY), so concurrent `orq issue new` calls no longer exit 2.
+
 ## [0.21.0] — 2026-12-09
 
 ### Added
