@@ -9,6 +9,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ## [0.21.0] — 2026-12-09
 
 ### Fixed
+- Claude review answers include findings reported through `ReportFindings`, so `orq rounds` can count them (#249).
 - Round review verdict parsing counts explicit RESOLVED / NOT RESOLVED items (Portuguese forms included), bold `[blocker]` headings and “no new findings” approvals; unresolved items count as blocker findings (#247).
 
 ### Added

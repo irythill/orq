@@ -9,6 +9,7 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ## [0.21.0] — 2026-12-09
 
 ### Corrigido
+- As respostas de revisão do Claude incluem os achados enviados por `ReportFindings`, permitindo que `orq rounds` os contabilize (#249).
 - A leitura do veredito de uma rodada conta itens explícitos RESOLVIDO / NÃO RESOLVIDO (incluindo as formas em inglês), títulos em negrito com `[blocker]` e aprovações como “no new findings”; itens não resolvidos contam como bloqueadores (#247).
 
 ### Adicionado

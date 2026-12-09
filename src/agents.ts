@@ -364,7 +364,20 @@ export const FORMATS: Record<string, Format> = {
         .filter((x) => x !== undefined);
       return parts.length ? parts.join("\n") + "\n" : undefined;
     },
-    finish: (log) => ({ answer: lastOf(jsonLines(log).filter((j) => j.type === "result").map((j) => String((j as J).result ?? ""))) ?? "" }),
+    finish(log) {
+      const js = jsonLines(log) as J[];
+      const answer = lastOf(js.filter((j) => j.type === "result").map((j) => String(j.result ?? ""))) ?? "";
+      const report = lastOf(js.flatMap((j) => (j.type === "assistant" ? (j.message?.content ?? []) : [])
+        .filter((c: J) => c?.type === "tool_use" && c.name === "ReportFindings")));
+      const findings = Array.isArray(report?.input?.findings) ? report.input.findings : [];
+      const rendered = findings.map((f: J, i: number) => {
+        const severity = f?.severity === "important" ? "blocker" : "suggestion";
+        const target = `${String(f?.file ?? "")}${f?.line == null ? "" : `:${f.line}`}`;
+        const failure = typeof f?.failure_scenario === "string" && f.failure_scenario ? ` Failure: ${f.failure_scenario}` : "";
+        return `${i + 1}. [${severity}] ${target} — ${String(f?.summary ?? "")}${failure}`;
+      }).join("\n");
+      return { answer: rendered ? `${rendered}\n\n${answer}` : answer };
+    },
   },
   opencode: {
     show(l) {
