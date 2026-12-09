@@ -4,7 +4,7 @@
 //   <workspace>/.orquestra/<ID>/log.md     append-only: one "## <iso> — <author>" entry per comment or state change.
 // This implements the same verbs the /issue playbook already uses through a tracker's MCP (docs/trackers.md), so a
 // workspace whose ORQ.md Tracker section says "file" runs the whole flow with no tracker at all.
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
@@ -28,8 +28,16 @@ const issueFile = (ws: string, id: string) => join(issueDir(ws, id), "issue.md")
 const logFile = (ws: string, id: string) => join(issueDir(ws, id), "log.md");
 const sanitize = (s: string) => s.replace(/[^A-Za-z0-9_.-]+/g, "_");
 const lockName = (ws: string) => `issue-new-${sanitize(resolve(ws))}`;
+const issueLockName = (ws: string, id: string) => `issue-${sanitize(resolve(ws))}-${sanitize(id)}`;
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const usageErr = () => { console.error(USAGE); return 2; };
 const unknownIssue = (id: string) => { console.error(m(`unknown issue: ${id}`, `issue desconhecida: ${id}`)); return 1; };
+
+// A safe single path segment: no "/", no leading dot (so no ".." either) — an ID (or the configured prefix) can
+// never climb out of .orquestra when joined into a path.
+const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
+const validId = (s: string) => ID_RE.test(s) && !s.includes("..");
+const invalidId = (id: string) => { console.error(m(`invalid issue id: ${id}`, `id de issue inválido: ${id}`)); return 2; };
 
 function serialize(issue: Issue): string {
   const front = [`id: ${issue.id}`, `title: ${issue.title}`, `state: ${issue.state}`];
@@ -47,6 +55,7 @@ function parse(text: string): Issue {
     const kv = /^(\w+):\s*(.*)$/.exec(line);
     if (kv) front[kv[1]] = kv[2].trim();
   }
+  for (const key of ["id", "title", "state", "created"]) if (!front[key]) throw new Error(`malformed issue.md: missing ${key}`);
   const relates = front.relates ? front.relates.replace(/^\[|\]$/g, "").split(",").map((s) => s.trim()).filter(Boolean) : undefined;
   const body = m2[2];
   const description = /## Description\n([\s\S]*?)(?=\n## Acceptance criteria\n|$)/.exec(body)?.[1]?.trim() ?? "";
@@ -62,11 +71,11 @@ function resolveText(v: string | undefined): string {
   return v;
 }
 
+/** A true append (one write(), no read-modify-write) so two conductors commenting at once never lose an entry. */
 function appendLog(ws: string, id: string, text: string): void {
   const { me, name } = conductorIdentity();
   const entry = `## ${new Date().toISOString()} — ${name || me}\n${text}\n\n`;
-  const f = logFile(ws, id);
-  writeAtomic(f, (existsSync(f) ? readFileSync(f, "utf8") : "") + entry);
+  appendFileSync(logFile(ws, id), entry, "utf8");
 }
 
 /** Next sequential `<prefix>-<n>` id: the highest existing one in `.orquestra`, plus one. */
@@ -74,7 +83,7 @@ function nextId(ws: string, prefix: string): string {
   const O = join(ws, ".orquestra");
   let max = 0;
   if (existsSync(O)) {
-    const re = new RegExp(`^${prefix}-(\\d+)$`, "i");
+    const re = new RegExp(`^${escapeRe(prefix)}-(\\d+)$`, "i");
     for (const d of readdirSync(O)) { const hit = re.exec(d); if (hit) max = Math.max(max, Number(hit[1])); }
   }
   return `${prefix}-${max + 1}`;
@@ -91,9 +100,12 @@ async function newIssue(ws: string, args: string[]): Promise<number> {
     else if (!a.startsWith("-")) pos.push(a);
     else return usageErr();
   }
-  const title = pos.join(" ").trim();
+  // A newline in the title would inject frontmatter lines (e.g. a fake "state: Done"): single line only.
+  const title = pos.join(" ").replace(/\r\n|\r|\n/g, " ").trim();
   if (!title) return usageErr();
+  if (parent !== undefined && !validId(parent)) return invalidId(parent);
   const prefix = (getPath(loadConfig(ws).cfg, "tracker.id_prefix") as string) || "LOCAL";
+  if (!validId(prefix)) { console.error(m(`invalid tracker.id_prefix: ${prefix}`, `tracker.id_prefix inválido: ${prefix}`)); return 2; }
   mkdirSync(join(ws, ".orquestra"), { recursive: true });
   let id = "";
   await acquire(lockName(ws), process.pid, "issue new", 1, undefined, 50);
@@ -110,6 +122,7 @@ async function newIssue(ws: string, args: string[]): Promise<number> {
 }
 
 function show(ws: string, id: string): number {
+  if (!validId(id)) return invalidId(id);
   const f = issueFile(ws, id);
   if (!existsSync(f)) return unknownIssue(id);
   console.log(readFileSync(f, "utf8").trimEnd());
@@ -120,6 +133,7 @@ function show(ws: string, id: string): number {
 }
 
 function comment(ws: string, id: string, text: string): number {
+  if (!validId(id)) return invalidId(id);
   if (!existsSync(issueFile(ws, id))) return unknownIssue(id);
   const body = resolveText(text);
   if (!body) { console.error(m("empty comment", "comentário vazio")); return 2; }
@@ -127,19 +141,23 @@ function comment(ws: string, id: string, text: string): number {
   return 0;
 }
 
-function setState(ws: string, id: string, raw: string): number {
+async function setState(ws: string, id: string, raw: string): Promise<number> {
+  if (!validId(id)) return invalidId(id);
   const f = issueFile(ws, id);
   if (!existsSync(f)) return unknownIssue(id);
   const next = STATES.find((s) => s.toLowerCase() === raw.toLowerCase());
   if (!next) { console.error(m(`invalid state: ${raw} (use ${STATES.join(", ")})`, `estado inválido: ${raw} (use ${STATES.join(", ")})`)); return 2; }
-  const issue = parse(readFileSync(f, "utf8"));
-  if (issue.state === next) { console.log(m(`${id} is already ${next}`, `${id} já está em ${next}`)); return 0; }
-  const prev = issue.state;
-  issue.state = next;
-  writeAtomic(f, serialize(issue));
-  appendLog(ws, id, `state: ${prev} → ${next}`);
-  console.log(`${id}: ${prev} → ${next}`);
-  return 0;
+  await acquire(issueLockName(ws, id), process.pid, "issue state", 1, undefined, 50);
+  try {
+    const issue = parse(readFileSync(f, "utf8"));
+    if (issue.state === next) { console.log(m(`${id} is already ${next}`, `${id} já está em ${next}`)); return 0; }
+    const prev = issue.state;
+    issue.state = next;
+    writeAtomic(f, serialize(issue));
+    appendLog(ws, id, `state: ${prev} → ${next}`);
+    console.log(`${id}: ${prev} → ${next}`);
+    return 0;
+  } finally { release(issueLockName(ws, id), process.pid); }
 }
 
 function list(ws: string, stateFilter?: string): number {
@@ -158,30 +176,41 @@ function list(ws: string, stateFilter?: string): number {
   return 0;
 }
 
-function relate(ws: string, id: string, other: string): number {
+async function relate(ws: string, id: string, other: string): Promise<number> {
+  if (!validId(id)) return invalidId(id);
+  if (!validId(other)) return invalidId(other);
   const f = issueFile(ws, id);
   if (!existsSync(f)) return unknownIssue(id);
-  const issue = parse(readFileSync(f, "utf8"));
-  const relates = new Set(issue.relates ?? []);
-  if (!relates.has(other)) {
-    relates.add(other);
-    issue.relates = [...relates];
-    writeAtomic(f, serialize(issue));
-    appendLog(ws, id, `relates: + ${other}`);
-  }
-  const of2 = issueFile(ws, other);
-  if (existsSync(of2)) {
-    const issue2 = parse(readFileSync(of2, "utf8"));
-    const relates2 = new Set(issue2.relates ?? []);
-    if (!relates2.has(id)) {
-      relates2.add(id);
-      issue2.relates = [...relates2];
-      writeAtomic(of2, serialize(issue2));
-      appendLog(ws, other, `relates: + ${id}`);
-    }
-  }
-  console.log(`${id} <-> ${other}`);
-  return 0;
+  // Lock both issues (when they differ) in a stable, sorted order: two concurrent `relate A B` / `relate B A`
+  // calls would otherwise be able to acquire their two locks in opposite order and deadlock.
+  const [first, second] = [id, other].sort();
+  await acquire(issueLockName(ws, first), process.pid, "issue relate", 1, undefined, 50);
+  try {
+    if (second !== first) await acquire(issueLockName(ws, second), process.pid, "issue relate", 1, undefined, 50);
+    try {
+      const issue = parse(readFileSync(f, "utf8"));
+      const relates = new Set(issue.relates ?? []);
+      if (!relates.has(other)) {
+        relates.add(other);
+        issue.relates = [...relates];
+        writeAtomic(f, serialize(issue));
+        appendLog(ws, id, `relates: + ${other}`);
+      }
+      const of2 = issueFile(ws, other);
+      if (existsSync(of2)) {
+        const issue2 = parse(readFileSync(of2, "utf8"));
+        const relates2 = new Set(issue2.relates ?? []);
+        if (!relates2.has(id)) {
+          relates2.add(id);
+          issue2.relates = [...relates2];
+          writeAtomic(of2, serialize(issue2));
+          appendLog(ws, other, `relates: + ${id}`);
+        }
+      }
+      console.log(`${id} <-> ${other}`);
+      return 0;
+    } finally { if (second !== first) release(issueLockName(ws, second), process.pid); }
+  } finally { release(issueLockName(ws, first), process.pid); }
 }
 
 export async function issue(argv: string[]): Promise<number> {
