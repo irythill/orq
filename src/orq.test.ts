@@ -4375,6 +4375,32 @@ test("agent: refuses a review while another review of the same repo in the issue
 
 const agyStream = (events: object[], stderr: string[] = []) => [...events.map((e) => JSON.stringify(e)), ...stderr].join("\n");
 
+test("claude: ReportFindings are included before the final answer and parsed by rounds", () => {
+  const event = (findings: object[]) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_1", name: "ReportFindings", input: { findings } }] } });
+  const finish = { type: "result", result: "VERDICT: CHANGES_REQUESTED" };
+  const log = [event([
+    { file: "CHANGELOG.md", line: 12, severity: "important", category: "docs", short_summary: "brief", summary: "The entry is missing.", failure_scenario: "Users cannot discover the change." },
+    { file: "src/agent.ts", severity: "nit", summary: "Consider a clearer name.", failure_scenario: "Readers may need extra time." },
+  ]), finish].map((x) => JSON.stringify(x)).join("\n");
+  const answer = FORMATS.claude.finish(log, "").answer ?? "";
+  assert.match(answer, /^1\. \[blocker\] CHANGELOG\.md:12 — The entry is missing\. Failure: Users cannot discover the change\./);
+  assert.match(answer, /2\. \[suggestion\] src\/agent\.ts — Consider a clearer name\./);
+  assert.match(answer, /\n\nVERDICT: CHANGES_REQUESTED$/);
+  assert.deepEqual(parseFindings(answer, 0).map((f) => f.severity), ["blocker", "suggestion"]);
+});
+
+test("claude: only the last ReportFindings call is included, and no call keeps the answer unchanged", () => {
+  const call = (file: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "ReportFindings", input: { findings: [{ file, summary: "Finding", failure_scenario: "Failure" }] } }] } });
+  const result = { type: "result", result: "VERDICT: CHANGES_REQUESTED" };
+  const stream = (events: object[]) => events.map((x) => JSON.stringify(x)).join("\n");
+  const answer = FORMATS.claude.finish(stream([call("old.ts"), call("new.ts"), result]), "").answer;
+  assert.match(answer ?? "", /new\.ts/);
+  assert.doesNotMatch(answer ?? "", /old\.ts/);
+  assert.equal(FORMATS.claude.finish(stream([result]), "").answer, "VERDICT: CHANGES_REQUESTED");
+  const empty = { type: "assistant", message: { content: [{ type: "tool_use", name: "ReportFindings", input: { findings: [] } }] } };
+  assert.equal(FORMATS.claude.finish(stream([empty, result]), "").answer, "VERDICT: CHANGES_REQUESTED");
+});
+
 test("antigravity: denied commands with an empty response keep the partial text, list the denied commands and the session", () => {
   const log = agyStream([
     { event: "step_update", step_update: { step_type: "agent_response", step_id: 1, text_delta: "Edited the file, " } },
