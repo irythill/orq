@@ -23,7 +23,7 @@ import { load as loadBlocks } from "./block.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 
-export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
+export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const QTTL = 300_000, HIDE_H = 6; // finished/dead rows older than ui.board_hide_hours (default 6) are folded into a count
@@ -293,10 +293,10 @@ export function quotaInUse(cfg: Obj, accounts: () => string[] = () => claudeAcco
   return used;
 }
 
-export function quota(now: number): Snapshot["quota"] {
+export function quota(now: number, cachedOnly = false): Snapshot["quota"] {
   let age: number | undefined;
   try { age = now - statSync(qfile()).mtimeMs; } catch { /* never collected */ }
-  if (age === undefined || age > QTTL) startCollect();
+  if (!cachedOnly && (age === undefined || age > QTTL)) startCollect();
   const used = quotaInUse(loadConfig().cfg);
   return { lines: parseQuota(read(qfile())).map((q) => (used && !used.has(q.name.split("/")[0]) ? { ...q, off: true } : q)), age };
 }
@@ -537,11 +537,11 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
 // --- command ----------------------------------------------------------------------------------------------------
 export async function board(argv: string[]): Promise<number> {
   const wss: string[] = [];
-  let once = false, json = false, interval = 3;
+  let once = false, json = false, line = false, interval = 3;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-w") wss.push(resolve(expand(argv[++i] ?? ".")));
-    else if (a === "--once") once = true; else if (a === "--json") json = true;
+    else if (a === "--once") once = true; else if (a === "--json") json = true; else if (a === "--line") line = true;
     else if (a === "--interval") interval = Math.max(1, Number(argv[++i]) || 3);
     else if (a === "--collect-quota") return collectQuota();
     else if (a === "--collect-ci") return collectCiAll(wss);
@@ -559,6 +559,17 @@ export async function board(argv: string[]): Promise<number> {
       if (!["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid) && !out.includes(a.workspace)) out.push(a.workspace);
     return out;
   };
+  if (line) {
+    try {
+      const now = Date.now(), waiters = lockStatus("verify").waiters.length;
+      const running = agents(undefined, now).filter((a) => a.state === "running").length;
+      const cachedQuota = quota(now, true);
+      const quotaLine = cachedQuota.lines.filter((q) => !q.off && (q.five !== "-" || q.week !== "-"))
+        .map((q) => `${q.name} ${q.five}/${q.week}`).join(" ") || "-";
+      console.log(`q ${waiters} · run ${running} · ${quotaLine}`);
+    } catch { console.log("q - · run - · quota -"); }
+    return 0;
+  }
   let theme = process.env.ORQ_THEME || String(getPath(cfg(), "ui.theme") ?? "gunmetal");
   if (!THEMES.includes(theme)) theme = "gunmetal";
 

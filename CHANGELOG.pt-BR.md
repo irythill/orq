@@ -9,6 +9,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ### Corrigido
 - Windows: as gravações atômicas de estado repetem um rename que falha por um instante enquanto outro processo lê o arquivo (EPERM/EACCES/EBUSY), então chamadas simultâneas de `orq issue new` não saem mais com código 2.
 
+### Adicionado
+- `orq up` abre um workspace de conductor numa sessão tmux nomeada, com barra de status ao vivo e atalhos protegidos por sessão (#65).
+
 ## [0.21.0] — 2026-12-09
 
 ### Adicionado

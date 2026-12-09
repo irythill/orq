@@ -18,6 +18,7 @@ import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
+import { parseUpArgs, plan as upPlan, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -39,6 +40,58 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
   assert.equal(setTomlString(src, "ui", "new", "v"), "# mine\n[ui]\nlang = \"en\"\ntheme = \"lcd\"\nnew = \"v\"\n\n[machine]\ntui = true\n");
   assert.equal(setTomlString("", "ui", "lang", "pt"), "\n[ui]\nlang = \"pt\"\n");
   assert.equal(setTomlString("a = 1\r\n", "ui", "lang", "pt"), "a = 1\n\n[ui]\nlang = \"pt\"\n");
+});
+
+test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {
+  assert.deepEqual(parseUpArgs(["./workspace", "codex", "-", "model-x"]),
+    { workspaceArg: "./workspace", rest: ["codex", "-", "model-x"], print: false, answer: false, help: false, error: undefined });
+  assert.deepEqual(parseUpArgs(["codex", "--print"]).rest, ["codex"]);
+  assert.equal(upSessionName("/tmp/project.name:one"), "orq-project-name-one");
+  const p = upPlan("/tmp/project.name", ["codex", "-", "model"], "/tmp/cli.js");
+  assert.equal(p.session, "orq-project-name");
+  assert.match(p.commands[0].join(" "), /ORQ_TERMINAL=tmux/);
+  assert.match(p.commands[0].join(" "), /ORQ_CONDUCTOR_ID=orq-project-name/);
+  assert.match(p.commands.join("\n"), /status-interval.*15/);
+  assert.match(p.commands.join("\n"), /status-right/);
+  assert.match(p.commands.join("\n"), /@orq_ws/);
+  assert.match(p.commands.join("\n"), /choose-window/);
+});
+
+test("orq up --print emits a tmux session plan without invoking tmux", () => {
+  const { root, env } = sandbox();
+  writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
+  const r = spawnSync(process.execPath, [CLI, "up", "--print"], { env: { ...env, PATH: "" }, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /new-session/);
+  assert.match(r.stdout, /status-interval/);
+  assert.match(r.stdout, /attach-session/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("orq up creates once and attaches to an existing session with a fake tmux", () => {
+  const { root, env } = sandbox(), bin = join(root, "bin"), calls = join(root, "tmux.log"), marker = join(root, "session");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "tmux"), "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$TMUX_FAKE_CALLS\"\ncase \"$1\" in\n  has-session) test -f \"$TMUX_FAKE_SESSION\" ;;\n  new-session) touch \"$TMUX_FAKE_SESSION\" ;;\n  *) exit 0 ;;\nesac\n", { mode: 0o755 });
+  writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
+  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, TMUX_FAKE_CALLS: calls, TMUX_FAKE_SESSION: marker };
+  const first = spawnSync(process.execPath, [CLI, "up"], { env: e, cwd: root, encoding: "utf8" });
+  const again = spawnSync(process.execPath, [CLI, "up", "codex"], { env: e, cwd: root, encoding: "utf8" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /extra arguments ignored/);
+  const log = readFileSync(calls, "utf8");
+  assert.equal((log.match(/^new-session /gm) ?? []).length, 1);
+  assert.equal((log.match(/^attach-session /gm) ?? []).length, 2);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("board --line prints queue, running agents and cached quota in one line", () => {
+  const { root, env } = sandbox();
+  const r = spawnSync(process.execPath, [CLI, "board", "--line", "-w", root], { env, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout.trim(), /^q \d+ · run \d+ ·/);
+  assert.equal(r.stdout.trim().split("\n").length, 1);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("merge is deep, key by key", () => {

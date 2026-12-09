@@ -23,6 +23,12 @@ Quando cada etapa termina, o conductor recebe `[HERDR-AGENT DONE] ...` digitado 
 
 ## Abrir o conductor
 
+Para abrir um workspace pronto no tmux, rode `orq up` na pasta dele. A sessão se chama `orq-<pasta>`; use
+`orq up <workspace> [agente] [conta|-] [modelo]` para abrir outro workspace ou trocar o conductor. Repetir o comando
+conecta à sessão existente. A barra de status atualiza a cada 15 segundos. Pressione o prefixo e `w` para escolher uma
+janela, ou o prefixo e `.` para abrir a resposta do agente da janela atual em `$PAGER` (ou `less`). `orq up --print`
+mostra os comandos sem chamar o tmux.
+
 Abra o conductor em qualquer terminal, na pasta do seu workspace (a que o `orq setup` preparou):
 ```bash
 cd ~/Code/<workspace> && orq conductor [agente] [conta|-] [modelo]   # qualquer terminal: carrega as instruções do conductor, o ORQ.md do workspace e a skill /issue
