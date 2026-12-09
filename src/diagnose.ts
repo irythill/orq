@@ -72,6 +72,18 @@ export function recommendation(text: string): string | undefined {
   return ls.length ? ls[ls.length - 1] : undefined;
 }
 
+/** The recommendation word (continue | split | change-implementer | ask-user) of a diagnosis text; undefined when none. */
+export function recommendationWord(text: string): string | undefined {
+  const l = recommendation(text)?.replace(/^RECOMMENDATION\s*:\s*/i, "").toLowerCase() ?? "";
+  return RECOMMENDATIONS.find((r) => l.startsWith(r));
+}
+
+/** policy.max_rounds, policy.on_max_rounds ("ask" | "diagnose" → auto) and policy.max_rounds_hard (never below max). */
+export function roundLimits(policy: Record<string, unknown>): { max: number; auto: boolean; hard: number } {
+  const max = Number(policy.max_rounds ?? 2);
+  return { max, auto: policy.on_max_rounds === "diagnose", hard: Math.max(max, Number(policy.max_rounds_hard ?? 4)) };
+}
+
 const num = (re: RegExp, n: string) => { const r = re.exec(n); return r ? Number(r[1]) : undefined; };
 
 /** The pure gate for `orq agent -R -F` past max_rounds. ok = diagnosis-<rounds>.md exists and is not older than the latest
@@ -104,6 +116,11 @@ export function evidence(dir: string, closed: Set<string> = new Set(), fronts: S
   const reviews = names.filter((n) => /^review-.+\.out\.md$/.test(n)).sort((a, b) => rv(a) - rv(b) || a.localeCompare(b));
   const doc = (n: string): Doc => ({ name: n, text: read(join(dir, n)) });
   return { fixes: fixes.map(doc), reviews: reviews.map(doc) };
+}
+
+/** The recommendation word of an issue folder's diagnosis-<rounds>.md. */
+export function recommendationOf(dir: string, rounds: number): string | undefined {
+  return recommendationWord(read(join(dir, `diagnosis-${rounds}.md`)));
 }
 
 /** Highest diagnosis-<n>.md of an issue folder → its recommendation line (for `orq rounds`). */

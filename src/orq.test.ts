@@ -3788,6 +3788,33 @@ test("orq agent -R -F: past max_rounds needs a fresh diagnosis; -F -F skips the 
   assert.match(r.stderr, /no prompt file/);
 });
 
+test("orq agent -R -F: on_max_rounds = diagnose goes on alone only on continue, and never past max_rounds_hard", () => {
+  const { root, env } = sandbox();
+  mkdirSync(join(root, "cfg", "orq"), { recursive: true });
+  writeFileSync(join(root, "cfg", "orq", "config.toml"), '[policy]\nmax_rounds = 1\non_max_rounds = "diagnose"\nmax_rounds_hard = 2\n');
+  const d = join(root, ".orquestra", "ABC-3");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, ".rounds-S1"), "1");
+  writeFileSync(join(d, "fix-1.md"), "x");
+  const go = (...extra: string[]) => spawnSync(process.execPath, [CLI, "agent", "-a", "claude", "-t", "t", "-d", root, "-o", join(d, "fix2"), "-R", "S1", ...extra, "--", join(root, "p.md")],
+    { env, cwd: root, encoding: "utf8" });
+  let r = go();
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /no need to ask/);
+  writeFileSync(join(d, "diagnosis-1.md"), "**RECOMMENDATION: split** - too big");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /recommends split/);
+  writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: continue - one item left");
+  r = go("-F"); // past the gate: stops later, at the missing prompt file
+  assert.match(r.stderr, /no prompt file/);
+  writeFileSync(join(d, ".rounds-S1"), "2");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /hard round limit/);
+  assert.match(go("-F", "-F").stderr, /no prompt file/);
+});
+
 test("orq rounds --diagnose: ok needs no diagnosis; the latest recommendation shows in the text output", () => {
   const { root, env } = sandbox(), d = join(root, ".orquestra", "ABC-2");
   mkdirSync(d, { recursive: true });

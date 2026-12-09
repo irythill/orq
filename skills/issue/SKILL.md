@@ -306,7 +306,7 @@ still names something outside `fix-<n>.diff`, you do the matching — a finding 
 an external reviewer's finding follows the review bots rule and uses `--reason external`): it goes to a "deferred" list in the
 comment (or create an issue for a follow-up). If it is a security or personal-data leak, stop and ask the user (fix in this branch
 or follow-up) instead of dispatching. `orq rounds <ID>` warns `fresh` when two fix rounds brought new heavy findings:
-the branch is too big — split, don't keep reviewing it whole. **Maximum: `orq config get policy.max_rounds` rounds** — `orq agent -R` refuses the next one (exit 4) and counts per session, so a renamed prefix doesn't reset it; on exit 4 stop and tell the user. With their OK run `orq rounds <ID> --diagnose` (a cheap independent agent, advisory: read its `RECOMMENDATION` — continue / split / change-implementer / ask-user — and tell the user), then `-F` (refused without a diagnosis newer than the last fix/review; `-F -F` skips that, only if the user says so); over it → `orq pick impl
+the branch is too big — split, don't keep reviewing it whole. **Maximum: `orq config get policy.max_rounds` rounds** — `orq agent -R` refuses the next one (exit 4) and counts per session, so a renamed prefix doesn't reset it; on exit 4 read `orq config get policy.on_max_rounds`. **`ask`** (default): stop and tell the user. With their OK run `orq rounds <ID> --diagnose` (a cheap independent agent, advisory: read its `RECOMMENDATION` — continue / split / change-implementer / ask-user — and tell the user), then `-F` (refused without a diagnosis newer than the last fix/review; `-F -F` skips that, only if the user says so). **`diagnose`**: run `orq rounds <ID> --diagnose` without asking; on `continue` repeat with `-F` and say so in one line; anything else, or `orq agent` refusing again (`policy.max_rounds_hard` reached), → stop and tell the user. Over it → `orq pick impl
 --exclude-agent <it> > $O/impl-<repo>.pick` only with the user's OK, or stop and report. Non-blocking suggestions go into the comment; they
 don't become a round.
 
@@ -323,7 +323,10 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
 `.github/pull_request_template.md`, `commitlint.config.*`. None of those → plain Conventional Commits.
 - Commits: from step 4 on, the prompt says "follow <commit conventions path>". If the review flags a deviation, ask the
   implementer for `git commit --amend`/`rebase -i` before the PR.
-- PR (**only when the user asks**): you, in `$WT`: `git -C $WT push -u origin <branch>` and `gh pr create` with a body
+- PR: when the user asks, or on your own when `orq config get policy.auto_pr` is `draft` or `ready` and the **PR gate**
+  passes: the last round's verify has `new=0` and nothing red, every reviewer of the last round approved (no blocker
+  left), the branch contains `origin/$BASE`, and no deferred security or personal-data finding is waiting on the user.
+  Gate failed → don't open it: say which check failed. `draft` adds `--draft`. You, in `$WT`: `git -C $WT push -u origin <branch>` and `gh pr create` with a body
   built **from the repo's `.github/pull_request_template.md`** (every section; `<ID>` where the template asks for the
   issue) and the answer in `$O/impl-<repo>.out.md`. Check the opened PR against the template.
 - **Comment** (tracker verb *comment*): summary, repo(s), branch, agents and models used (`orq pick` output),
@@ -344,7 +347,8 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
   and **release the issue**: `orq claim -w $WS -r <ID>`. The worktree stays until the merge.
 - **After the merge** (when the user confirms): run `orq gc -w $WS` and show the list. If this issue's worktree is
   listed as removable, run `orq gc -w $WS --yes`; anything else → ask the user.
-- **Never** push, PR, merge or deploy unless the user asks. Report to the user in 3–5 lines.
+- **Never** merge or deploy unless the user asks; push and PR only as the PR item above says. Report to the user in 3–5
+  lines, with the PR link when you opened it.
 
 ## Saving tokens
 Short prompts (never paste the whole `CLAUDE.md` — the agent reads the repo's own). Reviews judge only the diff, but the prompt must say the reviewer **may open files for context** (cat, rg, git

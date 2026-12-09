@@ -83,6 +83,10 @@ quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, b
 review_retry = 1                         # a headless review that ends without a verdict is redone this many times by another reviewer, same prefix (0 = off)
 review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
 review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
+max_rounds = 2                           # review rounds per implementer session before the limit
+on_max_rounds = "ask"                    # ask: stop and call the user | diagnose: run the watchdog and go on alone only on RECOMMENDATION continue
+max_rounds_hard = 4                      # with "diagnose": past this many rounds only the user goes on (-F -F)
+auto_pr = "ask"                          # ask: PR only when the user asks | draft | ready: the conductor pushes and opens it once the gate passes
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
 [policy.review]
 rule = "other-vendor"                    # cross-vendor rule; old `policy.review = "any"` configs still work

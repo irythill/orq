@@ -6,6 +6,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `policy.auto_pr = "ask" | "draft" | "ready"` (padrão `ask`): com `draft`/`ready` o conductor faz o push e abre o PR sozinho quando a issue passa no gate de PR (verify limpo, todos os revisores aprovaram, branch sobre a base, nenhum achado de segurança esperando o usuário). Merge e deploy continuam manuais.
+- `policy.on_max_rounds = "ask" | "diagnose"` (padrão `ask`) e `policy.max_rounds_hard` (padrão 4): com `diagnose`, chegar a `max_rounds` roda o watchdog sem chamar o usuário e o `orq agent -R -F` só segue quando o diagnóstico recomenda `continue`; além de `max_rounds_hard` só o usuário segue (`-F -F`).
+
 ## [0.21.0] — 2026-12-09
 
 ### Corrigido

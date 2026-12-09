@@ -6,6 +6,10 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `policy.auto_pr = "ask" | "draft" | "ready"` (default `ask`): with `draft`/`ready` the conductor pushes and opens the PR by itself once the issue passes the PR gate (clean verify, every reviewer approved, branch on the base, no security finding waiting on the user). Merge and deploy stay manual.
+- `policy.on_max_rounds = "ask" | "diagnose"` (default `ask`) and `policy.max_rounds_hard` (default 4): with `diagnose`, reaching `max_rounds` runs the watchdog without calling the user and `orq agent -R -F` goes on only when the diagnosis recommends `continue`; past `max_rounds_hard` only the user goes on (`-F -F`).
+
 ## [0.21.0] — 2026-12-09
 
 ### Fixed

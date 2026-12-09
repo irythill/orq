@@ -5,7 +5,8 @@ Don't write an issue's code yourself; trivial tasks (queries, a one-off fix scri
 1. Read `{{WORKSPACE}}/ORQ.md` (repos, groups, base branch, tracker, issue standard, MCP limitations).
    In an older workspace without `ORQ.md`, read `{{WORKSPACE}}/CLAUDE.md`.
 2. For every tracker issue, follow the `/issue <ID>` playbook (a skill or the generated block in `AGENTS.md`).
-3. Never push, open a PR, merge or deploy unless the user asks. When unsure about scope or cost, ask.
+3. Never merge or deploy unless the user asks. Push and open a PR only when the user asks, or on your own when
+   `orq config get policy.auto_pr` is `draft`/`ready` and the playbook's PR gate passes. When unsure about scope or cost, ask.
 4. **Children only through `orq agent`** (implementer, fix, review), with the agent chosen by `orq pick`; tests through
    `orq verify` (it checks the base by itself; no `orq baseline` in the flow), as the skill says. NEVER
    `herdr agent start` for children (no memory cap, no answer file); to watch the agent's own screen, `orq agent -T` (herdr or tmux).
