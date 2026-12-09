@@ -19,10 +19,12 @@ Duas camadas, para separar **o seu jeito de trabalhar** do **projeto do time**:
 | Arquivo | De quem | O que guarda |
 |---|---|---|
 | `~/.config/orq/config.toml` | seu, fica na sua máquina | agentes, contas, modelos por papel e nível, pesos do pick, limites de memória |
-| `<workspace>/.orq/workspace.toml` | do time, versionado | Plane (projetos, padrão de issue), repos, branch base, verificação, testes, dependências |
+| `<workspace>/.orq/workspace.toml` | do time, versionado | repos, branch base, verificação, testes, dependências |
 
 O mais específico ganha, chave por chave. JSON também funciona (`config.json`). Para ver o resultado mesclado:
 `orq config` (tudo), `orq config get policy.weights`, `orq config files`.
+
+O tracker do workspace, o mapa de verbos e o padrão de issue ficam em `ORQ.md`; a escolha do tracker não faz parte da config do desenvolvedor.
 
 ## Exemplo: config pessoal
 

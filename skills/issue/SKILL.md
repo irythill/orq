@@ -1,6 +1,6 @@
 ---
 name: issue
-description: Runs a Plane issue end to end by orchestrating coding agents in herdr or any terminal (orq agent + orq wait) — implementer and cross-vendor reviewer picked by orq pick, tests by orq verify, comment and status in Plane. Use when the user says "/issue <ID>", "take issue X", "run ABC-123", or asks to check/create issues in the conductor's ecosystem.
+description: Runs an issue from the workspace's tracker end to end by orchestrating coding agents in herdr or any terminal (orq agent + orq wait) — implementer and cross-vendor reviewer picked by orq pick, tests by orq verify, comments and state changes through the tracker. Use when the user says "/issue <ID>", "take issue X", "run ABC-123", or asks to check/create issues in the conductor's ecosystem.
 ---
 
 # /issue <ID> — conductor playbook
@@ -10,7 +10,7 @@ burns the conductor's model); a `trivial` task (step 2) you do yourself, since a
 
 **Ecosystem configuration:** in the folder named in your conductor instructions, read `ORQ.md` (legacy: `CLAUDE.md`). It defines
 the repositories and their groups (= herdr workspace or just a label, `-g`), **each repo's base branch**, verification commands,
-Plane projects (identifier → project_id), default assignee, labels/modules and MCP limitations. Read it before you
+tracker verb map, projects, default assignee, issue standard and MCP limitations. Read it before you
 start. Below, `$WS` = workspace.
 If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for permission or ask the user to relaunch with `orq conductor`.
 **Terminal:** the flow is the same in herdr, tmux or a plain terminal, on any OS. Children open in herdr tabs inside
@@ -60,14 +60,14 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
   the name matches more than one conductor (show the list, ask which); exit 1 = none. With the user's OK,
   `orq claim -w $WS --from "<name>" -f` takes them all. **Resuming** an issue someone else started: don't start over.
   Read `$O/` first — `impl-<repo>.md`/`.out.md` (prompt, answer, `## Decisions`), `.pick` files, the last
-  `fix-<n>.md`, `review-<repo>.out.md` / `review2-<repo>.out.md`, `verify-<repo>.txt` — and the Plane comments, then go on from the step the
+  `fix-<n>.md`, `review-<repo>.out.md` / `review2-<repo>.out.md`, `verify-<repo>.txt` — and the issue comments, then go on from the step the
   files show (a `.pane`/`.id` without `.done` = a child still running: `orq wait` for it instead of dispatching again).
-- `mcp__plane__workitem` `retrieve_by_identifier` with `workitem_identifier: "<ID>"`; then `workitem_comment list`.
+- **Read issue** (tracker verb *read*): read the issue by its identifier and read its comments using the workspace verb map.
 - Extract: goal, **acceptance criteria**, affected repos, links. No acceptance criteria → write a short proposal and
   **ask the user** before dispatching.
-- Issue missing assignee, priority, labels or module → **fill them in** following the workspace `ORQ.md` "Issue
+- Issue missing assignee, priority, labels or required fields → **fill them in** following the workspace `ORQ.md` "Issue
   standard". The same standard applies to any new issue you create.
-- Move it to **In Progress** (`workitem update` with the state_id from `state list`).
+- **Set state** (tracker verb *set state*): move it to **In Progress** using the workspace state mapping.
 
 ## 2. Classify
 One task per repo. Level:
@@ -83,7 +83,7 @@ One task per repo. Level:
 when it touches several unrelated areas, changes roughly >400 lines, mixes refactor with behavior change, or has
 independent acceptance criteria.
 - Each batch is independently testable and reviewable; dispatch in order, one implementer per batch. Record the split in
-  Plane (sub-issues or a checklist comment) before starting.
+  the tracker (create sub-issues and link/relate them to the parent issue, or record a checklist comment) before starting.
 - Scope too big mid-run (reviews hitting `policy.max_rounds`, repeated findings, the implementer asking to change
   scope): stop, split the remainder, don't force more rounds. `orq rounds <ID>` shows the alert; on warn/stop `orq rounds <ID> --diagnose` says why.
   Each batch is a front: its own prefix `impl-<repo>-<batch>` and a fresh implementer session, so `orq rounds` counts
@@ -172,7 +172,7 @@ orq agent $(cat $O/impl-<repo>.pick) -g <group> -t "<ID> impl <repo>" -d $WT -o 
   (to peek: `<prefix>.log`; in herdr, `herdr pane read $(cat <prefix>.pane) --source recent`).
 - **No baseline in the issue flow:** don't run `orq baseline` before dispatching (the base moves with every merge and
   the full suite blocks every conductor's test queue). `orq verify` checks the base on demand (step 4b).
-- **Children start WITHOUT MCP** (Plane is yours; each MCP costs ~150–200 MB per session and `systemd-oomd` kills the
+- **Children start WITHOUT MCP** (the tracker is yours; each MCP costs ~150–200 MB per session and `systemd-oomd` kills the
   whole herdr server when memory runs out) — `orq agent` takes care of it.
 - Every child prompt ends with: "Don't try to talk to the conductor or use herdr; finish with your complete final
   answer (that is what I read)."
@@ -272,7 +272,7 @@ Merge both verdicts: a blocker from either reviewer sends the change to fix. Ded
 tie instead of deciding alone. **Only `[blocker]` items open a round.** An item tagged blocker without `file:line` and a concrete failure, or that
 only restates a `## Decisions` choice, counts as a suggestion. When you downgrade a blocker or promote a suggestion,
 record the effective severity with `orq rounds <ID> --severity <review-prefix> <item> <severity> --why "<one line>"`
-and say why in the Plane comment. A finding that is **wrong** (the code already does it, the file or function doesn't
+and say why in a comment. A finding that is **wrong** (the code already does it, the file or function doesn't
 exist, it misreads the diff) gets marked with `orq rounds <ID> --invalid <review-prefix> <item> --why "<one line>"`
 (without `<item>` either command lists the review's findings with the numbers to use). `--invalid` means the finding is
 wrong; `--severity` means it is right but blocking or not. Invalid findings count against that reviewer in `orq pick`.
@@ -304,7 +304,7 @@ still names something outside `fix-<n>.diff`, you do the matching — a finding 
 `fix-<n>.diff` or is a NOT RESOLVED item of `fix-<n>.md`; one you already decided on (fixed, rejected or downgraded) stays decided.
 **A finding outside the fix diff never opens a round by itself**, however serious (this is the `orq pick review` cycle;
 an external reviewer's finding follows the review bots rule and uses `--reason external`): it goes to a "deferred" list in the
-Plane comment (a follow-up issue). If it is a security or personal-data leak, stop and ask the user (fix in this branch
+comment (or create an issue for a follow-up). If it is a security or personal-data leak, stop and ask the user (fix in this branch
 or follow-up) instead of dispatching. `orq rounds <ID>` warns `fresh` when two fix rounds brought new heavy findings:
 the branch is too big — split, don't keep reviewing it whole. **Maximum: `orq config get policy.max_rounds` rounds** — `orq agent -R` refuses the next one (exit 4) and counts per session, so a renamed prefix doesn't reset it; on exit 4 stop and tell the user. With their OK run `orq rounds <ID> --diagnose` (a cheap independent agent, advisory: read its `RECOMMENDATION` — continue / split / change-implementer / ask-user — and tell the user), then `-F` (refused without a diagnosis newer than the last fix/review; `-F -F` skips that, only if the user says so); over it → `orq pick impl
 --exclude-agent <it> > $O/impl-<repo>.pick` only with the user's OK, or stop and report. Non-blocking suggestions go into the comment; they
@@ -326,20 +326,20 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
 - PR (**only when the user asks**): you, in `$WT`: `git -C $WT push -u origin <branch>` and `gh pr create` with a body
   built **from the repo's `.github/pull_request_template.md`** (every section; `<ID>` where the template asks for the
   issue) and the answer in `$O/impl-<repo>.out.md`. Check the opened PR against the template.
-- Plane comment (`workitem_comment create`): summary, repo(s), branch, agents and models used (`orq pick` output),
+- **Comment** (tracker verb *comment*): summary, repo(s), branch, agents and models used (`orq pick` output),
   review result, checks that ran.
 - **Review bots on the PR**: `orq ci` reports the latest bot review and sends a notice for a new review on the head,
   including after `orq claim -r` via the recorded last owner. React to notices instead of polling. Treat it as one more
   input, not a new review cycle. Only a finding with
   high severity, `file:line` and a concrete failure, not already decided in the rounds, goes into a fix round
-  (`--reason external`: it doesn't count towards `policy.max_rounds`); the rest goes into the Plane comment or a follow-up issue. Don't re-request the
+  (`--reason external`: it doesn't count towards `policy.max_rounds`); the rest goes into a comment or a follow-up issue. Don't re-request the
   bot's review to "get it clean".
 - **CI after every push:** the collector sends a notice for a red check, including after `orq claim -r` via the recorded
   last owner. React to notices instead of polling. Use `gh pr checks <n>` for details (no `--watch`).
   Red → `gh run view <id> --log-failed | tail -40`: error from the diff → fix round; error already on the base → create
-  a Plane issue (workspace standard) and tell the user. "Ready to merge" only with green checks or an explained failure
+  an issue (workspace standard) and tell the user. "Ready to merge" only with green checks or an explained failure
   + issue.
-- Move it to **In Review** (finished child tabs close by themselves; in herdr, close any leftover with
+- **Set state** (tracker verb *set state*): move it to **In Review** using the workspace state mapping (finished child tabs close by themselves; in herdr, close any leftover with
   `herdr tab list | jq -r '.result.tabs[]|select(.label|startswith("<ID> "))|.tab_id' | xargs -rn1 herdr tab close`)
   and **release the issue**: `orq claim -w $WS -r <ID>`. The worktree stays until the merge.
 - **After the merge** (when the user confirms): run `orq gc -w $WS` and show the list. If this issue's worktree is

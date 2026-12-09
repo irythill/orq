@@ -10,7 +10,7 @@ de uma pasta sua), pergunta sobre seus agentes e planos, escreve o `~/.config/or
 (`%APPDATA%\orq\config.toml` no Windows) e prepara a pasta que agrupa seus repos para o conductor: `.orquestra/`, o
 mapa `ORQ.md` e o playbook do `/issue` no formato do conductor. Partes avulsas: `orq setup --install` (sem
 perguntas), `orq setup --workspace <pasta> --conductor <agente>`. Dentro do Claude, o **`/orq-setup`** faz o mesmo
-como conversa e ainda preenche a tabela de repos. Plane: [docs/pt-BR/plane.md](plane.md).
+como conversa e ainda preenche a tabela de repos. Exemplos de trackers: [docs/pt-BR/trackers.md](trackers.md); configuração do Plane: [docs/pt-BR/plane.md](plane.md).
 
 ## Limite de memória e chaveiro
 
