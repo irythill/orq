@@ -6,17 +6,15 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-09
+
 ### Adicionado
 - O `orq gc` arquiva pastas `.orquestra/<ID>/` ociosas além de `gc.retention_days` (padrão 60) em `.orquestra/.archive/<ID>.tar.gz` mais um resumo JSON, mantendo o histórico do `orq stats`, `orq pick` e `orq board` inalterado; `orq gc --restore <ID>` traz a pasta de volta (#58).
-
-## [0.21.0] — 2026-12-09
+- `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
 
 ### Corrigido
 - As respostas de revisão do Claude incluem os achados enviados por `ReportFindings`, permitindo que `orq rounds` os contabilize (#249).
 - A leitura do veredito de uma rodada conta itens explícitos RESOLVIDO / NÃO RESOLVIDO (incluindo as formas em inglês), títulos em negrito com `[blocker]` e aprovações como “no new findings”; itens não resolvidos contam como bloqueadores (#247).
-
-### Adicionado
-- `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
 
 ## [0.20.0] — 2026-12-09
 
