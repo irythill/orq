@@ -17,6 +17,7 @@ import { claudeTranscript } from "./run-guard.js";
 export interface Run {
   issue: string; name: string; agent: string; model: string; role: string; ok: boolean;
   secs: number; timed: boolean; new: number; tot: number; repo: string; approved?: boolean; at: number /* .done mtime, ms */;
+  start: number; // <prefix>.run.sh mtime, ms; orq gc's archive summary cutoff is applied against this
   split?: TokenSplit;
   loop?: boolean; halluc?: boolean; // undefined = nothing to judge it by
 }
@@ -236,58 +237,61 @@ function parseRefs(text: string): { head: string; missing: number } | undefined 
 
 const LOOPING = new Set(["over_max", "at_max", "same_finding", "repeated"]);
 
-export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
-  const cutoff = Date.now() - days * 86400_000;
-  const base = join(ws, ".orquestra");
-  const runs: Run[] = [];
-  const dirs = (() => { try { return readdirSync(base); } catch { return []; } })();
-  for (const issue of dirs) {
-    let files: string[];
-    try { files = readdirSync(join(base, issue)); } catch { continue; }
-    for (const f of files.filter((x) => x.endsWith(".run.sh"))) {
-      const pre = join(base, issue, f.slice(0, -".run.sh".length));
-      const runF = `${pre}.run.sh`, done = `${pre}.done`;
-      const rs = statSync(runF);
-      if (rs.mtimeMs < cutoff || !existsSync(done)) continue;
-      const txt = read(runF);
-      if (txt.includes("herdr-verify") || txt.includes("herdr-baseline")) continue;
-      const log = read(`${pre}.log`);
-      let job: { agent?: string; argv?: string[]; env?: Record<string, string>; session?: string } | undefined;
-      try { job = JSON.parse(read(`${pre}.job.json`)); } catch { /* older run */ }
-      const [agent, model] = agentModel(txt, log, job, read(`${pre}.pick`));
-      const dt = read(done), start = rs.mtimeMs, doneAt = statSync(done).mtimeMs;
-      const first = read(`${pre}.turns`).split("\n").map((l) => Date.parse(l)).find((t) => t >= start) ?? NaN;
-      const end = Number.isFinite(first) ? first : doneAt;
-      const timed = Number.isFinite(first) || (!/\bmode=tui\b/.test(dt) && doneStatus(dt) !== "killed");
-      const name = basename(pre);
-      const rm = ROLE.exec(name);
-      const role = rm && rm[1].includes("review") ? "review"
-        : rm && rm[1].startsWith("watchdog") ? "watchdog"
-        : name.startsWith("fix") || txt.includes("-R ") || txt.includes(" resume ") || txt.includes("--resume") ? "fix"
-          : name.startsWith("impl") ? "impl" : "other";
-      const out = read(`${pre}.out.md`);
-      const sid = read(`${pre}.id`).trim() || job?.session || "";
-      let [neu, tot, runSplit] = tokens(agent, log, sid);
-      if (agent === "claude" && !tot && sid) {
-        const cdir = job?.env?.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
-        const transcriptSplit = split(0, 0, 0, 0);
-        let sawTranscriptTokens = false, allTranscriptSplits = true;
-        for (const f of claudeFiles(cdir, sid)) {
-          const [a, b, s] = transcriptTokens(read(f), start, doneAt);
-          neu += a; tot += b;
-          if (b) {
-            sawTranscriptTokens = true;
-            if (s) addSplit(transcriptSplit, s); else allTranscriptSplits = false;
-          }
+/** The runs of one `.orquestra/<issue>/` folder, as `collectRuns` builds them (no `approved`/`loop`/`halluc` yet:
+ *  those need the full batch, set by `setApproved`/`judge`). `cutoff` skips runs started before it (ms epoch; -Infinity for none). */
+export function collectIssueRuns(ws: string, issue: string, cutoff: number): Run[] {
+  const base = join(ws, ".orquestra"), runs: Run[] = [];
+  let files: string[];
+  try { files = readdirSync(join(base, issue)); } catch { return runs; }
+  for (const f of files.filter((x) => x.endsWith(".run.sh"))) {
+    const pre = join(base, issue, f.slice(0, -".run.sh".length));
+    const runF = `${pre}.run.sh`, done = `${pre}.done`;
+    const rs = statSync(runF);
+    if (rs.mtimeMs < cutoff || !existsSync(done)) continue;
+    const txt = read(runF);
+    if (txt.includes("herdr-verify") || txt.includes("herdr-baseline")) continue;
+    const log = read(`${pre}.log`);
+    let job: { agent?: string; argv?: string[]; env?: Record<string, string>; session?: string } | undefined;
+    try { job = JSON.parse(read(`${pre}.job.json`)); } catch { /* older run */ }
+    const [agent, model] = agentModel(txt, log, job, read(`${pre}.pick`));
+    const dt = read(done), start = rs.mtimeMs, doneAt = statSync(done).mtimeMs;
+    const first = read(`${pre}.turns`).split("\n").map((l) => Date.parse(l)).find((t) => t >= start) ?? NaN;
+    const end = Number.isFinite(first) ? first : doneAt;
+    const timed = Number.isFinite(first) || (!/\bmode=tui\b/.test(dt) && doneStatus(dt) !== "killed");
+    const name = basename(pre);
+    const rm = ROLE.exec(name);
+    const role = rm && rm[1].includes("review") ? "review"
+      : rm && rm[1].startsWith("watchdog") ? "watchdog"
+      : name.startsWith("fix") || txt.includes("-R ") || txt.includes(" resume ") || txt.includes("--resume") ? "fix"
+        : name.startsWith("impl") ? "impl" : "other";
+    const out = read(`${pre}.out.md`);
+    const sid = read(`${pre}.id`).trim() || job?.session || "";
+    let [neu, tot, runSplit] = tokens(agent, log, sid);
+    if (agent === "claude" && !tot && sid) {
+      const cdir = job?.env?.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+      const transcriptSplit = split(0, 0, 0, 0);
+      let sawTranscriptTokens = false, allTranscriptSplits = true;
+      for (const f of claudeFiles(cdir, sid)) {
+        const [a, b, s] = transcriptTokens(read(f), start, doneAt);
+        neu += a; tot += b;
+        if (b) {
+          sawTranscriptTokens = true;
+          if (s) addSplit(transcriptSplit, s); else allTranscriptSplits = false;
         }
-        runSplit = sawTranscriptTokens && allTranscriptSplits ? transcriptSplit : undefined;
       }
-      const repo = name.replace(/^(?:impl|fix\d*|review\d*|[a-z]+-review\d*|watchdog\d*)-/, "");
-      runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
-        secs: Math.max(0, Math.floor((end - start) / 1000)), timed, new: neu, tot, at: doneAt,
-        repo, split: runSplit });
+      runSplit = sawTranscriptTokens && allTranscriptSplits ? transcriptSplit : undefined;
     }
+    const repo = name.replace(/^(?:impl|fix\d*|review\d*|[a-z]+-review\d*|watchdog\d*)-/, "");
+    runs.push({ issue, name, agent, model, role, ok: doneStatus(dt) === "ok" && out.trim() !== "",
+      secs: Math.max(0, Math.floor((end - start) / 1000)), timed, new: neu, tot, at: doneAt, start,
+      repo, split: runSplit });
   }
+  return runs;
+}
+
+/** Sets `approved` on the impl/fix runs of a repo whose review said so; needs `${issue}/review-${repo}.out.md` on disk. */
+export function setApproved(ws: string, runs: Run[]): void {
+  const base = join(ws, ".orquestra");
   for (const r of runs.filter((x) => x.role === "impl")) {
     const rv = join(base, r.issue, `review-${r.repo}.out.md`);
     if (!existsSync(rv)) continue;
@@ -296,7 +300,21 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
     r.approved = (t.includes("APPROVED") || t.includes("APROVADO")) &&
       !["NOT APPROVED", "REPROVADO", "NÃO APROVADO"].some((x) => t.includes(x));
   }
+}
+
+export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
+  const cutoff = Date.now() - days * 86400_000;
+  const base = join(ws, ".orquestra");
+  const dirs = (() => { try { return readdirSync(base).filter((d) => !d.startsWith(".")); } catch { return []; } })();
+  const runs: Run[] = dirs.flatMap((issue) => collectIssueRuns(ws, issue, cutoff));
+  setApproved(ws, runs);
   judge(ws, runs, maxRounds);
+  const live = new Set(dirs.map((d) => d.toLowerCase()));
+  for (const issue of archivedIssues(ws)) {
+    if (live.has(issue.toLowerCase())) continue; // a dir and an archive for the same issue: the dir wins
+    const summary = readArchiveSummary(ws, issue);
+    if (summary) runs.push(...summary.runs.filter((r) => r.start >= cutoff));
+  }
   return runs;
 }
 
@@ -390,11 +408,13 @@ function reviewLevel(dir: string, prefix: string): string {
   return argv ?? "?";
 }
 
-/** Compare paired review/review2 verdicts and summarize findings raised only by the second reviewer. */
-export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStats {
-  const perGroup = new Map<string, { level: string; bucket: SecondReviewerGroup["bucket"]; pairs: number; onlySecondCatches: number }>();
-  const byRun = new Map(runs.map((r) => [`${r.issue}\0${r.name}`, r]));
-  let pairs = 0, onlySecondCatches = 0;
+export interface ReviewPair { level: string; bucket: SecondReviewerGroup["bucket"]; catches: boolean }
+
+/** review/review2 pairs among `runs` with both verdicts on disk (`${issue}/<name>.out.md`): level, diff-size bucket and
+ *  whether the second reviewer caught a heavy finding the first missed. Archived issues have neither file any more, so
+ *  they yield nothing here; `orq gc` freezes this same computation into the archive summary before removing the folder. */
+export function reviewPairs(ws: string, runs: Run[]): ReviewPair[] {
+  const byRun = new Map(runs.map((r) => [`${r.issue}\0${r.name}`, r])), out: ReviewPair[] = [];
   for (const first of runs.filter((r) => r.role === "review" && r.name.startsWith("review-"))) {
     const secondName = `review2-${first.name.slice("review-".length)}`;
     const second = byRun.get(`${first.issue}\0${secondName}`);
@@ -402,7 +422,6 @@ export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStat
     const dir = join(ws, ".orquestra", first.issue);
     const firstText = read(join(dir, `${first.name}.out.md`)), secondText = read(join(dir, `${second.name}.out.md`));
     if (!hasVerdict(firstText) || !hasVerdict(secondText)) continue;
-    pairs++;
     const invalid = readInvalid(dir), severity = readSeverity(dir);
     const validFindings = (name: string, output: string) => parseFindings(output, 0).flatMap((finding, i) => {
       const number = i + 1;
@@ -413,13 +432,69 @@ export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStat
     const firstFindings = validFindings(first.name, firstText);
     const secondFindings = validFindings(second.name, secondText);
     const catches = secondFindings.some((f) => HEAVY.has(f.severity) && !firstFindings.some((earlier) => similar(earlier, f)));
+    out.push({ level: reviewLevel(dir, first.name), bucket: diffBucket(dir, first.name, second.name), catches });
+  }
+  return out;
+}
+
+function aggregatePairs(pairs: ReviewPair[]): SecondReviewerStats {
+  const perGroup = new Map<string, { level: string; bucket: SecondReviewerGroup["bucket"]; pairs: number; onlySecondCatches: number }>();
+  let onlySecondCatches = 0;
+  for (const { level, bucket, catches } of pairs) {
     if (catches) onlySecondCatches++;
-    const bucket = diffBucket(dir, first.name, second.name), level = reviewLevel(dir, first.name), key = JSON.stringify([level, bucket]);
-    const group = perGroup.get(key) ?? { level, bucket, pairs: 0, onlySecondCatches: 0 };
+    const key = JSON.stringify([level, bucket]), group = perGroup.get(key) ?? { level, bucket, pairs: 0, onlySecondCatches: 0 };
     group.pairs++; if (catches) group.onlySecondCatches++;
     perGroup.set(key, group);
   }
   const groups = [...perGroup.values()].sort((a, b) => a.level.localeCompare(b.level) || a.bucket.localeCompare(b.bucket))
     .map((g) => ({ ...g, rate: g.pairs ? Math.round(100 * g.onlySecondCatches / g.pairs) : 0 }));
-  return { pairs, onlySecondCatches, rate: pairs ? Math.round(100 * onlySecondCatches / pairs) : 0, groups };
+  return { pairs: pairs.length, onlySecondCatches, rate: pairs.length ? Math.round(100 * onlySecondCatches / pairs.length) : 0, groups };
+}
+
+/** The archived pairs of issues present in `runs` whose `.orquestra/` folder is gone (a dir, even a stale one, always wins). */
+function archivedReviewPairs(ws: string, runs: Run[]): ReviewPair[] {
+  const out: ReviewPair[] = [];
+  for (const issue of new Set(runs.map((r) => r.issue))) {
+    if (existsSync(join(ws, ".orquestra", issue))) continue;
+    out.push(...(readArchiveSummary(ws, issue)?.pairs ?? []));
+  }
+  return out;
+}
+
+/** Compare paired review/review2 verdicts and summarize findings raised only by the second reviewer. */
+export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStats {
+  return aggregatePairs([...reviewPairs(ws, runs), ...archivedReviewPairs(ws, runs)]);
+}
+
+export const ARCHIVE_DIR = ".archive";
+export const ARCHIVE_VERSION = 1;
+export interface ArchiveSummary { v: typeof ARCHIVE_VERSION; runs: Run[]; pairs: ReviewPair[] }
+
+/** Issue IDs with an archive summary under `.orquestra/.archive/` (whether or not their folder also still exists). */
+export function archivedIssues(ws: string): string[] {
+  const dir = join(ws, ".orquestra", ARCHIVE_DIR);
+  try { return readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => f.slice(0, -".json".length)); } catch { return []; }
+}
+
+/** The exact-cased name of the archived issue matching `id` (case-insensitive), if any. */
+export function findArchivedIssue(ws: string, id: string): string | undefined {
+  return archivedIssues(ws).find((i) => i.toLowerCase() === id.toLowerCase());
+}
+
+/** The archive summary of `issue`, or undefined when there is none or it fails to parse. */
+export function readArchiveSummary(ws: string, issue: string): ArchiveSummary | undefined {
+  try {
+    const s = JSON.parse(read(join(ws, ".orquestra", ARCHIVE_DIR, `${issue}.json`))) as ArchiveSummary;
+    return s.v === ARCHIVE_VERSION ? s : undefined;
+  } catch { return undefined; }
+}
+
+/** What `orq gc` needs to archive `issue` and keep `orq stats`/`orq pick`/`orq board` unchanged: every run ever recorded
+ *  for it (the `days` window is applied later, against each run's `start`) and its review/review2 pairs, computed while
+ *  the folder still exists on disk. */
+export function buildArchiveSummary(ws: string, issue: string, maxRounds: number): ArchiveSummary {
+  const runs = collectIssueRuns(ws, issue, -Infinity);
+  setApproved(ws, runs);
+  judge(ws, runs, maxRounds);
+  return { v: ARCHIVE_VERSION, runs, pairs: reviewPairs(ws, runs) };
 }

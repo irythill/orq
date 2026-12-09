@@ -81,7 +81,7 @@ Mais sobre conductors, várias issues ao mesmo tempo, avisos e limpeza: [docs/pt
 | `orq pick <papel> --explain` | Qual agente pegaria um papel, e por quê |
 | `orq stats` | Placar por agente e modelo |
 | `orq quota` | Cota por agente e conta |
-| `orq gc` | Remove as worktrees de issues já mergeadas |
+| `orq gc` | Remove as worktrees de issues já mergeadas e arquiva pastas de issue ociosas |
 | `orq config` | Mostra a configuração combinada |
 
 Todos os comandos e flags: [docs/pt-BR/commands.md](docs/pt-BR/commands.md).

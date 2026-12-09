@@ -73,6 +73,9 @@ reset_grace_min = 15                     # toda janela acima do gatilho renova d
 branch_prefix = ""                      # branches de issues: vazio por padrão; ex. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Nome de branch/worktree → ID da issue, para `orq gc` e `orq ci` — padrão mostrado; regex, grupo nomeado `issue` (senão o grupo 1)
 
+[gc]
+retention_days = 60                      # orq gc: uma pasta de issue sem claim, worktree ou agente ativo, intocada por esse número de dias, é arquivada (--yes)
+
 [policy]
 child_mcp = []                           # nomes de servidores MCP permitidos nos filhos; agentes embutidos desativam os demais configurados
 quota_week = 95                          # ≥ 95% of the week → agent out

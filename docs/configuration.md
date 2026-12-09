@@ -73,6 +73,9 @@ reset_grace_min = 15                     # every window over the trigger resetti
 branch_prefix = ""                      # issue branches: empty by default; e.g. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Branch/worktree name → issue ID, for `orq gc` and `orq ci` — default shown; regex, named group `issue` (else group 1)
 
+[gc]
+retention_days = 60                      # orq gc: an issue folder with no claim, worktree or live agent, untouched this many days, is archived (--yes)
+
 [policy]
 child_mcp = []                           # MCP server names children may use; built-in agents disable every other configured server
 quota_week = 95                          # ≥ 95% of the week → agent out

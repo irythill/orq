@@ -296,7 +296,7 @@ console.log(/--head work\\/plane-merged .*--state merged/.test(a) ? '[{"number":
 `); (env as Record<string, string | undefined>).ORQ_GH = gh;
   const listed = run("gc", "-w", ws, "--json"); assert.equal(listed.status, 0, `stdout=${listed.stdout} stderr=${listed.stderr} signal=${listed.signal}`);
   assert.ok(listed.stdout.trim(), `gc produced no rows: ${listed.stderr} signal=${listed.signal}`);
-  const rows = JSON.parse(listed.stdout) as { branch: string; verdict: string; reason: string }[];
+  const rows = (JSON.parse(listed.stdout) as { worktrees: { branch: string; verdict: string; reason: string }[] }).worktrees;
   const byId = (id: string) => rows.find((r) => r.branch.endsWith(id))!;
   assert.equal(byId("dirty").verdict, "KEEP"); assert.equal(byId("unpushed").verdict, "KEEP");
   assert.equal(byId("squash").verdict, "REMOVABLE"); assert.match(byId("squash").reason, /base/);
@@ -317,12 +317,12 @@ console.log(/--head work\\/plane-merged .*--state merged/.test(a) ? '[{"number":
   try {
     if (child) {
       const preview = run("gc", "-w", ws, "--json");
-      assert.match((JSON.parse(preview.stdout) as { branch: string; reason: string }[]).find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
+      assert.match((JSON.parse(preview.stdout) as { worktrees: { branch: string; reason: string }[] }).worktrees.find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
     }
     const removed = run("gc", "-w", ws, "--yes", "--json"); assert.equal(removed.status, 0, removed.stderr);
     if (child) {
       if (child.exitCode === null && child.signalCode === null) await new Promise<void>((resolve) => child!.once("exit", () => resolve()));
-      assert.match((JSON.parse(removed.stdout) as { branch: string; reason: string }[]).find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
+      assert.match((JSON.parse(removed.stdout) as { worktrees: { branch: string; reason: string }[] }).worktrees.find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
     }
     assert.equal(existsSync(squash.path), false); assert.equal(existsSync(merged.path), false);
     assert.equal(git(repo, "branch", "--list", squash.branch), ""); assert.equal(git(repo, "branch", "--list", merged.branch), "");
@@ -370,6 +370,99 @@ test("gc: prunes agent state files of finished/dead runs older than --days, keep
   assert.equal(existsSync(join(st, "old-ok.json")), true, "dry run removes nothing");
   assert.equal(run("gc", "-w", ws, "--days", "14", "--yes").status, 0);
   assert.deepEqual(readdirSync(st).sort(), ["elsewhere.json", "old-live.json", "recent-ok.json"]);
+});
+
+test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent ones, and orq stats survives the round trip (#58)", async () => {
+  const { collectRuns, rows: statsRows, secondReviewerStats } = await import("./stats.js");
+  const { root, run } = sandbox(), ws = join(root, "ws"), orq = join(ws, ".orquestra"), st = join(root, "state", "orq", "agents");
+  const old = new Date(Date.now() - 100 * 86400_000);
+  mkdirSync(ws, { recursive: true }); mkdirSync(st, { recursive: true });
+  const mkIssue = (id: string) => { const d = join(orq, id); mkdirSync(d, { recursive: true }); return d; };
+
+  // ARCH-1: idle long enough to archive — an approved impl/review pair, a review2 that catches a blocker the first missed,
+  // a fix round, and a verify run (excluded from history on either side of the archive).
+  const arch = mkIssue("ARCH-1");
+  const writeRun = (name: string, out: string, extra: Record<string, string> = {}) => {
+    writeFileSync(join(arch, `${name}.run.sh`), "#!/bin/sh\nclaude -p\n");
+    writeFileSync(join(arch, `${name}.done`), "status=ok rc=0\n");
+    writeFileSync(join(arch, `${name}.out.md`), out);
+    writeFileSync(join(arch, `${name}.job.json`), JSON.stringify({ agent: "claude", argv: ["claude", "-p"] }));
+    if (extra.diff !== undefined) writeFileSync(join(arch, `${name}.diff`), extra.diff);
+    if (extra.pick !== undefined) writeFileSync(join(arch, `${name}.pick`), extra.pick);
+    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`]) utimesSync(join(arch, f), old, old);
+  };
+  writeRun("impl-repo", "ok\n");
+  writeRun("review-repo", "**APPROVED**\n", { pick: "-a claude -m m --level medium\n", diff: "+a\n" });
+  writeRun("review2-repo", "- [blocker] bug in src/x.ts\n");
+  writeRun("fix-repo-1", "ok\n");
+  writeFileSync(join(arch, "verify-repo.run.sh"), "#!/bin/sh\nherdr-verify\n"); writeFileSync(join(arch, "verify-repo.done"), "status=ok rc=0\n");
+  utimesSync(join(arch, "verify-repo.run.sh"), old, old);
+  const archFiles = readdirSync(arch).sort();
+
+  // CLAIMED-1: idle files, but an alive owner.
+  const claimed = mkIssue("CLAIMED-1");
+  writeFileSync(join(claimed, "owner"), `pane=c1 kind=id account=a at=${new Date().toISOString()}\n`);
+  utimesSync(join(claimed, "owner"), old, old);
+
+  // LIVE-1: a live agent (this test process).
+  const live = mkIssue("LIVE-1");
+  writeFileSync(join(live, "impl.pane"), "p"); utimesSync(join(live, "impl.pane"), old, old);
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, "a.json"), JSON.stringify({ prefix: join(orq, "LIVE-1", "impl"), pid: process.pid, status: "running", at: new Date().toISOString() }));
+
+  // RECENT-1: no owner/worktree/agent, but touched just now.
+  mkIssue("RECENT-1");
+  writeFileSync(join(orq, "RECENT-1", "impl.pane"), "p");
+
+  // An ad-hoc folder: never an issue, never touched regardless of age.
+  const notes = join(orq, "scratch-notes"); mkdirSync(notes, { recursive: true });
+  writeFileSync(join(notes, "todo.txt"), "x\n"); utimesSync(join(notes, "todo.txt"), old, old);
+
+  const dry = run("gc", "-w", ws, "--json");
+  assert.equal(dry.status, 0, dry.stderr);
+  const archiveRow = (out: string, id: string) => (JSON.parse(out) as { archive: { issue: string; verdict: string; reason: string }[] }).archive.find((r) => r.issue === id)!;
+  assert.equal(archiveRow(dry.stdout, "ARCH-1").verdict, "ARCHIVABLE");
+  assert.equal(archiveRow(dry.stdout, "CLAIMED-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "CLAIMED-1").reason, /live owner/);
+  assert.equal(archiveRow(dry.stdout, "LIVE-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "LIVE-1").reason, /child agent/);
+  assert.equal(archiveRow(dry.stdout, "RECENT-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "RECENT-1").reason, /activity/);
+  assert.equal(archiveRow(dry.stdout, "scratch-notes").verdict, "NOT AN ISSUE");
+  assert.equal(existsSync(arch), true, "dry run must not remove anything");
+  assert.equal(existsSync(join(orq, ".archive")), false);
+
+  const beforeRuns = collectRuns(ws, 36500), beforeRows = statsRows(beforeRuns), beforeSecond = secondReviewerStats(ws, beforeRuns);
+  assert.ok(beforeSecond.pairs >= 1, "fixture must exercise the second-reviewer pairing");
+
+  const applied = run("gc", "-w", ws, "--yes", "--json");
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.match(archiveRow(applied.stdout, "ARCH-1").reason, /archived/);
+  assert.equal(existsSync(arch), false);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), true);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.json")), true);
+  for (const id of ["CLAIMED-1", "LIVE-1", "RECENT-1"]) assert.equal(existsSync(join(orq, id)), true);
+  assert.equal(existsSync(notes), true);
+
+  const afterRuns = collectRuns(ws, 36500);
+  assert.deepEqual(statsRows(afterRuns), beforeRows);
+  assert.deepEqual(secondReviewerStats(ws, afterRuns), beforeSecond);
+
+  // restore via `orq gc --restore` (case-insensitive), byte-identical file list.
+  const restored = run("gc", "-w", ws, "--restore", "arch-1");
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.deepEqual(readdirSync(arch).sort(), archFiles);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), false);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.json")), false);
+
+  // re-archive (mtimes survived the round trip, so it is idle again), then restore with a plain tar instead.
+  assert.equal(run("gc", "-w", ws, "--yes").status, 0);
+  assert.equal(existsSync(arch), false);
+  const plain = spawnSync("tar", ["-xzf", join(orq, ".archive", "ARCH-1.tar.gz"), "-C", orq], { encoding: "utf8" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.deepEqual(readdirSync(arch).sort(), archFiles);
+
+  // orq rounds on a still-archived issue (the leftover summary from the plain tar restore) hints at --restore.
+  rmSync(arch, { recursive: true, force: true }); // undo the plain-tar restore to exercise the archived path again
+  const noRounds = run("rounds", "ARCH-1", "-w", ws);
+  assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
 });
 
 test("ci: aggregateChecks and parsePrStatus are pure (no gh, no PR, or a failure all read as none)", async () => {
@@ -4621,7 +4714,7 @@ test("stats: weighted row median uses only runs with a split", async () => {
   const { rows } = await import("./stats.js");
   const run = (name: string, newTok: number, split?: { input: number; cache_write: number; cache_read: number; output: number; reasoning: number }) => ({
     issue: "X-1", name, agent: "claude", model: "m", role: "impl", ok: true, secs: 1, timed: true,
-    new: newTok, tot: newTok, repo: "x", at: 1, split,
+    new: newTok, tot: newTok, repo: "x", at: 1, start: 1, split,
   });
   const rs = [run("impl-a", 10, { input: 10, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }),
     run("impl-b", 30, { input: 30, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }), run("impl-c", 9000)];

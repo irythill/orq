@@ -48,6 +48,7 @@ export const DEFAULTS: Obj = {
   // Issue ID in a branch/worktree name (orq gc, orq ci): case-insensitive regex, the named group "issue" (else group 1) is the ID.
   // The default finds <LETTERS>-<DIGITS> anywhere (feature/ABC-123, abc-123-fix); suffixes and legacy prefixes are ignored.
   git: { branch_prefix: "", issue_pattern: "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])" },
+  gc: { retention_days: 60 }, // orq gc: an issue folder with no owner, worktree, live agent or activity this many days is archived
   repos: {}, // defined by the workspace
 };
 

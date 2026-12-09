@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- O `orq gc` arquiva pastas `.orquestra/<ID>/` ociosas além de `gc.retention_days` (padrão 60) em `.orquestra/.archive/<ID>.tar.gz` mais um resumo JSON, mantendo o histórico do `orq stats`, `orq pick` e `orq board` inalterado; `orq gc --restore <ID>` traz a pasta de volta (#58).
+
 ## [0.21.0] — 2026-12-09
 
 ### Corrigido
