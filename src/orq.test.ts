@@ -389,14 +389,15 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
     writeFileSync(join(arch, `${name}.job.json`), JSON.stringify({ agent: "claude", argv: ["claude", "-p"] }));
     if (extra.diff !== undefined) writeFileSync(join(arch, `${name}.diff`), extra.diff);
     if (extra.pick !== undefined) writeFileSync(join(arch, `${name}.pick`), extra.pick);
-    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`]) utimesSync(join(arch, f), old, old);
+    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`, `${name}.diff`, `${name}.pick`])
+      if (existsSync(join(arch, f))) utimesSync(join(arch, f), old, old);
   };
   writeRun("impl-repo", "ok\n");
   writeRun("review-repo", "**APPROVED**\n", { pick: "-a claude -m m --level medium\n", diff: "+a\n" });
   writeRun("review2-repo", "- [blocker] bug in src/x.ts\n");
   writeRun("fix-repo-1", "ok\n");
   writeFileSync(join(arch, "verify-repo.run.sh"), "#!/bin/sh\nherdr-verify\n"); writeFileSync(join(arch, "verify-repo.done"), "status=ok rc=0\n");
-  utimesSync(join(arch, "verify-repo.run.sh"), old, old);
+  utimesSync(join(arch, "verify-repo.run.sh"), old, old); utimesSync(join(arch, "verify-repo.done"), old, old);
   const archFiles = readdirSync(arch).sort();
 
   // CLAIMED-1: idle files, but an alive owner.
