@@ -3346,6 +3346,17 @@ No new blocker or suggestion found in the fix diff.
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
 });
 
+test("rounds: an all-resolved review is a verdict with no findings (#247)", () => {
+  for (const label of ["RESOLVED", "RESOLVIDO"]) {
+    for (const review of [`1. **${label}** — foo\n2. **${label}** — bar`, `  **${label}** — foo`]) {
+      assert.equal(hasVerdict(review), true);
+      assert.deepEqual(parseFindings(review, 1), []);
+    }
+  }
+  assert.equal(hasVerdict("The blocker from round 1 is resolved"), false);
+  assert.equal(hasVerdict("- The blocker is **RESOLVED**"), false);
+});
+
 test("rounds: an approved review can quote severity tag syntax without adding findings (#247)", () => {
   const approved = readFileSync(new URL("../src/fixtures/fixture-approved-review.md", import.meta.url), "utf8");
   assert.deepEqual(parseFindings(approved, 0), []);

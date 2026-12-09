@@ -54,6 +54,8 @@ const repoRel = (f: string) => f.replace(/\\/g, "/").replace(/^.*\.worktrees\/[^
 const BOLD_TAG = /^\*\*\[(blocker|major|minor|nit|suggestion|important|critical)\](?=[ \t]+(?!\*\*)\S.*?\*\*)/i;
 const TAG = /(?<![\\*])\[(blocker|major|minor|nit|suggestion|important|critical)\]/i;
 const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
+const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+const RESOLUTION = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i;
 
 /** Extract the target and display title from the text after a finding label. */
 function finding(round: number, severity: string, rest: string): Finding {
@@ -68,12 +70,9 @@ function finding(round: number, severity: string, rest: string): Finding {
 export function parseFindings(text: string, round: number): Finding[] {
   const out: Finding[] = [];
   for (const line of text.split("\n")) {
-    const list = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line);
+    const list = LIST_ITEM.exec(line);
     const item = list?.[1] ?? line.trimStart();
-    const boldTag = BOLD_TAG.exec(item);
-    if (!list && !boldTag && !item.startsWith("[")) continue;
-    const sevOf = (w?: string) => { const k = fold(w ?? ""); return Object.hasOwn(SEV, k) ? SEV[k] : undefined; };
-    const resolution = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i.exec(item);
+    const resolution = RESOLUTION.exec(item);
     if (resolution) {
       if (/NOT\s+RESOLVED|NÃO\s+RESOLVIDO/i.test(resolution[1])) {
         const rest = item.slice(resolution[0].length).replace(/^\s*[—–:-]?\s*/, "");
@@ -81,6 +80,9 @@ export function parseFindings(text: string, round: number): Finding[] {
       }
       continue;
     }
+    const boldTag = BOLD_TAG.exec(item);
+    if (!list && !boldTag && !item.startsWith("[")) continue;
+    const sevOf = (w?: string) => { const k = fold(w ?? ""); return Object.hasOwn(SEV, k) ? SEV[k] : undefined; };
     let m0 = /^\*\*\s*(\p{L}+)/u.exec(item); // a leading bold severity wins over a [tag]
     if (!sevOf(m0?.[1])) m0 = boldTag ?? TAG.exec(item.replace(CODE_SPAN, (span) => " ".repeat(span.length)));
     const sev = sevOf(m0?.[1]);
@@ -95,10 +97,10 @@ export function parseFindings(text: string, round: number): Finding[] {
 // An explicit "nothing to fix" verdict, PT or EN, on a line of its own or as a heading/label.
 const APPROVED = /^\s*(?:[#>*_`-]+\s*)*(?:verdict|veredito|status|resultado)?\s*[:—-]?\s*\**\s*(approved|approve|lgtm|aprovad[oa]|no (?:blocking )?(?:findings|issues|blockers)|no new (?:findings|blockers?(?:\s+or\s+suggestions?)?)|nenhum (?:achado|problema|blocker|bloqueante)|sem (?:achados|bloqueantes|blockers))\b/im;
 
-/** Does a review answer carry a verdict: at least one finding with a severity, or an explicit approval?
- *  "I'll start by exploring the repo..." (a reviewer that stopped before reviewing) has neither. */
+/** Does a review answer contain a finding, an explicit approval, or a formatted resolution item? */
 export function hasVerdict(text: string): boolean {
-  return parseFindings(text, 0).length > 0 || APPROVED.test(text);
+  return parseFindings(text, 0).length > 0 || APPROVED.test(text)
+    || text.split("\n").some((line) => RESOLUTION.test(LIST_ITEM.exec(line)?.[1] ?? line.trimStart()));
 }
 
 export function similar(a: Pick<Finding, "file" | "title">, b: Pick<Finding, "file" | "title">): boolean {
