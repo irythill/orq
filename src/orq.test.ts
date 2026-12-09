@@ -3317,9 +3317,60 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
     "No blocking findings.", "Nenhum bloqueante.", "- [suggestion] src/a.ts:3 rename x", "1. **Bloqueante** — src/b.ts:9 falta checagem"])
     assert.equal(hasVerdict(ok), true, ok);
   assert.equal(hasVerdict("The approach is not approved by me yet, still reading"), false); // "approved" mid-sentence is not a verdict
+  assert.equal(hasVerdict("NOT RESOLVED anywhere in prose"), false);
+  for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
+  const reviewFixture = `## Prior findings
+
+1. **RESOLVED** — appendLog now uses appendFileSync.
+2. **RESOLVED** — another fix.
+
+## Fix diff
+
+No new blocker or suggestion found in the fix diff.
+
+## Outside the fix diff
+
+**[blocker] \`src/commands/setup.ts:125\`** — workspace setup has a regression.`;
+  const fixtureFindings = parseFindings(reviewFixture, 0);
+  assert.equal(hasVerdict(reviewFixture), true);
+  assert.equal(fixtureFindings.length, 1);
+  assert.equal(fixtureFindings[0].severity, "blocker");
+  assert.equal(fixtureFindings[0].file, "src/commands/setup.ts");
+  assert.equal(parseFindings("1. **NOT RESOLVED** — src/a.ts:10 still broken", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVED** — src/a.ts:10 fixed", 1).length, 0);
+  assert.equal(parseFindings("1. **NÃO RESOLVIDO** — src/a.ts:10 ainda falha", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVIDO** — src/a.ts:10 corrigido", 1).length, 0);
+  assert.equal(parseFindings("The blocker from round 1 is resolved", 1).length, 0);
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
+});
+
+test("rounds: an all-resolved review is a verdict with no findings (#247)", () => {
+  for (const label of ["RESOLVED", "RESOLVIDO"]) {
+    for (const review of [`1. **${label}** — foo\n2. **${label}** — bar`, `  **${label}** — foo`]) {
+      assert.equal(hasVerdict(review), true);
+      assert.deepEqual(parseFindings(review, 1), []);
+    }
+  }
+  assert.equal(hasVerdict("The blocker from round 1 is resolved"), false);
+  assert.equal(hasVerdict("- The blocker is **RESOLVED**"), false);
+});
+
+test("rounds: an approved review can quote severity tag syntax without adding findings (#247)", () => {
+  const approved = readFileSync(new URL("../src/fixtures/fixture-approved-review.md", import.meta.url), "utf8");
+  assert.deepEqual(parseFindings(approved, 0), []);
+  assert.equal(hasVerdict(approved), true);
+  assert.deepEqual(parseFindings("- Use **[blocker] file:line** for a finding.\n**[blocker]** is the tag format.", 0), []);
+});
+
+test("rounds: unresolved items use the same link targets as tagged findings (#247)", () => {
+  const detail = "[src/a.ts:12](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  const linked = "[source](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  for (const label of ["NOT RESOLVED", "NÃO RESOLVIDO"]) {
+    assert.equal(parseFindings(`1. **${label}** — ${detail}`, 1)[0].file, "src/a.ts");
+    assert.deepEqual(parseFindings(`1. **${label}** — ${linked}`, 1), parseFindings(`1. [blocker] ${linked}`, 1));
+  }
 });
 
 test("rounds: findings parse from tagged list items and match by file + word overlap", () => {
