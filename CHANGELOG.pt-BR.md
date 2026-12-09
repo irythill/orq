@@ -6,25 +6,23 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-09
+
 ### Adicionado
 - `policy.auto_pr = "ask" | "draft" | "ready"` (padrão `ask`): com `draft`/`ready` o conductor faz o push e abre o PR sozinho quando a issue passa no gate de PR (verify limpo, todos os revisores aprovaram, branch sobre a base, nenhum achado de segurança esperando o usuário). Merge e deploy continuam manuais.
 - `policy.on_max_rounds = "ask" | "diagnose"` (padrão `ask`) e `policy.max_rounds_hard` (padrão 4): com `diagnose`, chegar a `max_rounds` roda o watchdog sem chamar o usuário e o `orq agent -R -F` só segue quando o diagnóstico permite (ver Alterado); além de `max_rounds_hard` só o usuário segue (`-F -F`).
+- `orq up` abre um workspace de conductor numa sessão tmux nomeada, com barra de status ao vivo e atalhos protegidos por sessão (#65).
+- O `orq gc` arquiva pastas `.orquestra/<ID>/` ociosas além de `gc.retention_days` (padrão 60) em `.orquestra/.archive/<ID>.tar.gz` mais um resumo JSON, mantendo o histórico do `orq stats`, `orq pick` e `orq board` inalterado; `orq gc --restore <ID>` traz a pasta de volta (#58).
+- `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
 
 ### Alterado
 - O watchdog do `orq rounds --diagnose` pede o próximo passo mais barato até o merge em vez de por que o loop falha, não associa mais achados novos do revisor a `split` e ganha três recomendações: `refix` (com uma linha `INSTRUCTION:`: consertar a causa em todo lugar), `approve` (só sobraram follow-ups) e `change-reviewer`. Com `on_max_rounds = "diagnose"`, o `orq agent -R -F` segue sozinho com `continue`, `refix` e `change-reviewer`.
 - `/issue`: uma rodada de fix conserta cada blocker na causa e em todas as ocorrências do mesmo padrão na branch (antes pedia o menor diff), e a primeira revisão lista todas as ocorrências de um padrão num só item.
 
-## [0.21.0] — 2026-12-09
-
 ### Corrigido
 - `orq up` preserva os atalhos de prefixo nas outras sessões do tmux e abre respostas recentes depois que as janelas dos agentes fecham. A barra de status conta os agentes em execução no workspace (#65).
 - As respostas de revisão do Claude incluem os achados enviados por `ReportFindings`, permitindo que `orq rounds` os contabilize (#249).
 - A leitura do veredito de uma rodada conta itens explícitos RESOLVIDO / NÃO RESOLVIDO (incluindo as formas em inglês), títulos em negrito com `[blocker]` e aprovações como “no new findings”; itens não resolvidos contam como bloqueadores (#247).
-
-### Adicionado
-- `orq up` abre um workspace de conductor numa sessão tmux nomeada, com barra de status ao vivo e atalhos protegidos por sessão (#65).
-- O `orq gc` arquiva pastas `.orquestra/<ID>/` ociosas além de `gc.retention_days` (padrão 60) em `.orquestra/.archive/<ID>.tar.gz` mais um resumo JSON, mantendo o histórico do `orq stats`, `orq pick` e `orq board` inalterado; `orq gc --restore <ID>` traz a pasta de volta (#58).
-- `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
 
 ## [0.20.0] — 2026-12-09
 
