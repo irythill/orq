@@ -81,7 +81,7 @@ More on conductors, several issues at once, notices and cleanup: [docs/daily-use
 | `orq pick <role> --explain` | Which agent would get a role, and why |
 | `orq stats` | Scoreboard per agent and model |
 | `orq quota` | Quota per agent and account |
-| `orq gc` | Removes issue worktrees that are already merged |
+| `orq gc` | Removes issue worktrees that are already merged and archives idle issue folders |
 | `orq config` | Shows the merged configuration |
 
 Every command and flag: [docs/commands.md](docs/commands.md).

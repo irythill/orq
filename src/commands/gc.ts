@@ -1,17 +1,20 @@
-// orq gc — find issue worktrees whose branch is already safe to remove.
+// orq gc — find issue worktrees whose branch is already safe to remove, and issue folders idle long enough to archive.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { issueFromName, issuePattern, issuesWithLiveAgent } from "../issue.js";
 import { alive } from "../lock.js";
 import { stateDir } from "../paths.js";
+import { ARCHIVE_DIR, buildArchiveSummary, findArchivedIssue } from "../stats.js";
 import { describe, stopWorktreeProcesses, worktreeProcesses } from "../worktree-processes.js";
 import { aliveOwner } from "./claim.js";
 
-export const USAGE = "orq gc [-w <workspace>] [--yes] [--days N] [--json]   remove merged issue worktrees and stale agent state";
+export const USAGE = `orq gc [-w <workspace>] [--yes] [--days N] [--json]   remove merged issue worktrees, stale agent state and idle issue folders
+orq gc --restore <ID> [-w <workspace>]   unpack .orquestra/.archive/<ID>.tar.gz back into .orquestra/<ID> and drop the archive`;
 type Row = { repo: string; worktree: string; branch: string; verdict: "KEEP" | "REMOVABLE" | "STALE"; reason: string; path: string };
+type ArchiveRow = { issue: string; verdict: "KEEP" | "ARCHIVABLE" | "NOT AN ISSUE"; reason: string };
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 // Paths as git prints them can differ from ours (macOS /var → /private/var, Windows C:/ vs C:\): compare real paths.
 // A path that does not exist (yet) is resolved through its deepest existing ancestor, so both sides get the same prefix.
@@ -49,21 +52,73 @@ function staleAgentStates(ws: string, days: number, now: number): string[] {
   return out;
 }
 
+/** The newest mtime among a folder's files, recursively; 0 for an empty or unreadable one. */
+function latestMtime(dir: string): number {
+  let latest = 0;
+  let entries: { name: string; isDirectory(): boolean }[] = [];
+  try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return 0; }
+  for (const e of entries) {
+    const p = join(dir, e.name);
+    try {
+      latest = Math.max(latest, statSync(p).mtimeMs);
+      if (e.isDirectory()) latest = Math.max(latest, latestMtime(p));
+    } catch { /* race: entry disappeared */ }
+  }
+  return latest;
+}
+
+/** Archives `.orquestra/<issue>/` to `.archive/<issue>.tar.gz` + `.json` (collectRuns/secondReviewerStats's view of it,
+ *  frozen before the folder goes away) and removes the folder; on any failure the folder is left untouched. */
+function archiveIssue(ws: string, issue: string, maxRounds: number): boolean {
+  const orq = join(ws, ".orquestra"), archiveDir = join(orq, ARCHIVE_DIR);
+  const tar = join(archiveDir, `${issue}.tar.gz`), summary = join(archiveDir, `${issue}.json`);
+  try {
+    mkdirSync(archiveDir, { recursive: true });
+    writeFileSync(summary, JSON.stringify(buildArchiveSummary(ws, issue, maxRounds)));
+    const pack = spawnSync("tar", ["-czf", tar, "-C", orq, issue], { encoding: "utf8" });
+    if (pack.status !== 0) throw new Error(pack.stderr || `tar exit ${pack.status}`);
+    const verify = spawnSync("tar", ["-tzf", tar], { encoding: "utf8" });
+    if (verify.status !== 0 || !verify.stdout.trim()) throw new Error(verify.stderr || "tar listing is empty");
+    rmSync(join(orq, issue), { recursive: true, force: true });
+    return true;
+  } catch {
+    rmSync(tar, { force: true }); rmSync(summary, { force: true });
+    return false;
+  }
+}
+
+/** --restore <ID>: unpacks the tarball back into .orquestra/ and drops the archive files (a plain
+ *  `tar -xzf .orquestra/.archive/<ID>.tar.gz -C .orquestra` works the same way; the summary is then just unused). */
+function restoreIssue(ws: string, rawId: string): number {
+  const orq = join(ws, ".orquestra"), archiveDir = join(orq, ARCHIVE_DIR);
+  const issue = findArchivedIssue(ws, rawId), tar = issue && join(archiveDir, `${issue}.tar.gz`);
+  if (!issue || !tar || !existsSync(tar)) { console.error(m(`no archive found for ${rawId}`, `nenhum arquivo encontrado para ${rawId}`)); return 1; }
+  if (existsSync(join(orq, issue))) { console.error(m(`${issue} already exists; remove it before restoring`, `${issue} já existe; remova antes de restaurar`)); return 1; }
+  const r = spawnSync("tar", ["-xzf", tar, "-C", orq], { encoding: "utf8" });
+  if (r.status !== 0) { console.error(m(`restore failed: ${(r.stderr || "").trim()}`, `falha ao restaurar: ${(r.stderr || "").trim()}`)); return 1; }
+  rmSync(tar, { force: true }); rmSync(join(archiveDir, `${issue}.json`), { force: true });
+  console.log(m(`restored ${issue} to ${join(orq, issue)}`, `${issue} restaurada em ${join(orq, issue)}`));
+  return 0;
+}
+
 export async function gc(argv: string[], clock: () => number = Date.now): Promise<number> {
-  let ws = process.cwd(), yes = false, json = false, days = 14;
+  let ws = process.cwd(), yes = false, json = false, days = 14, restore: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-w" && argv[i + 1]) ws = resolve(argv[++i]);
     else if (argv[i] === "--yes") yes = true;
     else if (argv[i] === "--json") json = true;
     else if (argv[i] === "--days" && argv[i + 1] && /^\d+$/.test(argv[i + 1])) days = Number(argv[++i]);
+    else if (argv[i] === "--restore" && argv[i + 1]) restore = argv[++i];
     else { console.error(USAGE); return 2; }
   }
+  if (restore) return restoreIssue(ws, restore);
   const { cfg } = loadConfig(ws), rows: Row[] = [], issuePat = issuePattern(ws);
   let ghUnavailable = false, fetchWarned = false;
   const root = join(ws, ".worktrees");
   const orq = join(ws, ".orquestra");
   const liveAgents = issuesWithLiveAgent();
   const issues = existsSync(orq) ? readdirSync(orq).filter((x) => !x.startsWith(".")) : [];
+  const issuesWithWorktree = new Set<string>();
   for (const repoName of readdirSync(ws, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
     const repo = join(ws, repoName);
     if (!existsSync(join(repo, ".git"))) continue;
@@ -89,6 +144,7 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
       // The branch carries the ID in lowercase (abc-123, maybe with a prefix or -suffix); .orquestra/ keeps it as written (ABC-123).
       const id = issueFromName(branch, issuePat);
       const issue = id && issues.find((d) => d.toLowerCase() === id.toLowerCase());
+      if (id) issuesWithWorktree.add(id.toLowerCase());
       const status = output(path, "status", "--porcelain");
       const unpushed = output(repo, "rev-list", branch, "--not", "--remotes");
       let reason = "", verdict: Row["verdict"] = "REMOVABLE";
@@ -145,13 +201,49 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
   }
   const stale = staleAgentStates(ws, days, clock());
   if (yes) for (const f of stale) rmSync(f, { force: true });
-  if (json) console.log(JSON.stringify(rows));
+
+  const retentionDays = Number(getPath(cfg, "gc.retention_days") ?? 60), maxRounds = Number(getPath(cfg, "policy.max_rounds") ?? 2);
+  const archiveRows: ArchiveRow[] = [];
+  const dirs = existsSync(orq) ? readdirSync(orq, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== ARCHIVE_DIR) : [];
+  for (const d of dirs) {
+    const name = d.name, id = issueFromName(name, issuePat);
+    if (!id || id.toLowerCase() !== name.toLowerCase()) {
+      archiveRows.push({ issue: name, verdict: "NOT AN ISSUE", reason: m("not an issue, left alone", "não é uma issue, deixada em paz") });
+      continue;
+    }
+    const dir = join(orq, name), ownerFile = join(dir, "owner");
+    if (existsSync(ownerFile) && aliveOwner(readFileSync(ownerFile, "utf8"))) {
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("issue has a live owner", "issue tem um responsável ativo") });
+    } else if (issuesWithWorktree.has(name.toLowerCase())) {
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("issue has a worktree", "issue tem uma worktree") });
+    } else if (liveAgents.has(name)) {
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("child agent may still be running", "um agente filho pode estar em execução") });
+    } else {
+      const age = Math.floor((clock() - latestMtime(dir)) / 86400_000);
+      archiveRows.push(age < retentionDays
+        ? { issue: name, verdict: "KEEP", reason: m(`activity ${age} day(s) ago`, `atividade há ${age} dia(s)`) }
+        : { issue: name, verdict: "ARCHIVABLE", reason: m(`no activity in ${age} day(s) (retention ${retentionDays})`, `sem atividade há ${age} dia(s) (retenção ${retentionDays})`) });
+    }
+  }
+  let archiveFailed = false;
+  if (yes) for (const row of archiveRows.filter((r) => r.verdict === "ARCHIVABLE")) {
+    if (archiveIssue(ws, row.issue, maxRounds)) row.reason += `; ${m("archived", "arquivada")}`;
+    else { archiveFailed = true; row.reason += `; ${m("archiving failed; kept", "falha ao arquivar; mantida")}`; }
+  }
+
+  if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows }));
   else {
     const table = [["REPO", "WORKTREE", "BRANCH", "VERDICT", "REASON"], ...rows.map((r) => [r.repo, r.worktree, r.branch, r.verdict, r.reason])];
     const w = table[0].map((_, i) => Math.max(...table.map((t) => t[i].length)));
     console.log(table.map((t) => t.map((c, i) => i < t.length - 1 ? c.padEnd(w[i]) : c).join("  ")).join("\n"));
+    if (archiveRows.length) {
+      console.log("\n" + m("Issue folders", "Pastas de issue"));
+      const at = [["ISSUE", "VERDICT", "REASON"], ...archiveRows.map((r) => [r.issue, r.verdict, r.reason])];
+      const aw = at[0].map((_, i) => Math.max(...at.map((t) => t[i].length)));
+      console.log(at.map((t) => t.map((c, i) => i < t.length - 1 ? c.padEnd(aw[i]) : c).join("  ")).join("\n"));
+    }
   }
   if (stale.length && !json) console.log(yes ? m(`pruned ${stale.length} stale agent state file(s)`, `${stale.length} arquivo(s) de estado de agente antigo(s) removido(s)`)
     : m(`${stale.length} stale agent state file(s) (finished/dead, older than ${days} days): --yes removes them`, `${stale.length} arquivo(s) de estado de agente antigo(s) (terminados/mortos, mais de ${days} dias): --yes remove`));
-  return failed ? 1 : 0;
+  return failed || archiveFailed ? 1 : 0;
 }

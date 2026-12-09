@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq gc` archives `.orquestra/<ID>/` folders idle past `gc.retention_days` (default 60) to `.orquestra/.archive/<ID>.tar.gz` plus a JSON summary, keeping `orq stats`, `orq pick` and `orq board` history unchanged; `orq gc --restore <ID>` brings a folder back (#58).
+
 ## [0.21.0] — 2026-12-09
 
 ### Fixed
