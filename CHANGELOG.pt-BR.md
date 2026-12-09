@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- A leitura do veredito de uma rodada conta itens explícitos RESOLVIDO / NÃO RESOLVIDO (incluindo as formas em inglês), títulos em negrito com `[blocker]` e aprovações como “no new findings”; itens não resolvidos contam como bloqueadores (#247).
+
 ### Adicionado
 - `orq issue new|show|comment|state|list|relate`: um tracker em arquivo, para o orq rodar o fluxo do `/issue` sem nenhum tracker e sem MCP. As issues vivem como arquivos simples em `.orquestra/<ID>/issue.md` (+ `log.md`, que só acrescenta, para comentários e mudanças de estado); o `orq setup`/`orq-setup` oferecem como padrão quando não encontram um MCP de tracker (#70).
 

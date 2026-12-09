@@ -51,14 +51,24 @@ const LINK = /\[([^\]]*)\]\(([^)\s]*)\)/g;
 // Reviews run in a different worktree per round (".worktrees/<repo>-<id>.review-<pid>/"): drop it so the same file matches across rounds.
 const repoRel = (f: string) => f.replace(/\\/g, "/").replace(/^.*\.worktrees\/[^/]+\//, "");
 
-/** One review-list item → finding. Only items carrying a severity (a "[blocker]" tag or a leading bold "**Bloqueante**") count. */
+/** One review item → finding. Only tagged severities or explicit unresolved-item labels count. */
 export function parseFindings(text: string, round: number): Finding[] {
   const out: Finding[] = [];
   for (const line of text.split("\n")) {
-    // A list item, or a bare line that starts with a severity tag ("[blocker] src/a.ts:10 ...", as some reviewers write).
-    const it = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line) ?? /^\s*(\[(?:blocker|major|minor|nit|suggestion|important|critical)\].*)$/i.exec(line);
+    // A list item, a bare severity tag, or a bold tag heading.
+    const it = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/.exec(line) ?? /^\s*(\[(?:blocker|major|minor|nit|suggestion|important|critical)\].*)$/i.exec(line)
+      ?? /^\s*(\*\*\[(?:blocker|major|minor|nit|suggestion|important|critical)\].*\*\*.*)$/i.exec(line);
     if (!it) continue;
     const sevOf = (w?: string) => { const k = fold(w ?? ""); return Object.hasOwn(SEV, k) ? SEV[k] : undefined; };
+    const resolution = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i.exec(it[1]);
+    if (resolution) {
+      if (/NOT\s+RESOLVED|NÃO\s+RESOLVIDO/i.test(resolution[1])) {
+        const rest = it[1].slice(resolution[0].length).replace(/^\s*[—–:-]?\s*/, "");
+        const target = /([\w@./\\-]+\.\w+)(?::\d+(?:[-\u2013]\d+)?)?/.exec(rest);
+        out.push({ round, severity: "blocker", file: target ? repoRel(target[1]) : "", title: rest.replace(/[\*_]/g, "").replace(/\s+/g, " ").trim() });
+      }
+      continue;
+    }
     let m0 = /^\*\*\s*(\p{L}+)/u.exec(it[1]); // a leading bold severity wins over a [tag]
     if (!sevOf(m0?.[1])) m0 = /\[(blocker|major|minor|nit|suggestion|important|critical)\]/i.exec(it[1]);
     const sev = sevOf(m0?.[1]);
@@ -75,7 +85,7 @@ export function parseFindings(text: string, round: number): Finding[] {
 
 /** Same finding? Same file (when both name one) and enough shared words; without a file, a stricter overlap. */
 // An explicit "nothing to fix" verdict, PT or EN, on a line of its own or as a heading/label.
-const APPROVED = /^\s*(?:[#>*_`-]+\s*)*(?:verdict|veredito|status|resultado)?\s*[:—-]?\s*\**\s*(approved|approve|lgtm|aprovad[oa]|no (?:blocking )?(?:findings|issues|blockers)|nenhum (?:achado|problema|blocker|bloqueante)|sem (?:achados|bloqueantes|blockers))\b/im;
+const APPROVED = /^\s*(?:[#>*_`-]+\s*)*(?:verdict|veredito|status|resultado)?\s*[:—-]?\s*\**\s*(approved|approve|lgtm|aprovad[oa]|no (?:blocking )?(?:findings|issues|blockers)|no new (?:findings|blockers?(?:\s+or\s+suggestions?)?)|nenhum (?:achado|problema|blocker|bloqueante)|sem (?:achados|bloqueantes|blockers))\b/im;
 
 /** Does a review answer carry a verdict: at least one finding with a severity, or an explicit approval?
  *  "I'll start by exploring the repo..." (a reviewer that stopped before reviewing) has neither. */

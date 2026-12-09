@@ -3317,6 +3317,30 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
     "No blocking findings.", "Nenhum bloqueante.", "- [suggestion] src/a.ts:3 rename x", "1. **Bloqueante** — src/b.ts:9 falta checagem"])
     assert.equal(hasVerdict(ok), true, ok);
   assert.equal(hasVerdict("The approach is not approved by me yet, still reading"), false); // "approved" mid-sentence is not a verdict
+  assert.equal(hasVerdict("NOT RESOLVED anywhere in prose"), false);
+  for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
+  const reviewFixture = `## Prior findings
+
+1. **RESOLVED** — appendLog now uses appendFileSync.
+2. **RESOLVED** — another fix.
+
+## Fix diff
+
+No new blocker or suggestion found in the fix diff.
+
+## Outside the fix diff
+
+**[blocker] src/commands/setup.ts:125** — workspace setup has a regression.`;
+  const fixtureFindings = parseFindings(reviewFixture, 0);
+  assert.equal(hasVerdict(reviewFixture), true);
+  assert.equal(fixtureFindings.length, 1);
+  assert.equal(fixtureFindings[0].severity, "blocker");
+  assert.equal(fixtureFindings[0].file, "src/commands/setup.ts");
+  assert.equal(parseFindings("1. **NOT RESOLVED** — src/a.ts:10 still broken", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVED** — src/a.ts:10 fixed", 1).length, 0);
+  assert.equal(parseFindings("1. **NÃO RESOLVIDO** — src/a.ts:10 ainda falha", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVIDO** — src/a.ts:10 corrigido", 1).length, 0);
+  assert.equal(parseFindings("The blocker from round 1 is resolved", 1).length, 0);
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
