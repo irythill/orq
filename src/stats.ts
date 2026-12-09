@@ -408,7 +408,7 @@ function reviewLevel(dir: string, prefix: string): string {
   return argv ?? "?";
 }
 
-export interface ReviewPair { level: string; bucket: SecondReviewerGroup["bucket"]; catches: boolean }
+export interface ReviewPair { level: string; bucket: SecondReviewerGroup["bucket"]; catches: boolean; first: string; second: string }
 
 /** review/review2 pairs among `runs` with both verdicts on disk (`${issue}/<name>.out.md`): level, diff-size bucket and
  *  whether the second reviewer caught a heavy finding the first missed. Archived issues have neither file any more, so
@@ -432,7 +432,7 @@ export function reviewPairs(ws: string, runs: Run[]): ReviewPair[] {
     const firstFindings = validFindings(first.name, firstText);
     const secondFindings = validFindings(second.name, secondText);
     const catches = secondFindings.some((f) => HEAVY.has(f.severity) && !firstFindings.some((earlier) => similar(earlier, f)));
-    out.push({ level: reviewLevel(dir, first.name), bucket: diffBucket(dir, first.name, second.name), catches });
+    out.push({ level: reviewLevel(dir, first.name), bucket: diffBucket(dir, first.name, second.name), catches, first: first.name, second: second.name });
   }
   return out;
 }
@@ -451,12 +451,17 @@ function aggregatePairs(pairs: ReviewPair[]): SecondReviewerStats {
   return { pairs: pairs.length, onlySecondCatches, rate: pairs.length ? Math.round(100 * onlySecondCatches / pairs.length) : 0, groups };
 }
 
-/** The archived pairs of issues present in `runs` whose `.orquestra/` folder is gone (a dir, even a stale one, always wins). */
+/** The archived pairs of issues present in `runs` whose `.orquestra/` folder is gone (a dir, even a stale one, always
+ *  wins), kept only when both the pair's review and review2 runs are themselves still in `runs` (the `days` cutoff
+ *  already applied by `collectRuns`) — the same rule `reviewPairs` enforces for live issues via `byRun`. */
 function archivedReviewPairs(ws: string, runs: Run[]): ReviewPair[] {
+  const namesByIssue = new Map<string, Set<string>>();
+  for (const r of runs) (namesByIssue.get(r.issue) ?? namesByIssue.set(r.issue, new Set()).get(r.issue)!).add(r.name);
   const out: ReviewPair[] = [];
-  for (const issue of new Set(runs.map((r) => r.issue))) {
+  for (const [issue, names] of namesByIssue) {
     if (existsSync(join(ws, ".orquestra", issue))) continue;
-    out.push(...(readArchiveSummary(ws, issue)?.pairs ?? []));
+    const pairs = readArchiveSummary(ws, issue)?.pairs ?? [];
+    out.push(...pairs.filter((p) => names.has(p.first) && names.has(p.second)));
   }
   return out;
 }

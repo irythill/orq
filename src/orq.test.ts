@@ -466,6 +466,42 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
 });
 
+test("stats: an archived second-reviewer pair outside the days window stays excluded, matching the live result (#58)", async () => {
+  const { collectRuns, secondReviewerStats, buildArchiveSummary, ARCHIVE_DIR } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-archive-pairs-")), d = join(ws, ".orquestra", "SEC-1");
+  mkdirSync(d, { recursive: true });
+  const old = new Date(Date.now() - 100 * 86400_000), recent = new Date();
+  const writeRun = (name: string, out: string, at: Date, extra: Record<string, string> = {}) => {
+    writeFileSync(join(d, `${name}.run.sh`), "#!/bin/sh\nclaude -p\n");
+    writeFileSync(join(d, `${name}.done`), "status=ok rc=0\n");
+    writeFileSync(join(d, `${name}.out.md`), out);
+    writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "claude", argv: ["claude", "-p"] }));
+    if (extra.diff !== undefined) writeFileSync(join(d, `${name}.diff`), extra.diff);
+    if (extra.pick !== undefined) writeFileSync(join(d, `${name}.pick`), extra.pick);
+    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`, `${name}.diff`, `${name}.pick`])
+      if (existsSync(join(d, f))) utimesSync(join(d, f), at, at);
+  };
+  // An old review/review2 pair, outside a short days window, plus a recent, unrelated run in the same issue.
+  writeRun("review-repo", "**APPROVED**\n", old, { pick: "-a claude -m m --level medium\n", diff: "+a\n" });
+  writeRun("review2-repo", "- [blocker] bug in src/x.ts\n", old);
+  writeRun("impl-repo", "ok\n", recent);
+  try {
+    const shortDays = 7;
+    const liveRuns = collectRuns(ws, shortDays), liveSecond = secondReviewerStats(ws, liveRuns);
+    assert.equal(liveSecond.pairs, 0, "the old pair must already be out of a short window live");
+
+    // Archive the folder the way `orq gc` does: freeze the summary, then remove the directory.
+    const summary = buildArchiveSummary(ws, "SEC-1", 2);
+    mkdirSync(join(ws, ".orquestra", ARCHIVE_DIR), { recursive: true });
+    writeFileSync(join(ws, ".orquestra", ARCHIVE_DIR, "SEC-1.json"), JSON.stringify(summary));
+    rmSync(d, { recursive: true, force: true });
+
+    const archivedRuns = collectRuns(ws, shortDays), archivedSecond = secondReviewerStats(ws, archivedRuns);
+    assert.deepEqual(archivedSecond, liveSecond);
+    assert.equal(archivedSecond.pairs, 0, "an old pair whose runs fell outside the days window must stay excluded after archiving");
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test("ci: aggregateChecks and parsePrStatus are pure (no gh, no PR, or a failure all read as none)", async () => {
   const { aggregateChecks, parsePrStatus, parseBotReview } = await import("./ci.js");
   assert.equal(aggregateChecks([]), "none"); // no checks registered yet: not a false "passed"
