@@ -65,7 +65,7 @@ Padrão de issue: issues prontas usam Todo; ideias usam Triage; atribuir a `@mai
 ## Jira
 
 - **Tracker:** Jira, projeto `PROJ`
-- **MCP:** `atlassian` (servidor de exemplo)
+- **MCP:** `atlassian` (servidor MCP remoto da Atlassian; servidores da comunidade como o `mcp-atlassian` usam nomes em snake_case como `jira_get_issue`)
 
 | Verbo do playbook | Ferramenta/chamada MCP |
 |---|---|

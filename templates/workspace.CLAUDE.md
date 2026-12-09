@@ -55,7 +55,7 @@ rules — read the repo's own before touching it. This file only holds the map a
 ### Projects
 | Project | Identifier | Project ID | Repos |
 |---|---|---|---|
-| {{name}} | `{{ID}}` | `{{ID}}` | {{repos}} |
+| {{name}} | `{{ID}}` | `{{project_id}}` | {{repos}} |
 
 ### Issue standard (when creating or triaging)
 - **State**: `Todo` if ready, `Backlog` if still an idea.

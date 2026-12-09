@@ -65,7 +65,7 @@ Issue standard: ready issues use Todo; ideas use Triage; assign `@maintainer`; s
 ## Jira
 
 - **Tracker:** Jira, project `PROJ`
-- **MCP:** `atlassian` (example server)
+- **MCP:** `atlassian` (Atlassian's remote MCP server; community servers such as `mcp-atlassian` use snake_case names like `jira_get_issue`)
 
 | Playbook verb | MCP tool/call |
 |---|---|

@@ -6,10 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- O playbook `/issue` e o mapa do workspace usam verbos genéricos do tracker, com exemplos de configuração para Plane, Linear, Jira e GitHub Issues; a escolha do tracker agora fica no workspace, em vez de `tracker.kind` (#68).
+
 ## [0.20.0] — 2026-12-08
 
 ### Alterado
-- O playbook `/issue` e o mapa do workspace usam verbos genéricos do tracker, com exemplos de configuração para Plane, Linear, Jira e GitHub Issues; a escolha do tracker agora fica no workspace, em vez de `tracker.kind` (#68).
 - Branches de issues usam `git.branch_prefix` configurável (vazio por padrão), e agentes filhos embutidos desativam servidores MCP configurados, exceto os listados em `policy.child_mcp` (#69).
 
 ## [0.19.0] — 2026-12-08
