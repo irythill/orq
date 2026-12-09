@@ -72,7 +72,7 @@ Explain simply, then suggest the example's values and ask if they want to change
 - weights — already suggested by `orq setup` from the parallel tasks: `quality` (did it deliver?), `tokens` (spent
   little?), `speed` (finished fast?), `rotation` (penalty for being picked recently, spreads the work).
 - `max_rounds` (2) review rounds before handing back. `on_max_rounds`: `"ask"` (default, stop and call the user) or
-  `"diagnose"` (the watchdog decides; the conductor goes on alone only when it recommends continue, up to
+  `"diagnose"` (the watchdog decides; the conductor goes on alone when it recommends continue, refix or change-reviewer, up to
   `max_rounds_hard`, 4). Suggest `"diagnose"` to a user who doesn't want to be called at every limit.
 - `auto_pr`: `"ask"` (default, PR only when asked), `"draft"` or `"ready"` (the conductor pushes and opens the PR when
   the issue is done: verify clean, every reviewer approved). With it on, they may allow `Bash(git push:*)` and

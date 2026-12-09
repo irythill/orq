@@ -5,7 +5,7 @@ import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync,
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
-import { gateFor, recommendationOf, roundLimits } from "../diagnose.js";
+import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
 import { missingRefs, refsLine } from "../stats.js";
 import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
@@ -184,8 +184,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     try { n = Number(readFileSync(cf, "utf8")) || 0; } catch { /* first follow-up */ }
     if (n >= max && !force) {
       console.error(auto
-        ? m(`round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Run \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": no need to ask): RECOMMENDATION continue → repeat with -F; anything else → stop and tell the user.`,
-          `limite de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds = ${max}). Rode \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": sem consultar o usuário): RECOMMENDATION continue → repita com -F; qualquer outra → pare e avise o usuário.`)
+        ? m(`round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Run \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": no need to ask): follow its RECOMMENDATION (continue, refix, change-reviewer → repeat with -F).`,
+          `limite de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds = ${max}). Rode \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": sem consultar o usuário): siga a RECOMMENDATION (continue, refix, change-reviewer → repita com -F).`)
         : m(`round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Stop and tell the user; with their OK, run \`orq rounds <ID> --diagnose\`, then repeat with -F.`,
           `limite de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds = ${max}). Pare e avise o usuário; com o OK dele, rode \`orq rounds <ID> --diagnose\` e repita com -F.`));
       return 4;
@@ -204,9 +204,9 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
         return 4;
       }
       const rec = recommendationOf(dirname(O), g.rounds);
-      if (auto && rec !== "continue") {
-        console.error(m(`diagnosis-${g.rounds}.md recommends ${rec ?? "nothing"}, not continue: stop and tell the user (policy.on_max_rounds = "diagnose" goes on alone only on continue). -F -F, only if the user says so.`,
-          `diagnosis-${g.rounds}.md recomenda ${rec ?? "nada"}, não continue: pare e avise o usuário (policy.on_max_rounds = "diagnose" só segue sozinho com continue). -F -F, só se o usuário mandar.`));
+      if (auto && !AUTO_GO.includes(rec ?? "")) {
+        console.error(m(`diagnosis-${g.rounds}.md recommends ${rec ?? "nothing"}: no fix round on your own (policy.on_max_rounds = "diagnose" goes on alone only on ${AUTO_GO.join(", ")}). Follow the recommendation or tell the user; -F -F only if the user says so.`,
+          `diagnosis-${g.rounds}.md recomenda ${rec ?? "nada"}: nada de rodada de fix por conta própria (policy.on_max_rounds = "diagnose" só segue sozinho com ${AUTO_GO.join(", ")}). Siga a recomendação ou avise o usuário; -F -F só se o usuário mandar.`));
         return 4;
       }
     }

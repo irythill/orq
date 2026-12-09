@@ -13,7 +13,7 @@ import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./comm
 import { setTomlString } from "./toml-set.js";
 import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
-import { buildPrompt, diagnosisGate, recommendation, trim } from "./diagnose.js";
+import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
@@ -3743,7 +3743,9 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.match(p, /src\/a\.ts missing null check/);
   assert.match(p, /--- fix-1\.md ---\n1\. missing null check/);
   assert.match(p, /characters trimmed/);
-  assert.match(p, /RECOMMENDATION: <continue \| split \| change-implementer \| ask-user>/);
+  assert.match(p, /RECOMMENDATION: <continue \| refix \| approve \| change-reviewer \| change-implementer \| split \| ask-user>/);
+  assert.doesNotMatch(p, /recommend split, not continue/);
+  assert.match(p, /never a reason to split/);
   assert.ok(p.length < 6000);
   assert.equal(trim("abc", 10), "abc");
   assert.match(buildPrompt(x, [], []), /no fix or review files/);
@@ -3752,6 +3754,10 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.match(fp, /already split into these fronts/);
   assert.equal(recommendation("why\n**RECOMMENDATION:** split - too big"), "RECOMMENDATION: split - too big");
   assert.equal(recommendation("nothing"), undefined);
+  assert.equal(recommendationWord("x\nRECOMMENDATION: change-reviewer - misreads"), "change-reviewer");
+  assert.equal(recommendationWord("RECOMMENDATION: refix - symptoms"), "refix");
+  assert.equal(instruction("INSTRUCTION: **fix h-9 in every Button**\nRECOMMENDATION: refix - x"), "fix h-9 in every Button");
+  assert.equal(instruction("RECOMMENDATION: continue - x"), undefined);
 });
 
 test("diagnose: -F gate needs diagnosis-<rounds>.md not older than the latest fix/review", () => {
@@ -3805,6 +3811,13 @@ test("orq agent -R -F: on_max_rounds = diagnose goes on alone only on continue, 
   r = go("-F");
   assert.equal(r.status, 4);
   assert.match(r.stderr, /recommends split/);
+  writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: approve - only follow-ups left");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /recommends approve/);
+  writeFileSync(join(d, "diagnosis-1.md"), "INSTRUCTION: fix every caller\nRECOMMENDATION: refix - symptoms");
+  assert.match(go("-F").stderr, /no prompt file/);
+  writeFileSync(join(d, ".rounds-S1"), "1");
   writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: continue - one item left");
   r = go("-F"); // past the gate: stops later, at the missing prompt file
   assert.match(r.stderr, /no prompt file/);

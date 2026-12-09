@@ -8,7 +8,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ### Added
 - `policy.auto_pr = "ask" | "draft" | "ready"` (default `ask`): with `draft`/`ready` the conductor pushes and opens the PR by itself once the issue passes the PR gate (clean verify, every reviewer approved, branch on the base, no security finding waiting on the user). Merge and deploy stay manual.
-- `policy.on_max_rounds = "ask" | "diagnose"` (default `ask`) and `policy.max_rounds_hard` (default 4): with `diagnose`, reaching `max_rounds` runs the watchdog without calling the user and `orq agent -R -F` goes on only when the diagnosis recommends `continue`; past `max_rounds_hard` only the user goes on (`-F -F`).
+- `policy.on_max_rounds = "ask" | "diagnose"` (default `ask`) and `policy.max_rounds_hard` (default 4): with `diagnose`, reaching `max_rounds` runs the watchdog without calling the user and `orq agent -R -F` goes on only when the diagnosis lets it (see Changed); past `max_rounds_hard` only the user goes on (`-F -F`).
+
+### Changed
+- The `orq rounds --diagnose` watchdog asks for the cheapest next step to a merge instead of why the loop fails, no longer maps a reviewer's new findings to `split`, and has three more recommendations: `refix` (with an `INSTRUCTION:` line: fix the cause everywhere), `approve` (only follow-ups left) and `change-reviewer`. With `on_max_rounds = "diagnose"`, `orq agent -R -F` goes on alone on `continue`, `refix` and `change-reviewer`.
+- `/issue`: a fix round fixes each blocker at its cause and every occurrence of the same pattern in the branch (it used to ask for the smallest diff), and the first review lists every occurrence of a pattern in one item.
 
 ## [0.21.0] — 2026-12-09
 
