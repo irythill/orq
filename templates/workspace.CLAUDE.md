@@ -40,9 +40,9 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Never** merge, push to the base/`main` or deploy unless the user asks.
 
 ## Tracker
-- **Tracker:** {{name and workspace or account}}
-- **MCP:** {{MCP server name, or file operations when a tracker needs no MCP}}
-- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format; map each verb used by the playbook.
+- **Tracker:** {{name and workspace or account, or "none" for the file tracker}}
+- **MCP:** {{MCP server name, or `orq issue` for the file tracker — no MCP, no account; see docs/trackers.md}}
+- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format (including the file tracker); map each verb used by the playbook.
   | Playbook verb | MCP tool/call or file operation |
   |---|---|
   | read issue (including comments) | {{tool/call}} |

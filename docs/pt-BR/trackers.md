@@ -6,7 +6,7 @@ O playbook `/issue` usa estes verbos do workspace: **ler issue** (incluindo come
 
 **Permissões:** o orq não pré-aprova nenhuma ferramenta MCP. Para poupar o conductor de uma confirmação por chamada, libere só as ferramentas do seu tracker nas configurações do Claude Code do workspace (`.claude/settings.local.json`), por exemplo `"mcp__plane__workitem"`, `"mcp__plane__workitem_comment"`; nunca um curinga como `mcp__*`, que aprova também as ferramentas de todos os outros servidores.
 
-Em `ORQ.md`, documente o servidor MCP (ou operações em arquivos para um tracker futuro sem MCP), as chamadas de cada verbo, os estados usados pelo playbook, os projetos, o padrão de issue e as limitações.
+Em `ORQ.md`, documente o servidor MCP (ou o `orq issue`, o tracker em arquivo, quando o workspace não usa nenhum tracker — veja abaixo), as chamadas de cada verbo, os estados usados pelo playbook, os projetos, o padrão de issue e as limitações.
 
 ## Plane
 
@@ -115,3 +115,34 @@ Padrão de issue: use o tipo e os campos obrigatórios do projeto; atribua à pe
 | Repositório de exemplo | `example/api` | `—` | api, web |
 
 Padrão de issue: atribuir a `@maintainer`; usar a convenção de labels do repositório para tipo e área; usar um campo de status do project ou labels acordados para estados de fluxo que o estado open/closed do GitHub não representa; vincular o trabalho de acompanhamento com referências a issues ou sub-issues suportadas. Registre aqui as limitações específicas do repositório e do MCP.
+
+## Arquivo (sem tracker)
+
+- **Tracker:** nenhum — as issues vivem no próprio workspace, em `.orquestra/<ID>/issue.md` (frontmatter + descrição +
+  critérios de aceite) e `.orquestra/<ID>/log.md` (comentários e mudanças de estado, só acrescenta)
+- **CLI:** `orq issue` — sem MCP, sem conta, sem rede; funciona offline e para um workspace novo que ainda não tem
+  tracker configurado
+
+| Verbo do playbook | Chamada do `orq issue` |
+|---|---|
+| ler issue (incluindo comentários) | `orq issue show <ID>` |
+| comentar | `orq issue comment <ID> "<texto>"` (ou `-` para stdin, `@<arquivo>` para um arquivo) |
+| definir estado | `orq issue state <ID> "<estado>"` |
+| criar issue / sub-issue | `orq issue new "<título>" [--parent <ID>] [--description ...] [--acceptance ...]` |
+| vincular / relacionar | `orq issue relate <ID> <outro-ID>` |
+
+| Estado do playbook | Estado no tracker em arquivo |
+|---|---|
+| Todo | Todo |
+| In Progress | In Progress |
+| In Review | In Review |
+| Done | Done |
+| Backlog (ideias) | Backlog |
+
+`orq issue new` sempre começa a issue em `Backlog`; mova para `Todo` quando ela tiver critérios de aceite. Os IDs são
+sequenciais, `LOCAL-<n>` por padrão (`tracker.id_prefix` na configuração do workspace para usar outro prefixo);
+`orq issue list [--state <estado>]` dá a visão de backlog que um tracker daria pela interface.
+
+Padrão de issue: os mesmos campos de qualquer outro tracker (responsável, prioridade, labels) — escreva-os na
+`## Description` ou nos `## Acceptance criteria` da issue, não há campos customizados. Sem limitações de MCP: tudo
+nesta tabela é um arquivo simples.

@@ -17,6 +17,16 @@ import { handoffFile } from "../notice.js";
 export const USAGE = `orq claim [-w <workspace>] <ID> | -f <ID> | -r <ID> | -l | --register   issue owner among conductors (exit 1 = someone else's)
 orq claim [-w <workspace>] --from <name> [-f]   a conductor's issues by its name (part of it is enough); -f takes them all`;
 
+/** Who is running this conductor: `me` identifies it (HERDR_PANE_ID, else ORQ_CONDUCTOR_ID, else user@host); `name` is
+ *  what the user calls it (the herdr workspace label while the pane is alive, else ORQ_CONDUCTOR_ID, else ""). Used
+ *  for claim ownership and as the author of `orq issue` log entries. */
+export function conductorIdentity(): { me: string; name: string } {
+  const kind = process.env.HERDR_PANE_ID ? "herdr" : "id";
+  const me = process.env.HERDR_PANE_ID || process.env.ORQ_CONDUCTOR_ID || `${userInfo().username}@${hostname()}`;
+  const name = (kind === "herdr" ? herdrName(me) : "") || process.env.ORQ_CONDUCTOR_ID || "";
+  return { me, name };
+}
+
 /** The Claude session name of a conductor of `ws` (what ListAgents shows): conductor-<workspace folder>, plus
  *  :<name> (its herdr label or ORQ_CONDUCTOR_ID, slugged) so several conductors on one workspace can be told apart. */
 export function sessionName(ws: string, name = ""): string {
@@ -119,9 +129,8 @@ export async function claim(argv: string[]): Promise<number> {
     }
     return 0;
   }
+  const { me, name: myName } = conductorIdentity();
   const kind = process.env.HERDR_PANE_ID ? "herdr" : "id";
-  const me = process.env.HERDR_PANE_ID || process.env.ORQ_CONDUCTOR_ID || `${userInfo().username}@${hostname()}`;
-  const myName = (kind === "herdr" ? herdrName(me) : "") || process.env.ORQ_CONDUCTOR_ID || "";
   const account = process.env.ORQ_CONDUCTOR_AGENT && process.env.ORQ_CONDUCTOR_AGENT !== "claude"
     ? `${process.env.ORQ_CONDUCTOR_AGENT}:${process.env.ORQ_CONDUCTOR_ACCOUNT || "default"}`
     : basename(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
