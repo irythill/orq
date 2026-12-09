@@ -142,8 +142,10 @@ function workspace(dir: string, conductor?: string): void {
 }
 
 const next = () => console.log(m(`Next: fill in the workspace ORQ.md, open your conductor in that folder and say "/issue <ID>".
+No issue tracker MCP? Use the file tracker: Tracker "none" in ORQ.md and orq issue (docs/trackers.md).
 Board: orq board · quota: orq quota · completion: orq completion <shell>`,
 `Próximo: preencha o ORQ.md do workspace, abra o seu conductor nessa pasta e diga "/issue <ID>".
+Sem MCP de tracker? Use o tracker de arquivo: Tracker "none" no ORQ.md e orq issue (docs/trackers.md).
 Painel: orq board · cota: orq quota · autocompletar: orq completion <shell>`));
 
 export async function setup(argv: string[]): Promise<number> {
