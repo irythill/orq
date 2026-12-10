@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { gh } from "./ci.js";
 
 export type Level = "ok" | "warn" | "stop";
-export interface Finding { round: number; severity: string; file: string; title: string; review?: string }
+export interface Finding { round: number; severity: string; file: string; title: string; review?: string; design?: boolean; designAction?: "add" | "remove" }
 export interface Repeat { file: string; title: string; rounds: number[] }
 export interface RoundTime { round: number; secs: number }
 export interface Metrics {
   issue: string; rounds: number; max: number; secs: number; perRound: RoundTime[];
   findings: number; bySeverity: Record<string, number>; invalid: number; repeats: Repeat[]; level: Level; reasons: Reason[];
+  design?: DesignMetrics[];
   followups?: Record<string, number>; // -R follow-ups per reason; only "review" counts in `rounds`
   fronts?: Front[]; // when the folder has implementer sessions; `rounds` is then the highest of the open ones
 }
@@ -21,6 +22,16 @@ export interface Front { name: string; rounds: number; followups: Record<string,
 /** Why the level is not ok: a code plus numbers, translated where it is shown (orq rounds), kept as is in --json. */
 export interface Reason { code: "over_max" | "at_max" | "same_finding" | "repeated" | "fresh" | "slow"; n: number; max?: number; rounds?: number[] }
 export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number; invalid?: number }
+
+export interface DesignReview {
+  review: string; round: number; agent: string; model: string; changedLines: number;
+  enabled: boolean; findings: number; accepted: number; ignored: number; invalid: number; add: number; remove: number; extraRounds: number;
+}
+export interface DesignMetrics {
+  agent: string; model: string; reviews: number; findings: number; perReview: number; changedLines: number; per100Lines: number | null;
+  accepted: number; ignored: number; acceptanceRate: number | null; invalid: number; invalidRate: number | null;
+  add: number; remove: number; extraRounds: number;
+}
 
 export const SIMILAR_FILE = 0.4; // token overlap needed when both findings name the same file
 export const SIMILAR_LOOSE = 0.6; // ... when a file is missing on either side
@@ -53,17 +64,19 @@ const repoRel = (f: string) => f.replace(/\\/g, "/").replace(/^.*\.worktrees\/[^
 
 const BOLD_TAG = /^\*\*\[(blocker|major|minor|nit|suggestion|important|critical)\](?=[ \t]+(?!\*\*)\S.*?\*\*)/i;
 const TAG = /(?<![\\*])\[(blocker|major|minor|nit|suggestion|important|critical)\]/i;
+const DESIGN_TAG = /(?:\*\*)?\[design(?::(add|remove))?\](?:\*\*)?/i;
 const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 const RESOLUTION = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i;
 
 /** Extract the target and display title from the text after a finding label. */
-function finding(round: number, severity: string, rest: string): Finding {
+function finding(round: number, severity: string, rest: string, designAction?: "add" | "remove"): Finding {
   const byTarget = rest.replace(LINK, (_, t, p) => ` ${URL.test(p) ? blobPath(p) ?? t : repoRel(p)} `)
     .replace(/[a-z][a-z0-9+.-]*:\/\/\S+/gi, (u) => ` ${blobPath(u) ?? ""} `);
   const m = /([\w@./\\-]+\.\w+)(?::\d+(?:[-\u2013]\d+)?)?/.exec(byTarget);
   const file = m ? repoRel(m[1]) : "";
-  return { round, severity, file, title: rest.replace(LINK, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim() };
+  return { round, severity, file, title: rest.replace(LINK, "$1").replace(/[`*_]/g, "").replace(/\s+/g, " ").trim(),
+    ...(severity === "design" ? { design: true, ...(designAction ? { designAction } : {}) } : {}) };
 }
 
 /** One review item → finding. Only tagged severities or explicit unresolved-item labels count. */
@@ -78,6 +91,12 @@ export function parseFindings(text: string, round: number): Finding[] {
         const rest = item.slice(resolution[0].length).replace(/^\s*[—–:-]?\s*/, "");
         out.push(finding(round, "blocker", rest));
       }
+      continue;
+    }
+    const designTag = DESIGN_TAG.exec(item.replace(CODE_SPAN, (span) => " ".repeat(span.length)));
+    if (designTag && designTag.index === 0) {
+      const rest = item.slice(0, designTag.index) + " " + item.slice(designTag.index + designTag[0].length);
+      out.push(finding(round, "design", rest, designTag[1]?.toLowerCase() as "add" | "remove" | undefined));
       continue;
     }
     const boldTag = BOLD_TAG.exec(item);
@@ -111,6 +130,81 @@ export function similar(a: Pick<Finding, "file" | "title">, b: Pick<Finding, "fi
   const j = inter / (wa.size + wb.size - inter), both = a.file && b.file;
   if (both && a.file !== b.file) return false;
   return j >= (both ? SIMILAR_FILE : SIMILAR_LOOSE);
+}
+
+/** Paths with text changes in a fix diff, including files deleted by the fix. */
+function fixDiffFiles(diff: string): Set<string> {
+  const files = new Set<string>();
+  for (const [, before, after] of diff.matchAll(/^--- (?:a\/([^\r\n]+)|\/dev\/null)\r?\n\+\+\+ (?:b\/([^\r\n]+)|\/dev\/null)\r?\n@@ /gm)) {
+    if (before) files.add(before.trimEnd());
+    if (after) files.add(after.trimEnd());
+  }
+  return files;
+}
+
+/** Per-review rubric outcomes from the saved answer, pick, diff and human judgments in an issue folder. */
+export function designReviewRecords(dir: string, names = readdirSync(dir)): DesignReview[] {
+  const fixes = new Set(names.map((n) => /^fix-(\d+)\.md$/.exec(n)?.[1]).filter((n): n is string => n !== undefined));
+  const source = names.flatMap((name) => {
+    const match = /^(review2?-.+?)(?:-(\d+))?\.out\.md$/.exec(name);
+    if (!match) return [];
+    const n = match[2] !== undefined && fixes.has(match[2]) ? Number(match[2]) : 0;
+    const review = name.replace(/\.out\.md$/, ""), parsed = parseFindings(read(join(dir, name)), n);
+    const invalid = readInvalid(dir).get(review) ?? new Set<number>();
+    const overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
+    const design = parsed.flatMap((f, i) => f.design ? [{ ...f, severity: overrides.get(i + 1) ?? f.severity, invalid: invalid.has(i + 1) }] : []);
+    const diff = read(join(dir, `${review}.diff`));
+    const changedLines = diff.split(/\r?\n/).reduce((count, line) => count + (line.startsWith("+") && !line.startsWith("+++")
+      || line.startsWith("-") && !line.startsWith("---") ? 1 : 0), 0);
+    const pickName = names.includes(`${review}.pick`) ? `${review}.pick` : `${review.replace(/-\d+$/, "")}.pick`;
+    const pick = read(join(dir, pickName));
+    const agent = /(?:^|\s)-a\s+(\S+)/.exec(pick)?.[1] ?? "?";
+    const rawModel = /(?:^|\s)-m\s+(\S+)/.exec(pick)?.[1] ?? "?";
+    const model = rawModel.split("/").pop() ?? "?";
+    const prompt = read(join(dir, `${review}.prompt.md`));
+    return [{ name, review, stem: review.replace(/-\d+$/, ""), round: n, agent: agent === "agy" ? "antigravity" : agent,
+      model, changedLines, design, enabled: /design rubric\b/i.test(prompt) || design.length > 0 }];
+  });
+  return source.map((current) => {
+    const followup = current.design.length ? source.filter((next) => next.stem === current.stem && next.round > current.round
+      && (!existsSync(join(dir, `${next.review}.done`)) || /\bstatus=ok\b/.test(read(join(dir, `${next.review}.done`))))
+      && hasVerdict(read(join(dir, next.name))))
+      .sort((a, b) => a.round - b.round)[0] : undefined;
+    const changedFiles = followup ? fixDiffFiles(read(join(dir, `fix-${followup.round}.diff`))) : undefined;
+    let findings = current.design.length, accepted = 0, ignored = 0, invalid = 0, add = 0, remove = 0, promoted = false;
+    for (const f of current.design) {
+      if (f.invalid) { invalid++; continue; }
+      if (f.designAction === "add") add++;
+      if (f.designAction === "remove") remove++;
+      const raised = HEAVY.has(f.severity);
+      promoted ||= raised;
+      const fixed = followup && changedFiles?.has(f.file.replace(/^\.\//, ""))
+        && !followup.design.some((later) => !later.invalid && similar(f, later));
+      if (raised || fixed) accepted++; else ignored++;
+    }
+    return { review: current.review, round: current.round, agent: current.agent, model: current.model,
+      changedLines: current.changedLines, enabled: current.enabled, findings, accepted, ignored, invalid, add, remove,
+      extraRounds: promoted && fixes.has(String(current.round + 1)) ? 1 : 0 };
+  });
+}
+
+/** Combines per-review outcomes by reviewer and model. */
+export function summarizeDesignReviews(reviews: DesignReview[]): DesignMetrics[] {
+  const groups = new Map<string, DesignReview[]>();
+  for (const review of reviews) {
+    const key = JSON.stringify([review.agent, review.model]);
+    groups.set(key, [...(groups.get(key) ?? []), review]);
+  }
+  return [...groups.entries()].map(([key, rows]) => {
+    const [agent, model] = JSON.parse(key) as [string, string];
+    const sum = (k: keyof DesignReview) => rows.reduce((n, row) => n + Number(row[k]), 0);
+    const findings = sum("findings"), accepted = sum("accepted"), ignored = sum("ignored"), invalid = sum("invalid"), changedLines = sum("changedLines");
+    const pct = (n: number, d: number) => d ? Math.round(100 * n / d) : null;
+    return { agent, model, reviews: rows.length, findings, perReview: Math.round(100 * findings / rows.length) / 100,
+      changedLines, per100Lines: changedLines ? Math.round(10_000 * findings / changedLines) / 100 : null,
+      accepted, ignored, acceptanceRate: pct(accepted, accepted + ignored), invalid, invalidRate: pct(invalid, findings),
+      add: sum("add"), remove: sum("remove"), extraRounds: sum("extraRounds") };
+  }).sort((a, b) => a.agent.localeCompare(b.agent) || a.model.localeCompare(b.model));
 }
 
 /** Findings that reappear in more than one round. Each group is matched against its first member. */
@@ -294,8 +388,10 @@ export function collectRounds(ws: string, issue: string, max: number, gitMerged 
     });
   }));
   const x = metrics(issue, { rounds, max, perRound, findings, invalid: invalidCount, secs: Math.round((t1 - t0) / 1000) });
+  const activeReviews = new Set([...reviews.values()].flat());
+  const design = summarizeDesignReviews(designReviewRecords(dir, names).filter((r) => r.enabled && activeReviews.has(`${r.review}.out.md`)));
   const fu = roundReasons(dir, names);
-  return { ...x, ...(Object.keys(fu).length ? { followups: fu } : {}), ...(fs.length ? { fronts: fs } : {}) };
+  return { ...x, ...(design.length ? { design } : {}), ...(Object.keys(fu).length ? { followups: fu } : {}), ...(fs.length ? { fronts: fs } : {}) };
 }
 
 export const INVALID_LOG = ".invalid.log";
@@ -356,7 +452,7 @@ export function markInvalid(dir: string, review: string, ns: number[], why = "")
 /** Cheap change signature of an issue folder (names + mtimes, no reads) for caching collectRounds between redraws. */
 export function roundsSig(ws: string, issue: string): string {
   const dir = join(ws, ".orquestra", issue);
-  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review2?-.+\.out\.md|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
+  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.(?:md|diff)|review2?-.+\.(?:out\.md|pick|diff|prompt\.md|done)|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
 }
 
 /** Board marker: "r2/2 ⚠", "r3/2 ✗"; just "r1/2" when ok. */

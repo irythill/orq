@@ -30,3 +30,9 @@ Se a tela não puder ser lida, essa checagem só avisa; ela não encerra a execu
 | `orq-config` · `orq-pick` · `orq-stats` · `orq-block` | Configuração, escolha de agente, placar, bloqueios manuais |
 | `orq-lang` | Mostra ou troca o idioma das mensagens do orq (en/pt) |
 | `orq-set <seção> <chave> <valor>` | Grava um valor na sua config do orq (ex.: `orq-set ui theme lcd`) |
+
+Com `[policy.review] design = "suggest"`, `orq rounds <ID>` e `orq stats` mostram métricas de design por revisor e
+modelo: achados por revisão e por 100 linhas alteradas, taxas de aceitação e invalidade, adição/remoção de abstrações e
+rodadas extras de fix após a promoção de um achado de design. Achados `[design]` ficam fora das contagens de blockers e
+repetições, a menos que o conductor promova um explicitamente com `--severity`. Esses campos aparecem no `--json` dos
+dois comandos. Veja como a [rubrica de design](configuration.md#rubrica-de-design) contabiliza a aceitação.

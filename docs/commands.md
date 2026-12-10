@@ -30,3 +30,9 @@ If the screen cannot be read, this check only warns; it does not fail the run as
 | `orq-config` · `orq-pick` · `orq-stats` · `orq-block` | Configuration, agent pick, scoreboard, manual blocks |
 | `orq-lang` | Shows or switches the language of orq's messages (en/pt) |
 | `orq-set <section> <key> <value>` | Writes one value into your orq config (e.g. `orq-set ui theme lcd`) |
+
+With `[policy.review] design = "suggest"`, `orq rounds <ID>` and `orq stats` report design findings per reviewer and
+model: findings per review and per 100 changed lines, acceptance and invalid rates, abstraction additions/removals, and
+extra fix rounds after a design finding was promoted. `[design]` findings stay outside blocker and repeat counts unless
+the conductor explicitly promotes one with `--severity`. These fields are included in both commands' `--json` output.
+See how the [design rubric](configuration.md#design-rubric) counts acceptance.

@@ -219,14 +219,18 @@ the `... verify ...` done line (end your turn or keep looping, per your waiting 
 orq pick review --count auto --level <level> --impl-agent <a> --base $BASE -d $WT > $O/review-<repo>.picks
 sed -n '1p' $O/review-<repo>.picks > $O/review-<repo>.pick
 sed -n '2p' $O/review-<repo>.picks > $O/review2-<repo>.pick   # empty when no second reviewer
+DESIGN_REPORT=()
+if [ -s "$O/verify-<repo>.design.txt" ]; then DESIGN_REPORT=(-i "$O/verify-<repo>.design.txt"); fi
 orq agent $(cat $O/review-<repo>.pick) -b $BASE \
   -g <group> -t "<ID> review <repo>" -d $WT -o $O/review-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
   -i $O/verify-<repo>.txt \
+  "${DESIGN_REPORT[@]}" \
   -- $O/review-<repo>.md
 if [ -s $O/review2-<repo>.pick ]; then
   orq agent $(cat $O/review2-<repo>.pick) -b $BASE \
     -g <group> -t "<ID> review2 <repo>" -d $WT -o $O/review2-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
     -i $O/verify-<repo>.txt \
+    "${DESIGN_REPORT[@]}" \
     -- $O/review-<repo>.md
 fi
 ```
@@ -251,6 +255,19 @@ failure. Its high-severity items are the blockers, still under the step 6 rule (
 If the tool's answer opens with (or, when short, consists of) a statement that nothing was reviewed (e.g. Revtool's "Nothing to review"), `agents.<name>.no_review` (a
 regex) makes `orq agent` end that run `status=fail`: `orq pick`'s fallback and the conductor treat it as not run,
 same as an empty answer.
+When `[policy.review] design = "suggest"`, add the following block to the review prompt and attach
+`$O/verify-<repo>.design.txt` when it exists (a repo without `[repos.<repo>] design` has no report):
+
+> **Design rubric (suggestions only):** Review only changed code, using this closed list: long or deeply nested
+> functions; mixed responsibilities; coupling that makes testing hard; shallow or premature abstractions; duplication
+> of a pattern already in this repository. For every finding, use `[design]`, `[design:add]` when proposing a new
+> abstraction, or `[design:remove]` when proposing to inline/delete one; include `file:line` and the smallest change that
+> addresses it. You may suggest inlining/deleting a layer. Design findings never block approval or open a fix round.
+
+For a round review, attach the current verify report if it exists and include the same rubric block. A design suggestion
+may be promoted with `orq rounds <ID> --severity <review-prefix> <item> blocker` only when the conductor decides it
+must block; preserve the `[design]` marker in `fix-<n>.md` so its extra round can be measured.
+
 **Second opinion** (`orq pick opinion`, read only, same attachments): only on **heavy** issues or when reviewer and
 implementer disagree about a blocker. It never becomes a round by itself: you weigh both answers and decide.
 **Before dispatching:** `git -C $R fetch origin $BASE; git -C $WT merge-base --is-ancestor origin/$BASE HEAD` — if it

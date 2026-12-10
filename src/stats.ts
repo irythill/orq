@@ -11,7 +11,8 @@ import { basename, dirname, join } from "node:path";
 import { argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
-import { collectRounds, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar } from "./rounds.js";
+import { collectRounds, designReviewRecords, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
+  summarizeDesignReviews, type DesignMetrics, type DesignReview } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
 
 export interface Run {
@@ -20,11 +21,13 @@ export interface Run {
   start: number; // <prefix>.run.sh mtime, ms; orq gc's archive summary cutoff is applied against this
   split?: TokenSplit;
   loop?: boolean; halluc?: boolean; // undefined = nothing to judge it by
+  design?: DesignReview;
 }
 export interface Row {
   role: string; agent: string; model: string; n: number; ok: number; approved: number | null; n_appr: number;
   min: number | null; new: number | null; tot: number | null; wtok: number | null;
   loop?: number | null; n_loop?: number; halluc?: number | null; n_halluc?: number; // % of the runs that could be judged
+  design?: DesignMetrics;
 }
 
 export interface TokenSplit {
@@ -307,6 +310,7 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
   const base = join(ws, ".orquestra");
   const dirs = (() => { try { return readdirSync(base).filter((d) => !d.startsWith(".")); } catch { return []; } })();
   const runs: Run[] = dirs.flatMap((issue) => collectIssueRuns(ws, issue, cutoff));
+  attachDesignRecords(ws, runs);
   setApproved(ws, runs);
   judge(ws, runs, maxRounds);
   const live = new Set(dirs.map((d) => d.toLowerCase()));
@@ -316,6 +320,20 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
     if (summary) runs.push(...summary.runs.filter((r) => r.start >= cutoff));
   }
   return runs;
+}
+
+/** Adds saved design outcomes to review runs before grouping or archiving them. */
+function attachDesignRecords(ws: string, runs: Run[]): void {
+  const issues = new Set(runs.filter((r) => r.role === "review").map((r) => r.issue));
+  for (const issue of issues) {
+    let records: ReturnType<typeof designReviewRecords>;
+    try { records = designReviewRecords(join(ws, ".orquestra", issue)); } catch { continue; }
+    const byName = new Map(records.filter((r) => r.enabled).map((r) => [r.review, r]));
+    for (const run of runs.filter((r) => r.issue === issue && r.role === "review")) {
+      const record = byName.get(run.name);
+      if (record) run.design = record;
+    }
+  }
 }
 
 /** Sets loop/halluc on the runs that can be judged. Looping (implementer, per issue): the issue's
@@ -376,13 +394,15 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
     const withTok = rs.filter((r) => r.tot), appr = rs.filter((r) => r.approved !== undefined).map((r) => r.approved!);
     const pct = (xs: boolean[]) => (xs.length ? Math.round(100 * xs.filter(Boolean).length / xs.length) : null);
     const lp = rs.filter((r) => r.loop !== undefined).map((r) => r.loop!), hl = rs.filter((r) => r.halluc !== undefined).map((r) => r.halluc!);
+    const designRows = rs.filter((r) => r.role === "review" && r.design).map((r) => ({ ...r.design!, agent, model }));
+    const design = summarizeDesignReviews(designRows)[0];
     return { role, agent, model, n: rs.length, ok: Math.round(100 * rs.filter((r) => r.ok).length / rs.length),
       approved: appr.length ? Math.round(100 * appr.filter(Boolean).length / appr.length) : null, n_appr: appr.length,
       min: rs.some((r) => r.timed) ? Math.round(median(rs.filter((r) => r.timed).map((r) => r.secs)) / 6) / 10 : null,
       new: withTok.length ? Math.floor(median(withTok.map((r) => r.new))) : null,
       tot: withTok.length ? Math.floor(median(withTok.map((r) => r.tot))) : null,
       wtok: rs.some((r) => r.split) ? Math.floor(median(rs.filter((r) => r.split).map((r) => weightedTokens(r.split!, cfg, r.agent)))) : null,
-      loop: pct(lp), n_loop: lp.length, halluc: pct(hl), n_halluc: hl.length };
+      loop: pct(lp), n_loop: lp.length, halluc: pct(hl), n_halluc: hl.length, ...(design ? { design } : {}) };
   });
 }
 
@@ -499,6 +519,7 @@ export function readArchiveSummary(ws: string, issue: string): ArchiveSummary | 
  *  the folder still exists on disk. */
 export function buildArchiveSummary(ws: string, issue: string, maxRounds: number): ArchiveSummary {
   const runs = collectIssueRuns(ws, issue, -Infinity);
+  attachDesignRecords(ws, runs);
   setApproved(ws, runs);
   judge(ws, runs, maxRounds);
   return { v: ARCHIVE_VERSION, runs, pairs: reviewPairs(ws, runs) };
