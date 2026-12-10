@@ -42,6 +42,7 @@ interface Job {
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
+  account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
 }
 
 /** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
@@ -359,6 +360,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
+    account: acc || undefined,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -984,7 +986,7 @@ async function runJob(file: string): Promise<number> {
   const at = new Date().toISOString();
   let meterState: Obj | undefined;
   const state = (extra: Obj = {}) => { try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at,
-    ...(j.quotaGuard?.account ? { account: j.quotaGuard.account } : {}), ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
+    ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();

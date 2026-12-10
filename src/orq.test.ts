@@ -1550,7 +1550,7 @@ test("pick: scarcity penalizes a projected overrun (soft); headroom and expired 
 });
 
 test("pick: max_parallel holds an agent, or just an account, at its live-children count", async () => {
-  const { pick } = await import("./pick.js");
+  const { pick, acctKey } = await import("./pick.js");
   const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [] };
   const mk = (n: string) => ({ quota: [n], models: { impl: { default: "m" } } });
   const agents = { a: { ...mk("a"), max_parallel: 1 }, b: mk("b") };
@@ -1565,14 +1565,18 @@ test("pick: max_parallel holds an agent, or just an account, at its live-childre
   // account-level (agents.<x>.accounts.<n>.max_parallel): only the busy account is held, a sibling account still wins
   const c = { quota: ["w", "h"], accounts: { w: { max_parallel: 1 } }, models: { impl: { default: "m" } } };
   const acctCfg = { agents: { c }, roles: { primary: { pick: "auto", pool: ["c"] } } };
-  const acctPick = pick({ ...base, cfg: acctCfg, role: "impl", quota: { w: 10, h: 10 }, liveByAccount: new Map([["w", 1]]) });
+  const acctPick = pick({ ...base, cfg: acctCfg, role: "impl", quota: { w: 10, h: 10 }, liveByAccount: new Map([[acctKey("c", "w"), 1]]) });
   assert.equal(acctPick.best?.acct, "h");
   // the single account an agent has: held there leaves no candidate, with an --explain-ready reason
   const single = { quota: ["w"], accounts: { w: { max_parallel: 1 } }, models: { impl: { default: "m" } } };
   const singleCfg = { agents: { c: single }, roles: { primary: { pick: "auto", pool: ["c"] } } };
-  const none = pick({ ...base, cfg: singleCfg, role: "impl", quota: { w: 10 }, liveByAccount: new Map([["w", 1]]) });
+  const none = pick({ ...base, cfg: singleCfg, role: "impl", quota: { w: 10 }, liveByAccount: new Map([[acctKey("c", "w"), 1]]) });
   assert.equal(none.best, undefined);
   assert.equal(none.notes[0], "c: w: held: max_parallel 1/1 (account w)");
+  // two agents can each have an account named "w": a live child on one must not hold the other's same-named account
+  const twoCfg = { agents: { c1: single, c2: single }, roles: { primary: { pick: "auto", pool: ["c1", "c2"] } } };
+  const other = pick({ ...base, cfg: twoCfg, role: "impl", quota: { w: 10 }, liveByAccount: new Map([[acctKey("c2", "w"), 1]]) });
+  assert.deepEqual(other.cands.map((cc) => cc.agent), ["c1"]); // c1's own "w" stays free; only c2's is held
 });
 
 test("pick: warns when the picked agent's role has no level-specific model or effort (#56)", async () => {
@@ -2066,6 +2070,29 @@ test("agent: without -m the model configured for the role runs and is recorded i
   assert.deepEqual(go("x", "--role", "review"), ["review", "m-rev", undefined, "ANSWER -m,m-rev"]);
   assert.deepEqual(go("impl-d", "-m", "auto"), ["impl", undefined, undefined, "ANSWER"]);
   assert.equal(run("agent", "-a", "fake", "-t", "x", "-d", join(root, "w"), "-o", join(root, "out", "y"), "--role", "nope", "--", join(root, "p.md")).status, 2);
+});
+
+test("agent: the -c account is recorded in the run state for every agent, even with policy.quota_guard off (#267)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log("ANSWER " + process.argv.slice(2).join(","));\n`);
+  writeFileSync(join(root, "accounts"), `work ${join(root, "claude-work")}\n`);
+  (env as Record<string, string>).CLAUDE_ACCOUNTS_FILE = join(root, "accounts");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  // accounts = true (-c support) is not only for the built-in "claude" agent; quota_guard off must not drop the account.
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ policy: { quota_guard: false },
+    agents: { fake: { run: `'${process.execPath}' '${fake}' [-m {model}]`, mem_max: "off", accounts: true } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const O = join(root, "out", "x");
+  const r = run("agent", "-a", "fake", "-t", "T", "-d", join(root, "w"), "-o", O, "-c", "work", "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  const unit = JSON.parse(readFileSync(`${O}.job.json`, "utf8")).unit;
+  const state = JSON.parse(readFileSync(join(env.XDG_STATE_HOME!, "orq", "agents", `${unit}.json`), "utf8"));
+  assert.equal(state.account, "work");
 });
 
 test("agent: a review tool gets {base}, exits 1 on findings (ok_exit) and its output goes through the filter", () => {
@@ -4282,10 +4309,20 @@ test("pick: conductor headroom applies only to the conductor's own account once 
   // the conductor's own account is unknown: today's behavior keeps headroom applying to every account it has
   const unknown = pickAgent({ ...base, cfg, quota });
   assert.equal(unknown.best, undefined);
+  // the rejection detail must show each account's own reduced limit, not just the header's base 85%/95%
+  assert.match(unknown.notes[0], /^claude: quota >= 5h 85% \/ week 95%.*work=65 \(5h 60% \/ week 70%, headroom 25\)/);
+  assert.match(unknown.notes[0], /home=65 \(5h 60% \/ week 70%, headroom 25\)/);
   // once the active conductor's account is known (cfg._conductorAccount, set from ORQ_CONDUCTOR_ACCOUNT), headroom
   // only narrows that one account; a sibling account of the same agent keeps the full limit
   const known = pickAgent({ ...base, cfg: { ...cfg, _conductorAccount: "work" }, quota });
   assert.equal(known.best?.acct, "home");
+  // both held, with the conductor's account known: "work" shows its own reduced limit and headroom, "home" (not
+  // the conductor's account) shows neither — it was rejected on the plain, unreduced limit
+  const bothHeld = pickAgent({ ...base, cfg: { ...cfg, _conductorAccount: "work" }, quota: { work: 65, home: 90 } });
+  assert.equal(bothHeld.best, undefined);
+  assert.match(bothHeld.notes[0], /work=65 \(5h 60% \/ week 70%, headroom 25\)/);
+  assert.match(bothHeld.notes[0], /home=90/);
+  assert.doesNotMatch(bothHeld.notes[0], /home=90 \(/); // no headroom detail for the account that isn't the conductor's
   // an explicit agents.<x>.headroom still wins over the conductor's and still applies to every account
   const explicitAll = pickAgent({ ...base, cfg: { ...cfg, _conductorAccount: "work",
     agents: { claude: { ...agents.claude, headroom: 25 } } }, quota });

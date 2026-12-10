@@ -25,7 +25,7 @@ export interface PickInput {
   avoidVendors?: Set<string> /* prefer a reviewer outside these vendors; retried without this set if none pass */;
   avoidModels?: Set<string> /* models not to repeat when relaxing the vendor preference */;
   liveByAgent?: Map<string, number> /* agent → live children across every workspace (no .done yet) */;
-  liveByAccount?: Map<string, number> /* account → live children across every workspace */;
+  liveByAccount?: Map<string, number> /* acctKey(agent, account) → live children across every workspace */;
 }
 export interface Candidate {
   agent: string; model: string; effort?: string; acct?: string; score: number; why: string; scarcity: number;
@@ -256,6 +256,10 @@ export function legacyWarnings(cfg: Obj): string[] {
 /** The key of an (agent, model) pair in a cooling map: the model as orq stats records it. */
 export const coolKey = (agent: string, model: string) => `${agent}\t${model.split("/").pop() || "default"}`;
 
+/** The key of an (agent, account) pair in a live-children map: two agents can each have an account of the same
+ *  name (e.g. two "work" accounts), so a live count keyed by account name alone would conflate them. */
+export const acctKey = (agent: string, account: string) => `${agent}\t${account}`;
+
 /** (agent, model) pairs whose last `streak` review runs within `hours` all failed → how many failed in a row. */
 export function coolingDown(runs: { role: string; agent: string; model: string; ok: boolean; at: number }[], streak: number,
     hours: number, now = Date.now()): Map<string, number> {
@@ -379,7 +383,7 @@ function pickOnce(inp: PickInput): PickResult {
     const acctAccounts = (a.accounts as Record<string, Obj> | undefined) ?? {};
     const acctHold = (n: string): string | undefined => {
       if (inp.blocks.has(n)) return m("blocked", "bloqueado");
-      const mp = Number(acctAccounts[n]?.max_parallel ?? 0), live = inp.liveByAccount?.get(n) ?? 0;
+      const mp = Number(acctAccounts[n]?.max_parallel ?? 0), live = inp.liveByAccount?.get(acctKey(name, n)) ?? 0;
       return mp > 0 && live >= mp ? `held: max_parallel ${live}/${mp} (account ${n})` : undefined;
     };
     const held = qn.map((n) => [n, acctHold(n)] as const).filter(([, why]) => why);
@@ -411,9 +415,12 @@ function pickOnce(inp: PickInput): PickResult {
         const known = [fiveOver ? q?.resetFive : undefined, weekOver ? q?.resetWeek : undefined]
           .filter((t): t is number => t !== undefined);
         const allKnown = (fiveOver || weekOver) && (!fiveOver || q?.resetFive !== undefined) && (!weekOver || q?.resetWeek !== undefined);
-        // A conductor-scoped headroom (unlike the explicit, uniform agents.<x>.headroom) can differ per account: say so here.
+        // A conductor-scoped headroom (unlike the explicit, uniform agents.<x>.headroom) can differ per account: the
+        // header below shows the base limits, so this account's own reduced limit must be spelled out here too.
         const h = headroomFor(cfg, name, n);
-        return `${n}=${v}` + (q?.note ? ` (${q.note})` : "") + (h && explicitHeadroom === undefined ? ` (headroom ${h})` : "")
+        const headroomNote = h && explicitHeadroom === undefined
+          ? ` (5h ${limit5(n)}% / ${m("week", "semana")} ${limitWeek(n)}%, headroom ${h})` : "";
+        return `${n}=${v}` + (q?.note ? ` (${q.note})` : "") + headroomNote
           + (allKnown ? ` (${m("back", "volta")} ${humanReset(Math.max(...known))})` : "");
       }).join(", ");
       const [h5, hw] = explicitHeadroom !== undefined ? [base5 - explicitHeadroom, baseWeek - explicitHeadroom] : [base5, baseWeek];

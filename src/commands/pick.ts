@@ -10,7 +10,7 @@ import { join, resolve } from "node:path";
 import { isCommitBase, missingBinary } from "../agents.js";
 import { DEFAULTS, loadConfig, merge, type Obj } from "../config.js";
 import { m } from "../i18n.js";
-import { asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose, pickSecondReview, secondReview, type PickInput, type ReviewCount } from "../pick.js";
+import { acctKey, asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose, pickSecondReview, secondReview, type PickInput, type ReviewCount } from "../pick.js";
 import { expand, stateDir } from "../paths.js";
 import { collect, type Source } from "../quota.js";
 import { PICK_ROLES, type PickRole, resolveRole, vendorOf } from "../roles.js";
@@ -57,7 +57,8 @@ function liveCounts(children: { agent: string; account?: string }[]): { byAgent:
   const byAgent = new Map<string, number>(), byAccount = new Map<string, number>();
   for (const c of children) {
     byAgent.set(c.agent, (byAgent.get(c.agent) ?? 0) + 1);
-    if (c.account) byAccount.set(c.account, (byAccount.get(c.account) ?? 0) + 1);
+    // Keyed by agent+account (acctKey): two agents can each have an account of the same name.
+    if (c.account) { const k = acctKey(c.agent, c.account); byAccount.set(k, (byAccount.get(k) ?? 0) + 1); }
   }
   return { byAgent, byAccount };
 }
