@@ -94,8 +94,12 @@ async function interactive(preset?: Answers["preset"]): Promise<number> {
     const ramGB = Number(await ask(m("RAM agents may use, in GB", "RAM que os agentes podem usar, em GB"),
       String(Math.round(totalmem() / 2 ** 30)))) || 8;
     const toml = show({ agents, conductor, parallel, ramGB, preset });
-    if (await yes(m(`Write this to ${userConfigFile()}?`, `Gravar em ${userConfigFile()}?`)))
-      console.log(m(`written: ${write(toml)}`, `gravado: ${write(toml)}`));
+    if (!(await yes(m(`Write this to ${userConfigFile()}?`, `Gravar em ${userConfigFile()}?`), "y"))) {
+      console.log(m("config not written — run orq setup again or orq setup --answers <file> --write",
+        "config não gravado — rode orq setup de novo ou orq setup --answers <arquivo> --write"));
+      return 1;
+    }
+    console.log(m(`written: ${write(toml)}`, `gravado: ${write(toml)}`));
     if (names.includes("claude") || existsSync(join(homedir(), ".claude"))) skills();
     const ws = await ask(m("Folder that groups your repos, for the conductor (empty = later: orq setup --workspace <dir>)",
       "Pasta que agrupa seus repos, para o conductor (vazio = depois: orq setup --workspace <pasta>)"));

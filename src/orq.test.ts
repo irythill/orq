@@ -3330,6 +3330,29 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
 });
 
+test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
+  const { root, env, run } = sandbox(), bin = join(root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "claude"), "");
+  (env as Record<string, string>).PATH = `${bin}${delimiter}${process.env.PATH}`;
+  const configFile = join(env.HOME, ".config", "orq", "config.toml");
+  const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
+  // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
+  const answers = "n\n\n\n\n\n\n\n";
+
+  let r = interactive(`${answers}n\n`);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /config not written — run orq setup again or orq setup --answers <file> --write/);
+  assert.doesNotMatch(r.stdout, /Next:/);
+  assert.ok(!existsSync(configFile));
+
+  r = interactive(`${answers}\n\n`); // Enter on the write question too: defaults to yes
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /written: /);
+  assert.match(r.stdout, /Next:/);
+  assert.ok(existsSync(configFile));
+});
+
 test("completion: scripts per shell, each one checked by its own shell when it is installed", () => {
   const { env, run } = sandbox();
   assert.equal(run("completion", "cmd").status, 2);
