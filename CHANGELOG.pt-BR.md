@@ -12,6 +12,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 - `orq pick impl --classify` pode usar um papel classificador configurado e `models.classify` para sugerir o nível da tarefa;
   `--level` explícito tem prioridade, e falhas do classificador mantêm o nível atual. Os arquivos de job registram o
   nível final e os detalhes da sugestão (#272).
+- `orq stats --underclass [--json]`: a taxa de subclassificação por nível e por classificador (agente+modelo, ou
+  `manual` quando não há sugestão de classificador), com o tamanho de cada amostra, além de quantas vezes um `--level`
+  explícito substituiu a sugestão de um classificador. Uma frente é subclassificada quando uma rodada de fix escalou
+  o esforço depois de uma revisão rejeitada, ou chegou a `[policy] underclass_rounds` rodadas de revisão (padrão 2) (#272).
 
 ## [0.24.0] — 2026-12-10
 

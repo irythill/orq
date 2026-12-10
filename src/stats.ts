@@ -11,7 +11,7 @@ import { basename, dirname, join } from "node:path";
 import { argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
-import { collectRounds, designReviewRecords, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
+import { collectRounds, designReviewRecords, fronts, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
   summarizeDesignReviews, type DesignMetrics, type DesignReview } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
 
@@ -489,6 +489,72 @@ function archivedReviewPairs(ws: string, runs: Run[]): ReviewPair[] {
 /** Compare paired review/review2 verdicts and summarize findings raised only by the second reviewer. */
 export function secondReviewerStats(ws: string, runs: Run[]): SecondReviewerStats {
   return aggregatePairs([...reviewPairs(ws, runs), ...archivedReviewPairs(ws, runs)]);
+}
+
+/** One implementation front judged against the classifier it started with: did it need more than the level it got? */
+export interface UnderclassFront {
+  issue: string; front: string; rounds: number; escalated: boolean; under: boolean;
+  level: string; suggestedLevel?: string; classifier: string;
+}
+export interface UnderclassGroup { key: string; n: number; under: number; rate: number }
+export interface UnderclassStats {
+  byLevel: UnderclassGroup[]; byClassifier: UnderclassGroup[];
+  overrides: { n: number; overridden: number; rate: number }; // explicit --level vs a classifier suggestion, when both exist
+}
+
+/** "<agent>/<model>", or "manual" when the job has no classifier suggestion (an explicit `--level`, no classifier
+ *  configured, or a job file from before #272). */
+const classifierLabel = (job: Obj): string =>
+  typeof job.classifierAgent === "string" && job.classifierAgent && typeof job.classifierModel === "string" && job.classifierModel
+    ? `${job.classifierAgent}/${job.classifierModel}` : "manual";
+
+/** Implementation fronts of the workspace's issue history, each read against its `impl-<front>.job.json` for the level
+ *  it ran at. A front is under-classified when a fix round escalated effort after a rejected review (`orq pick fix
+ *  --same`, src/pick.ts `escalate()`; a front's `review` follow-ups are exactly those rounds) or it reached
+ *  `underclassRounds` review rounds (src/rounds.ts `fronts()`, reused as is — rounds and follow-ups are not recomputed here). */
+export function underclassFronts(ws: string, days: number, underclassRounds = 2): UnderclassFront[] {
+  const cutoff = Date.now() - days * 86400_000;
+  const base = join(ws, ".orquestra");
+  let dirs: string[];
+  try { dirs = readdirSync(base).filter((d) => !d.startsWith(".")); } catch { return []; }
+  const out: UnderclassFront[] = [];
+  for (const issue of dirs) {
+    const dir = join(base, issue);
+    let names: string[];
+    try { names = readdirSync(dir); } catch { continue; }
+    for (const f of fronts(dir, names)) {
+      if (f.last < cutoff) continue;
+      let job: Obj;
+      try { job = JSON.parse(read(join(dir, `impl-${f.name}.job.json`))); } catch { continue; }
+      const escalated = (f.followups.review ?? 0) > 0;
+      out.push({ issue, front: f.name, rounds: f.rounds, escalated, under: escalated || f.rounds >= underclassRounds,
+        level: typeof job.level === "string" && job.level ? job.level : "?",
+        suggestedLevel: typeof job.suggestedLevel === "string" ? job.suggestedLevel : undefined,
+        classifier: classifierLabel(job) });
+    }
+  }
+  return out;
+}
+
+function groupUnderclass(fs: UnderclassFront[], key: (f: UnderclassFront) => string): UnderclassGroup[] {
+  const by = new Map<string, { n: number; under: number }>();
+  for (const f of fs) {
+    const g = by.get(key(f)) ?? { n: 0, under: 0 };
+    g.n++; if (f.under) g.under++;
+    by.set(key(f), g);
+  }
+  return [...by.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([k, g]) => ({ key: k, n: g.n, under: g.under, rate: Math.round(100 * g.under / g.n) }));
+}
+
+/** Under-classification rate per level and per classifier (agent+model, or "manual"), plus how often an explicit
+ *  `--level` overrode a classifier suggestion. */
+export function underclassStats(ws: string, days: number, underclassRounds = 2): UnderclassStats {
+  const all = underclassFronts(ws, days, underclassRounds);
+  const suggested = all.filter((f) => f.suggestedLevel);
+  const overridden = suggested.filter((f) => f.suggestedLevel !== f.level).length;
+  return { byLevel: groupUnderclass(all, (f) => f.level), byClassifier: groupUnderclass(all, (f) => f.classifier),
+    overrides: { n: suggested.length, overridden, rate: suggested.length ? Math.round(100 * overridden / suggested.length) : 0 } };
 }
 
 export const ARCHIVE_DIR = ".archive";

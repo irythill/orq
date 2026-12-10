@@ -57,6 +57,22 @@ is configured, it fails or times out, or its answer is invalid, the pick prints 
 without `--classify` and emits a short warning on stderr. When a suggestion is parsed, the returned arguments carry
 the suggestion and the final pick level into `.job.json` as metadata. Review picks also pass `--level` to the agent as usual.
 
+## Under-classification
+
+`orq stats` flags an implementation front (one `impl-<front>` session, same grouping as `orq rounds`) as under-classified
+when it needed more than the level it ran at: a fix round escalated effort after a rejected review (`orq pick fix
+--same`, effort one level up), or it reached `[policy] underclass_rounds` review rounds (default 2). The rate is
+reported per level and per classifier (agent and model; a front with no classifier suggestion — an explicit `--level`,
+no classifier configured, or a job file from before this metric existed — groups as `manual`), each with its sample
+size (`n`), plus how often an explicit `--level` overrode a classifier's suggestion.
+
+```bash
+orq stats --underclass [--json]          # under-classification rate per level and per classifier
+```
+
+This only measures whether classification was too low, not whether it was too high; calibrating the classifier itself
+is separate work.
+
 ## Second reviewer
 
 `orq pick review --count 1` keeps the current single-review behavior. `--count auto` follows `[policy.review]`;

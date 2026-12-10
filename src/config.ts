@@ -31,6 +31,7 @@ export const DEFAULTS: Obj = {
     quota_week: 95, // weekly % from which an agent/account is skipped
     quota_5h: { simple: 90, medium: 85, heavy: 80 }, // same for the 5h window, per task level
     max_rounds: 2, // fix rounds before stopping and calling the user
+    underclass_rounds: 2, // orq stats: review rounds a front reaches before it counts as under-classified
     on_max_rounds: "ask", // at max_rounds: ask (stop, call the user) | diagnose (watchdog first; goes on alone only on continue, refix, change-reviewer)
     max_rounds_hard: 4, // with on_max_rounds = "diagnose": past this only the user goes on (-F -F)
     auto_pr: "ask", // ask (PR only when the user asks) | draft | ready: the conductor pushes and opens the PR once the gate passes
