@@ -111,6 +111,34 @@ scarcity = 0.60                          # penalidade para a conta que está aca
 shared   = 1.50                          # conta dividida com os conductors conta o uso × isto
 ```
 
+## Classificador opcional de tarefa
+
+`orq pick --classify <arquivo>` pode pedir a um classificador configurado que sugira `simple`, `medium` ou `heavy` antes
+de escolher o modelo de implementação. O arquivo deve conter a issue e o plano; se estiverem separados, passe o plano
+com `--plan <arquivo>`. Um `--level` explícito sempre tem prioridade. Sem classificador configurado, se a execução
+falhar ou exceder o tempo limite, ou se a resposta não puder ser interpretada, o `orq pick` mantém o nível atual e emite
+um aviso curto.
+
+Configure o papel classificador e o modelo de classificação em qualquer agente:
+
+```toml
+[roles.classifier]
+agent = "codex"
+fallback = ["claude"]
+
+[agents.codex.models.classify]
+default = "your-low-cost-model@low"
+
+[agents.claude.models.classify]
+default = "your-low-cost-model@low"
+```
+
+O classificador roda em modo headless e somente leitura. Configurações fixas com `agent`/`fallback` e pools automáticos
+seguem a ordem declarada, assim como nos outros papéis; declarações antigas `agents.<nome>.roles = ["classifier"]` também
+são lidas. Configure o modelo em `agents.<nome>.models.classify`; o primeiro modelo configurado é usado. Cada job
+resultante registra o nível final e, quando interpretada, a sugestão, o motivo em uma linha, o agente classificador e o
+modelo.
+
 `git.branch_prefix` é aplicado aos nomes das branches de issues. O padrão é vazio; defina um valor pessoal como `"me/"`
 para distinguir suas branches. Os diretórios das worktrees usam `<repo>-<id-em-minúsculas>`, independentemente do prefixo.
 `git.issue_pattern` continua encontrando IDs em nomes existentes, inclusive branches e worktrees legadas `plane-<id>`.

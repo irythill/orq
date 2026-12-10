@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq pick --classify` pode usar um papel classificador configurado e `models.classify` para sugerir o nível da tarefa;
+  `--level` explícito tem prioridade, e falhas do classificador mantêm o nível atual. Os arquivos de job registram o
+  nível final e os detalhes da sugestão (#272).
+
 ## [0.24.0] — 2026-12-10
 
 ### Adicionado

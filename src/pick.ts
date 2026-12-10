@@ -140,10 +140,12 @@ export function headroomFor(cfg: Obj, agentName: string, account: string | undef
 
 /** A level's spec: one "model@effort" or a list of candidates, each scored as its own (agent, model) pair. */
 type Spec = string | string[];
+type ModelRole = PickRole | "classify";
 
-/** The agent's models section for a role, with the same fallbacks as the roles (fix → impl, watchdog → opinion → review). */
-function roleModels(a: Obj, role: PickRole): Record<string, Spec> {
+/** The agent's models section for a role; classifier uses `models.classify`, while fix/watchdog retain their fallbacks. */
+function roleModels(a: Obj, role: ModelRole): Record<string, Spec> {
   const models = (a.models ?? {}) as Record<string, Record<string, Spec>>;
+  if (role === "classify") return models.classify ?? {};
   const lr = legacyRole(role);
   return models[lr] ?? (lr === "fix" ? models.impl : lr === "watchdog" ? models.opinion ?? models.review : undefined) ?? {};
 }
@@ -152,7 +154,7 @@ const specList = (spec: Spec | undefined) => (Array.isArray(spec) ? spec : spec 
   .map((x) => { const [model, effort] = x.split("@"); return [model, effort || undefined] as [string, string | undefined]; });
 
 /** Every candidate model for the role/level, in the order configured; undefined when none is. */
-export function modelsFor(a: Obj, role: PickRole, level: string): [string, string | undefined][] | undefined {
+export function modelsFor(a: Obj, role: ModelRole, level: string): [string, string | undefined][] | undefined {
   if (a.models === undefined) return [["", undefined]]; // no models configured: the CLI's default
   const ms = roleModels(a, role);
   const list = specList(ms[level] ?? ms.default ?? ms.medium ?? ms.simple);
@@ -160,7 +162,7 @@ export function modelsFor(a: Obj, role: PickRole, level: string): [string, strin
 }
 
 /** The first candidate model for the role/level. */
-export function modelFor(a: Obj, role: PickRole, level: string): [string, string | undefined] | undefined {
+export function modelFor(a: Obj, role: ModelRole, level: string): [string, string | undefined] | undefined {
   return modelsFor(a, role, level)?.[0];
 }
 

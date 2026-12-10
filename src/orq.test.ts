@@ -1359,6 +1359,76 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   assert.ok(!existsSync(`${off}.try1.done`));
 });
 
+test("classifier: resolves the classifier role and its classify model", async () => {
+  const { classifierAgents, classifierModel } = await import("./classifier.js");
+  const cfg = { roles: { classifier: { agent: "first", fallback: ["second"] } }, agents: {
+    first: { models: { classify: { simple: ["fast@low", "other"], default: "fallback" } } },
+  } };
+  assert.deepEqual(classifierAgents(cfg), ["first", "second"]);
+  assert.deepEqual(classifierModel(cfg.agents.first), { model: "fast", effort: "low" });
+  assert.deepEqual(classifierAgents({ roles: { classifier: { pick: "auto", pool: ["x", "y"] } } }), ["x", "y"]);
+  assert.deepEqual(classifierAgents({ agents: { old: { roles: ["classifier"] } } }), ["old"]);
+});
+
+test("classifier: parses short answers, honors explicit levels, and falls back on failure", async () => {
+  const { parseLevelSuggestion, finalTaskLevel, suggestTaskLevel } = await import("./classifier.js");
+  assert.deepEqual(parseLevelSuggestion('```json\n{"level":"heavy","reason":"Cross-cutting changes span several systems."}\n```'),
+    { level: "heavy", reason: "Cross-cutting changes span several systems." });
+  assert.deepEqual(parseLevelSuggestion("Suggested level: SIMPLE\nReason: One localized change."),
+    { level: "simple", reason: "One localized change." });
+  assert.deepEqual(parseLevelSuggestion("medium — Several files and a business rule."),
+    { level: "medium", reason: "Several files and a business rule." });
+  assert.equal(parseLevelSuggestion("maybe medium"), undefined);
+
+  const cfg = { roles: { classifier: { agent: "cheap" } }, agents: { cheap: { models: { classify: { default: "small-model" } } } } };
+  const seen: string[] = [];
+  const result = await suggestTaskLevel(cfg, "Issue text", "Plan text", "/work", (input) => {
+    seen.push(`${input.agent}:${input.model}`);
+    assert.match(input.prompt, /Issue:\nIssue text/);
+    assert.match(input.prompt, /Plan:\nPlan text/);
+    return '{"level":"heavy","reason":"The change is broad."}';
+  });
+  assert.deepEqual(seen, ["cheap:small-model"]);
+  assert.deepEqual(result.suggestion, { level: "heavy", reason: "The change is broad.", agent: "cheap", model: "small-model" });
+  assert.equal(finalTaskLevel("simple", true, result.suggestion), "simple");
+  assert.equal(finalTaskLevel("medium", false, result.suggestion), "heavy");
+
+  const failed = await suggestTaskLevel(cfg, "Issue", "Plan", "/work", () => { throw new Error("mock timeout"); });
+  assert.equal(failed.suggestion, undefined);
+  assert.ok(failed.warning);
+  assert.equal(finalTaskLevel("medium", false, failed.suggestion), "medium");
+  const absent = await suggestTaskLevel({}, "Issue", "Plan", "/work", () => { throw new Error("must not run"); });
+  assert.equal(absent.suggestion, undefined);
+  assert.ok(absent.warning);
+});
+
+test("agent: job JSON records classifier provenance and the final level", async () => {
+  const { root, env, run } = sandbox();
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), tool = join(root, "mock-agent.mjs"), prompt = join(root, "prompt.md");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(tool, 'console.log("mock answer");\n');
+  writeFileSync(prompt, "task\n");
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: {
+    mock: { run: `'${process.execPath}' '${tool}'`, write: false, mem_max: "off" },
+  } }));
+  const { encodeLevelSuggestion } = await import("./classifier.js");
+  const metadata = encodeLevelSuggestion({ level: "simple", reason: "A narrow change.", agent: "classifier", model: "small-model" });
+  const prefix = join(root, "out", "impl-task");
+  const started = run("agent", "-a", "mock", "-m", "implementation-model", "-r", "--role", "impl", "--level", "heavy",
+    "--classification", metadata, "-t", "T", "-d", root, "-o", prefix, "--", prompt);
+  assert.equal(started.status, 0, started.stderr);
+  const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8"));
+  assert.equal(job.level, "heavy");
+  assert.equal(job.suggestedLevel, "simple");
+  assert.equal(job.suggestedLevelReason, "A narrow change.");
+  assert.equal(job.classifierAgent, "classifier");
+  assert.equal(job.classifierModel, "small-model");
+  const done = run("wait", "--timeout", "30", prefix);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("pick: priors blend with few observations and exploration is bounded", async () => {
   const { pick } = await import("./pick.js");
   const agents = { a: { models: { impl: { default: "ma" } } }, b: { models: { impl: { default: "mb" } } },

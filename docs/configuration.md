@@ -111,6 +111,32 @@ scarcity = 0.60                          # penalty for an account running out (p
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
 
+## Optional task classifier
+
+`orq pick --classify <file>` can ask a configured classifier to suggest `simple`, `medium` or `heavy` before choosing
+the implementation model. The file should contain the issue and plan; pass a separate plan with `--plan <file>` when
+they are kept separately. A supplied `--level` always wins. If no classifier is configured, its run fails or times out,
+or the answer cannot be parsed, `orq pick` keeps its current level and prints a short warning.
+
+Configure a classifier role and a classification model on any agent:
+
+```toml
+[roles.classifier]
+agent = "codex"
+fallback = ["claude"]
+
+[agents.codex.models.classify]
+default = "your-low-cost-model@low"
+
+[agents.claude.models.classify]
+default = "your-low-cost-model@low"
+```
+
+The classifier runs headless and read only. Fixed `agent`/`fallback` and automatic `pool` configurations follow the
+same order as other roles; legacy `agents.<name>.roles = ["classifier"]` declarations are also read. Set the model
+under `agents.<name>.models.classify`; the first configured model is used. Each resulting agent job records the final
+level and, when parsed, the suggested level, one-line reason, classifier agent and model.
+
 `git.branch_prefix` applies to issue branch names. The default is empty; set a personal value such as `"me/"` to keep your
 branches distinct. Worktree directories use `<repo>-<lowercase-id>` regardless of the branch prefix. `git.issue_pattern`
 continues to find issue IDs in existing names, including legacy `plane-<id>` branches and worktrees.

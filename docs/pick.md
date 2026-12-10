@@ -41,6 +41,22 @@ orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implem
 `orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
+## Optional task-level suggestion
+
+With a `[roles.classifier]` and `agents.<name>.models.classify` configured, `orq pick impl --classify <file>` asks that
+agent to classify the issue and plan before selecting the implementation model. Put both in the file, or pass the plan
+separately with `--plan <file>`:
+
+```bash
+orq pick impl --classify .orquestra/<ID>/impl-<repo>.md
+orq pick impl --classify .orquestra/<ID>/issue.md --plan .orquestra/<ID>/plan.md
+```
+
+The classifier runs headless and read only. A supplied `--level` takes precedence over its suggestion. If no classifier
+is configured, it fails or times out, or its answer is invalid, the pick keeps the existing level and emits a short
+warning. When a suggestion is parsed, the returned agent arguments carry it into `.job.json`, alongside the final level
+used for the pick.
+
 ## Second reviewer
 
 `orq pick review --count 1` keeps the current single-review behavior. `--count auto` follows `[policy.review]`;
