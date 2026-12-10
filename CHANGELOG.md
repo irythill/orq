@@ -6,6 +6,24 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-09
+
+### Added
+- `policy.auto_pr = "ask" | "draft" | "ready"` (default `ask`): with `draft`/`ready` the conductor pushes and opens the PR by itself once the issue passes the PR gate (clean verify, every reviewer approved, branch on the base, no security finding waiting on the user). Merge and deploy stay manual.
+- `policy.on_max_rounds = "ask" | "diagnose"` (default `ask`) and `policy.max_rounds_hard` (default 4): with `diagnose`, reaching `max_rounds` runs the watchdog without calling the user and `orq agent -R -F` goes on only when the diagnosis lets it (see Changed); past `max_rounds_hard` only the user goes on (`-F -F`).
+- `orq up` opens a conductor workspace in a named tmux session with a live status line and session-guarded window keys (#65).
+- `orq gc` archives `.orquestra/<ID>/` folders idle past `gc.retention_days` (default 60) to `.orquestra/.archive/<ID>.tar.gz` plus a JSON summary, keeping `orq stats`, `orq pick` and `orq board` history unchanged; `orq gc --restore <ID>` brings a folder back (#58).
+- `orq issue new|show|comment|state|list|relate`: a file tracker, so orq runs the `/issue` flow with no tracker and no MCP at all. Issues live as plain files in `.orquestra/<ID>/issue.md` (+ append-only `log.md` for comments and state changes); `orq setup`/`orq-setup` offer it as the default when no tracker MCP is found (#70).
+
+### Changed
+- The `orq rounds --diagnose` watchdog asks for the cheapest next step to a merge instead of why the loop fails, no longer maps a reviewer's new findings to `split`, and has three more recommendations: `refix` (with an `INSTRUCTION:` line: fix the cause everywhere), `approve` (only follow-ups left) and `change-reviewer`. With `on_max_rounds = "diagnose"`, `orq agent -R -F` goes on alone on `continue`, `refix` and `change-reviewer`.
+- `/issue`: a fix round fixes each blocker at its cause and every occurrence of the same pattern in the branch (it used to ask for the smallest diff), and the first review lists every occurrence of a pattern in one item.
+
+### Fixed
+- `orq up` preserves the prefix keys in other tmux sessions and can open recent answers after agent windows close. Its status line counts running agents in the workspace (#65).
+- Claude review answers include findings reported through `ReportFindings`, so `orq rounds` can count them (#249).
+- Round review verdict parsing counts explicit RESOLVED / NOT RESOLVED items (Portuguese forms included), bold `[blocker]` headings and “no new findings” approvals; unresolved items count as blocker findings (#247).
+
 ## [0.20.0] — 2026-12-09
 
 ### Changed

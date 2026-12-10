@@ -81,7 +81,7 @@ More on conductors, several issues at once, notices and cleanup: [docs/daily-use
 | `orq pick <role> --explain` | Which agent would get a role, and why |
 | `orq stats` | Scoreboard per agent and model |
 | `orq quota` | Quota per agent and account |
-| `orq gc` | Removes issue worktrees that are already merged |
+| `orq gc` | Removes issue worktrees that are already merged and archives idle issue folders |
 | `orq config` | Shows the merged configuration |
 
 Every command and flag: [docs/commands.md](docs/commands.md).
@@ -101,7 +101,7 @@ Every command and flag: [docs/commands.md](docs/commands.md).
 - [Daily use](docs/daily-use.md): conductors, the board, notices, several issues at once
 - [Commands](docs/commands.md): full reference
 - [Install details](docs/install.md): shell completion, memory cap, `install.sh`
-- [herdr](docs/herdr.md) · [Plane](docs/plane.md) · [Several Claude accounts](docs/claude-accounts.md) · [Omarchy](docs/omarchy.md)
+- [Trackers](docs/trackers.md) (no tracker yet? `orq issue` needs no MCP) · [herdr](docs/herdr.md) · [Plane](docs/plane.md) · [Several Claude accounts](docs/claude-accounts.md) · [Omarchy](docs/omarchy.md)
 - [Troubleshooting](docs/troubleshooting.md) · [Roadmap](docs/portability.md) · [Case study](docs/case-study.md)
 - [CHANGELOG](CHANGELOG.md) · [CONTRIBUTING](CONTRIBUTING.md) · `examples/`: real configurations to copy
 

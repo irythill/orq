@@ -12,7 +12,7 @@ const DESC: Record<string, string> = {
   quota: "quota per agent/account", pick: "pick agent, model and account for a role", stats: "scoreboard per agent", rounds: "rounds, time and repeated findings of an issue",
   board: "live board", lock: "test queue", run: "run a command under a memory cap", agent: "run a child agent",
   wait: "wait for child agents", verify: "tests of a diff", baseline: "tests already failing on the base",
-  instructions: "write the /issue playbook", conductor: "open the configured conductor in this terminal", claim: "issue owner among conductors", deps: "link node_modules into a worktree", gc: "remove merged issue worktrees", ci: "CI/CD status per claimed issue", handoff: "move a conductor low on quota to another account",
+  instructions: "write the /issue playbook", conductor: "open the configured conductor in this terminal", claim: "issue owner among conductors", issue: "a tracker: issues as files, no MCP (new, show, comment, state, list, relate)", deps: "link node_modules into a worktree", gc: "remove merged issue worktrees", ci: "CI/CD status per claimed issue", handoff: "move a conductor low on quota to another account",
   block: "block an agent or account", completion: "shell completion script",
 };
 
@@ -21,6 +21,7 @@ export const WORDS: Record<string, string[]> = {
   setup: ["--preset", "--detect", "--answers", "--write", "--install", "--workspace", "--conductor"],
   conductor: ["claude", "codex", "opencode", "antigravity", "copilot", "--agent", "-r", "--help"],
   config: ["get", "files", "-w"], lang: ["pt", "en", "auto", "toggle"], lock: ["wait", "release", "run", "status"],
+  issue: ["new", "show", "comment", "state", "list", "relate"],
   pick: ["impl", "fix", "worker", "review", "opinion", "watchdog"], instructions: ["claude", "agents"], board: ["--once", "--json", "-w"],
   completion: ["bash", "zsh", "fish", "powershell"], stats: ["--days", "--json", "-w"], wait: ["--any", "--timeout", "--answer"],
   ci: ["--json", "-w"], rounds: ["--json", "--diagnose", "--invalid", "--why", "-w"],

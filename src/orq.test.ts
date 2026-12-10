@@ -13,11 +13,12 @@ import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./comm
 import { setTomlString } from "./toml-set.js";
 import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
-import { buildPrompt, diagnosisGate, recommendation, trim } from "./diagnose.js";
+import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
+import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -39,6 +40,135 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
   assert.equal(setTomlString(src, "ui", "new", "v"), "# mine\n[ui]\nlang = \"en\"\ntheme = \"lcd\"\nnew = \"v\"\n\n[machine]\ntui = true\n");
   assert.equal(setTomlString("", "ui", "lang", "pt"), "\n[ui]\nlang = \"pt\"\n");
   assert.equal(setTomlString("a = 1\r\n", "ui", "lang", "pt"), "a = 1\n\n[ui]\nlang = \"pt\"\n");
+});
+
+test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {
+  assert.deepEqual(parseUpArgs(["./workspace", "codex", "-", "model-x"]),
+    { workspaceArg: "./workspace", rest: ["codex", "-", "model-x"], print: false, help: false, error: undefined });
+  assert.deepEqual(parseUpArgs(["codex", "--print"]).rest, ["codex"]);
+  assert.equal(upSessionName("/tmp/project.name:one"), "orq-project-name-one");
+  const p = upPlan("/tmp/project.name", ["codex", "-", "model"], "/tmp/cli.js");
+  assert.equal(p.session, "orq-project-name");
+  assert.match(p.commands[0].join(" "), /ORQ_TERMINAL=tmux/);
+  assert.match(p.commands[0].join(" "), /ORQ_CONDUCTOR_ID=orq-project-name/);
+  assert.match(p.commands.join("\n"), /status-interval.*15/);
+  assert.match(p.commands.join("\n"), /status-right/);
+  assert.match(p.commands.join("\n"), /@orq_ws/);
+  assert.match(p.commands.join("\n"), /choose-tree -Zw -t/);
+  const answerBinding = p.commands.find((c) => c[0] === "bind-key" && c[3] === ".")!;
+  assert.equal(answerBinding[7].match(/up --answer #\{pane_id\}/g)?.length, 2);
+});
+
+test("orq up --print emits a tmux session plan without invoking tmux", () => {
+  const { root, env } = sandbox();
+  writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
+  const r = spawnSync(process.execPath, [CLI, "up", "--print"], { env: { ...env, PATH: "", TMUX: "" }, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /new-session/);
+  assert.match(r.stdout, /status-interval/);
+  assert.match(r.stdout, /attach-session/);
+  assert.match(r.stdout, /move-window -t/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("orq up reattaches and preserves the original prefix bindings across workspaces", { skip: process.platform === "win32" }, () => {
+  const { root, env } = sandbox(), bin = join(root, "bin"), calls = join(root, "tmux.log"), marker = join(root, "session");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh
+printf '%s\\n' "$*" >> "$TMUX_FAKE_CALLS"
+case "$1" in
+  has-session) test -f "$TMUX_FAKE_SESSION-$3" ;;
+  new-session) touch "$TMUX_FAKE_SESSION-$4" ;;
+  list-keys)
+    if test -f "$TMUX_FAKE_SESSION-key-$4"; then
+      cat "$TMUX_FAKE_SESSION-key-$4"
+    elif test "$4" = w; then
+      printf '%s\\n' 'bind-key -r -N "Custom picker" -T prefix w display-message "my windows"'
+    else
+      exit 1
+    fi ;;
+  bind-key)
+    if test "$2" = -r; then shift; fi
+    printf 'bind-key -T prefix %s if-shell -F "%s" "orq action" "%s"\\n' "$4" "$7" "$9" > "$TMUX_FAKE_SESSION-key-$4" ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
+  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, TMUX: "", TMUX_FAKE_CALLS: calls, TMUX_FAKE_SESSION: marker };
+  const first = spawnSync(process.execPath, [CLI, "up"], { env: e, cwd: root, encoding: "utf8" });
+  const again = spawnSync(process.execPath, [CLI, "up", "codex"], { env: e, cwd: root, encoding: "utf8" });
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(again.status, 0, again.stderr);
+  assert.match(again.stdout, /extra arguments ignored/);
+  const other = join(root, "other");
+  mkdirSync(other);
+  writeFileSync(join(other, ".orquestra-conductor.md"), "instructions\n");
+  const second = spawnSync(process.execPath, [CLI, "up", other], { env: e, cwd: root, encoding: "utf8" });
+  assert.equal(second.status, 0, second.stderr);
+  const log = readFileSync(calls, "utf8");
+  assert.equal((log.match(/^new-session /gm) ?? []).length, 2);
+  assert.equal((log.match(/^attach-session /gm) ?? []).length, 3);
+  assert.equal((log.match(/^list-keys -T prefix [w.]$/gm) ?? []).length, 4);
+  assert.equal((log.match(/^bind-key /gm) ?? []).length, 2);
+  assert.match(log, /^bind-key -r -T prefix w .* display-message "my windows"$/m);
+  assert.match(log, /^bind-key -T prefix \. .* command-prompt \{ move-window -t '%%' \}$/m);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("orq up --answer opens the given pane's answer even from another tmux pane", { skip: process.platform === "win32" }, () => {
+  const { root, env } = sandbox(), bin = join(root, "bin"), states = join(env.XDG_STATE_HOME, "orq", "agents");
+  const prefix = join(root, ".orquestra", "DEMO-1", "worker");
+  mkdirSync(bin);
+  mkdirSync(dirname(prefix), { recursive: true });
+  mkdirSync(states, { recursive: true });
+  writeFileSync(join(bin, "tmux"), `#!/bin/sh
+case "$1" in
+  show-options) test "$4" = '$2' && printf '%s\\n' "$ORQ_TEST_WS" ;;
+  display-message) printf '%%99\\n' ;;
+esac
+`, { mode: 0o755 });
+  writeFileSync(join(states, "worker.json"), JSON.stringify({ prefix, pid: process.pid, at: new Date().toISOString() }));
+  writeFileSync(`${prefix}.pane`, "tmux:%7\n");
+  writeFileSync(`${prefix}.out.md`, "answer from pane 7\n");
+  const e = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}`, ORQ_TEST_WS: root, PAGER: "cat" };
+  const r = spawnSync(process.execPath, [CLI, "up", "--answer", "%7", "$2"], { env: e, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "answer from pane 7\n");
+  writeFileSync(`${prefix}.done`, `status=ok at=${new Date().toISOString()}\n`);
+  const menu = spawnSync(process.execPath, [CLI, "up", "--answer", "%6", "$2"], { env: e, cwd: root, encoding: "utf8", input: "1\n" });
+  assert.equal(menu.status, 0, menu.stderr);
+  assert.match(menu.stdout, /^1\. worker ok \S+/);
+  assert.match(menu.stdout, /answer from pane 7\n$/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("orq up lists and selects the 15 most recent answers in its workspace", () => {
+  const workspace = resolve("demo"), prefix = (i: number) => join(workspace, ".orquestra", "DEMO-1", `agent-${i}`);
+  const answers = Array.from({ length: 17 }, (_, i) => ({ prefix: prefix(i), title: `Agent ${i}`, status: "ok", at: i * 1000 }));
+  answers.push({ prefix: resolve("elsewhere", ".orquestra", "DEMO-2", "agent"), title: "Another workspace", status: "fail", at: 17_000 });
+  const menu = recentAnswers(answers, workspace, 18_000);
+  assert.equal(menu.length, 15);
+  assert.deepEqual(menu[0], { file: `${prefix(16)}.out.md`, label: "1. Agent 16 ok 2s" });
+  assert.equal(selectAnswer(menu, " 15 "), `${prefix(2)}.out.md`);
+  for (const invalid of ["", "0", "16", "1x"]) assert.equal(selectAnswer(menu, invalid), undefined);
+});
+
+test("board --line scopes running agents to -w and keeps the test queue global", () => {
+  const { root, env } = sandbox();
+  const first = join(root, "first"), second = join(root, "second"), state = join(env.XDG_STATE_HOME, "orq");
+  const agents = join(state, "agents"), queue = join(state, "locks", "verify");
+  mkdirSync(agents, { recursive: true });
+  mkdirSync(queue, { recursive: true });
+  for (const [name, ws] of [["first", first], ["second", second]]) {
+    const prefix = join(ws, ".orquestra", "DEMO-1", "worker");
+    writeFileSync(join(agents, `${name}.json`), JSON.stringify({ prefix, pid: process.pid, at: new Date().toISOString() }));
+  }
+  writeFileSync(join(queue, "wait.json"), JSON.stringify({ pid: process.pid, label: "test", at: Date.now(), held: false }));
+  for (const [count, args] of [[1, ["-w", first]], [1, ["-w", second]], [2, ["-w", first, "-w", second]], [2, []]] as const) {
+    const r = spawnSync(process.execPath, [CLI, "board", "--line", ...args], { env, cwd: root, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout.trim(), `q 1 · run ${count} · -`);
+  }
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("merge is deep, key by key", () => {
@@ -296,7 +426,7 @@ console.log(/--head work\\/plane-merged .*--state merged/.test(a) ? '[{"number":
 `); (env as Record<string, string | undefined>).ORQ_GH = gh;
   const listed = run("gc", "-w", ws, "--json"); assert.equal(listed.status, 0, `stdout=${listed.stdout} stderr=${listed.stderr} signal=${listed.signal}`);
   assert.ok(listed.stdout.trim(), `gc produced no rows: ${listed.stderr} signal=${listed.signal}`);
-  const rows = JSON.parse(listed.stdout) as { branch: string; verdict: string; reason: string }[];
+  const rows = (JSON.parse(listed.stdout) as { worktrees: { branch: string; verdict: string; reason: string }[] }).worktrees;
   const byId = (id: string) => rows.find((r) => r.branch.endsWith(id))!;
   assert.equal(byId("dirty").verdict, "KEEP"); assert.equal(byId("unpushed").verdict, "KEEP");
   assert.equal(byId("squash").verdict, "REMOVABLE"); assert.match(byId("squash").reason, /base/);
@@ -317,12 +447,12 @@ console.log(/--head work\\/plane-merged .*--state merged/.test(a) ? '[{"number":
   try {
     if (child) {
       const preview = run("gc", "-w", ws, "--json");
-      assert.match((JSON.parse(preview.stdout) as { branch: string; reason: string }[]).find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
+      assert.match((JSON.parse(preview.stdout) as { worktrees: { branch: string; reason: string }[] }).worktrees.find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
     }
     const removed = run("gc", "-w", ws, "--yes", "--json"); assert.equal(removed.status, 0, removed.stderr);
     if (child) {
       if (child.exitCode === null && child.signalCode === null) await new Promise<void>((resolve) => child!.once("exit", () => resolve()));
-      assert.match((JSON.parse(removed.stdout) as { branch: string; reason: string }[]).find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
+      assert.match((JSON.parse(removed.stdout) as { worktrees: { branch: string; reason: string }[] }).worktrees.find((r) => r.branch === squash.branch)!.reason, new RegExp(String(child.pid)));
     }
     assert.equal(existsSync(squash.path), false); assert.equal(existsSync(merged.path), false);
     assert.equal(git(repo, "branch", "--list", squash.branch), ""); assert.equal(git(repo, "branch", "--list", merged.branch), "");
@@ -370,6 +500,136 @@ test("gc: prunes agent state files of finished/dead runs older than --days, keep
   assert.equal(existsSync(join(st, "old-ok.json")), true, "dry run removes nothing");
   assert.equal(run("gc", "-w", ws, "--days", "14", "--yes").status, 0);
   assert.deepEqual(readdirSync(st).sort(), ["elsewhere.json", "old-live.json", "recent-ok.json"]);
+});
+
+test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent ones, and orq stats survives the round trip (#58)", async () => {
+  const { collectRuns, rows: statsRows, secondReviewerStats } = await import("./stats.js");
+  const { root, run } = sandbox(), ws = join(root, "ws"), orq = join(ws, ".orquestra"), st = join(root, "state", "orq", "agents");
+  const old = new Date(Date.now() - 100 * 86400_000);
+  mkdirSync(ws, { recursive: true }); mkdirSync(st, { recursive: true });
+  const mkIssue = (id: string) => { const d = join(orq, id); mkdirSync(d, { recursive: true }); return d; };
+
+  // ARCH-1: idle long enough to archive — an approved impl/review pair, a review2 that catches a blocker the first missed,
+  // a fix round, and a verify run (excluded from history on either side of the archive).
+  const arch = mkIssue("ARCH-1");
+  const writeRun = (name: string, out: string, extra: Record<string, string> = {}) => {
+    writeFileSync(join(arch, `${name}.run.sh`), "#!/bin/sh\nclaude -p\n");
+    writeFileSync(join(arch, `${name}.done`), "status=ok rc=0\n");
+    writeFileSync(join(arch, `${name}.out.md`), out);
+    writeFileSync(join(arch, `${name}.job.json`), JSON.stringify({ agent: "claude", argv: ["claude", "-p"] }));
+    if (extra.diff !== undefined) writeFileSync(join(arch, `${name}.diff`), extra.diff);
+    if (extra.pick !== undefined) writeFileSync(join(arch, `${name}.pick`), extra.pick);
+    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`, `${name}.diff`, `${name}.pick`])
+      if (existsSync(join(arch, f))) utimesSync(join(arch, f), old, old);
+  };
+  writeRun("impl-repo", "ok\n");
+  writeRun("review-repo", "**APPROVED**\n", { pick: "-a claude -m m --level medium\n", diff: "+a\n" });
+  writeRun("review2-repo", "- [blocker] bug in src/x.ts\n");
+  writeRun("fix-repo-1", "ok\n");
+  writeFileSync(join(arch, "verify-repo.run.sh"), "#!/bin/sh\nherdr-verify\n"); writeFileSync(join(arch, "verify-repo.done"), "status=ok rc=0\n");
+  utimesSync(join(arch, "verify-repo.run.sh"), old, old); utimesSync(join(arch, "verify-repo.done"), old, old);
+  const archFiles = readdirSync(arch).sort();
+
+  // CLAIMED-1: idle files, but an alive owner.
+  const claimed = mkIssue("CLAIMED-1");
+  writeFileSync(join(claimed, "owner"), `pane=c1 kind=id account=a at=${new Date().toISOString()}\n`);
+  utimesSync(join(claimed, "owner"), old, old);
+
+  // LIVE-1: a live agent (this test process).
+  const live = mkIssue("LIVE-1");
+  writeFileSync(join(live, "impl.pane"), "p"); utimesSync(join(live, "impl.pane"), old, old);
+  mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, "a.json"), JSON.stringify({ prefix: join(orq, "LIVE-1", "impl"), pid: process.pid, status: "running", at: new Date().toISOString() }));
+
+  // RECENT-1: no owner/worktree/agent, but touched just now.
+  mkIssue("RECENT-1");
+  writeFileSync(join(orq, "RECENT-1", "impl.pane"), "p");
+
+  // An ad-hoc folder: never an issue, never touched regardless of age.
+  const notes = join(orq, "scratch-notes"); mkdirSync(notes, { recursive: true });
+  writeFileSync(join(notes, "todo.txt"), "x\n"); utimesSync(join(notes, "todo.txt"), old, old);
+
+  const dry = run("gc", "-w", ws, "--json");
+  assert.equal(dry.status, 0, dry.stderr);
+  const archiveRow = (out: string, id: string) => (JSON.parse(out) as { archive: { issue: string; verdict: string; reason: string }[] }).archive.find((r) => r.issue === id)!;
+  assert.equal(archiveRow(dry.stdout, "ARCH-1").verdict, "ARCHIVABLE");
+  assert.equal(archiveRow(dry.stdout, "CLAIMED-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "CLAIMED-1").reason, /live owner/);
+  assert.equal(archiveRow(dry.stdout, "LIVE-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "LIVE-1").reason, /child agent/);
+  assert.equal(archiveRow(dry.stdout, "RECENT-1").verdict, "KEEP"); assert.match(archiveRow(dry.stdout, "RECENT-1").reason, /activity/);
+  assert.equal(archiveRow(dry.stdout, "scratch-notes").verdict, "NOT AN ISSUE");
+  assert.equal(existsSync(arch), true, "dry run must not remove anything");
+  assert.equal(existsSync(join(orq, ".archive")), false);
+
+  const beforeRuns = collectRuns(ws, 36500), beforeRows = statsRows(beforeRuns), beforeSecond = secondReviewerStats(ws, beforeRuns);
+  assert.ok(beforeSecond.pairs >= 1, "fixture must exercise the second-reviewer pairing");
+
+  const applied = run("gc", "-w", ws, "--yes", "--json");
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.match(archiveRow(applied.stdout, "ARCH-1").reason, /archived/);
+  assert.equal(existsSync(arch), false);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), true);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.json")), true);
+  for (const id of ["CLAIMED-1", "LIVE-1", "RECENT-1"]) assert.equal(existsSync(join(orq, id)), true);
+  assert.equal(existsSync(notes), true);
+
+  const afterRuns = collectRuns(ws, 36500);
+  assert.deepEqual(statsRows(afterRuns), beforeRows);
+  assert.deepEqual(secondReviewerStats(ws, afterRuns), beforeSecond);
+
+  // restore via `orq gc --restore` (case-insensitive), byte-identical file list.
+  const restored = run("gc", "-w", ws, "--restore", "arch-1");
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.deepEqual(readdirSync(arch).sort(), archFiles);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), false);
+  assert.equal(existsSync(join(orq, ".archive", "ARCH-1.json")), false);
+
+  // re-archive (mtimes survived the round trip, so it is idle again), then restore with a plain tar instead.
+  assert.equal(run("gc", "-w", ws, "--yes").status, 0);
+  assert.equal(existsSync(arch), false);
+  const plain = spawnSync("tar", ["-xzf", join(orq, ".archive", "ARCH-1.tar.gz"), "-C", orq], { encoding: "utf8" });
+  assert.equal(plain.status, 0, plain.stderr);
+  assert.deepEqual(readdirSync(arch).sort(), archFiles);
+
+  // orq rounds on a still-archived issue (the leftover summary from the plain tar restore) hints at --restore.
+  rmSync(arch, { recursive: true, force: true }); // undo the plain-tar restore to exercise the archived path again
+  const noRounds = run("rounds", "ARCH-1", "-w", ws);
+  assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
+});
+
+test("stats: an archived second-reviewer pair outside the days window stays excluded, matching the live result (#58)", async () => {
+  const { collectRuns, secondReviewerStats, buildArchiveSummary, ARCHIVE_DIR } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-archive-pairs-")), d = join(ws, ".orquestra", "SEC-1");
+  mkdirSync(d, { recursive: true });
+  const old = new Date(Date.now() - 100 * 86400_000), recent = new Date();
+  const writeRun = (name: string, out: string, at: Date, extra: Record<string, string> = {}) => {
+    writeFileSync(join(d, `${name}.run.sh`), "#!/bin/sh\nclaude -p\n");
+    writeFileSync(join(d, `${name}.done`), "status=ok rc=0\n");
+    writeFileSync(join(d, `${name}.out.md`), out);
+    writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "claude", argv: ["claude", "-p"] }));
+    if (extra.diff !== undefined) writeFileSync(join(d, `${name}.diff`), extra.diff);
+    if (extra.pick !== undefined) writeFileSync(join(d, `${name}.pick`), extra.pick);
+    for (const f of [`${name}.run.sh`, `${name}.done`, `${name}.out.md`, `${name}.job.json`, `${name}.diff`, `${name}.pick`])
+      if (existsSync(join(d, f))) utimesSync(join(d, f), at, at);
+  };
+  // An old review/review2 pair, outside a short days window, plus a recent, unrelated run in the same issue.
+  writeRun("review-repo", "**APPROVED**\n", old, { pick: "-a claude -m m --level medium\n", diff: "+a\n" });
+  writeRun("review2-repo", "- [blocker] bug in src/x.ts\n", old);
+  writeRun("impl-repo", "ok\n", recent);
+  try {
+    const shortDays = 7;
+    const liveRuns = collectRuns(ws, shortDays), liveSecond = secondReviewerStats(ws, liveRuns);
+    assert.equal(liveSecond.pairs, 0, "the old pair must already be out of a short window live");
+
+    // Archive the folder the way `orq gc` does: freeze the summary, then remove the directory.
+    const summary = buildArchiveSummary(ws, "SEC-1", 2);
+    mkdirSync(join(ws, ".orquestra", ARCHIVE_DIR), { recursive: true });
+    writeFileSync(join(ws, ".orquestra", ARCHIVE_DIR, "SEC-1.json"), JSON.stringify(summary));
+    rmSync(d, { recursive: true, force: true });
+
+    const archivedRuns = collectRuns(ws, shortDays), archivedSecond = secondReviewerStats(ws, archivedRuns);
+    assert.deepEqual(archivedSecond, liveSecond);
+    assert.equal(archivedSecond.pairs, 0, "an old pair whose runs fell outside the days window must stay excluded after archiving");
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
 test("ci: aggregateChecks and parsePrStatus are pure (no gh, no PR, or a failure all read as none)", async () => {
@@ -1423,6 +1683,144 @@ esac
   const from = spawnSync(process.execPath, [CLI, "claim", "-w", root, "--from", "orq-cms"], { env: testEnv, encoding: "utf8" });
   assert.equal(from.status, 0, from.stdout + from.stderr);
   assert.match(from.stdout, /X-1 "emp: orq-cms" \(alive\)/);
+});
+
+test("orq issue: new, show, comment, state, list and relate with no tracker", () => {
+  const { root, run } = sandbox();
+  const first = run("issue", "new", "-w", root, "--description", "do the thing", "--acceptance", "it works", "First issue");
+  assert.equal(first.status, 0, first.stderr);
+  assert.equal(first.stdout.trim(), "LOCAL-1");
+  const second = run("issue", "new", "-w", root, "Second issue");
+  assert.equal(second.stdout.trim(), "LOCAL-2", "sequential ids, not reused");
+
+  const issueMd = readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8");
+  assert.match(issueMd, /^---\nid: LOCAL-1\ntitle: First issue\nstate: Backlog\ncreated: .*\n---\n\n## Description\ndo the thing\n\n## Acceptance criteria\nit works\n$/);
+
+  const shown = run("issue", "show", "-w", root, "LOCAL-1");
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.match(shown.stdout, /title: First issue/);
+  assert.match(shown.stdout, /## Log/);
+  assert.match(shown.stdout, /— .+\ncreated/);
+
+  assert.equal(run("issue", "comment", "-w", root, "LOCAL-1", "looking into it").status, 0);
+  const log = readFileSync(join(root, ".orquestra", "LOCAL-1", "log.md"), "utf8");
+  assert.match(log, /looking into it/);
+  assert.equal((log.match(/^## /gm) ?? []).length, 2, "created + the new comment, appended");
+
+  const state = run("issue", "state", "-w", root, "LOCAL-1", "In Progress");
+  assert.equal(state.status, 0, state.stderr);
+  assert.match(state.stdout, /LOCAL-1: Backlog → In Progress/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /state: In Progress/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "log.md"), "utf8"), /state: Backlog → In Progress/);
+  assert.match(run("issue", "state", "-w", root, "LOCAL-1", "In Progress").stdout, /already In Progress/);
+
+  const badState = run("issue", "state", "-w", root, "LOCAL-1", "Nope");
+  assert.notEqual(badState.status, 0);
+  assert.match(badState.stderr, /invalid state/);
+
+  const unknown = run("issue", "show", "-w", root, "LOCAL-404");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown issue/);
+
+  const list = run("issue", "list", "-w", root);
+  assert.equal(list.status, 0, list.stderr);
+  assert.equal(list.stdout.trim().split("\n").length, 2);
+  assert.match(list.stdout, /LOCAL-1\tIn Progress\tFirst issue/);
+  assert.match(list.stdout, /LOCAL-2\tBacklog\tSecond issue/);
+
+  const filtered = run("issue", "list", "-w", root, "--state", "backlog");
+  assert.match(filtered.stdout, /LOCAL-2/);
+  assert.doesNotMatch(filtered.stdout, /LOCAL-1/);
+
+  const related = run("issue", "relate", "-w", root, "LOCAL-1", "LOCAL-2");
+  assert.equal(related.status, 0, related.stderr);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /relates: \[LOCAL-2\]/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/, "relate is symmetric for issues that exist locally");
+});
+
+test("orq issue new: sequential ids survive concurrent calls (lock-serialized, no duplicates)", async () => {
+  const { root, env } = sandbox();
+  const calls = Array.from({ length: 6 }, (_, i) => new Promise<string>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "new", "-w", root, `Issue ${i}`], { env });
+    let out = "";
+    kid.stdout.on("data", (d: Buffer) => { out += d.toString("utf8"); });
+    kid.on("close", (code) => (code === 0 ? res(out.trim()) : rej(new Error(`exit ${code}`))));
+  }));
+  const ids = await Promise.all(calls);
+  assert.equal(new Set(ids).size, 6, "no duplicate ids under concurrency");
+  assert.deepEqual([...ids].sort(), ["LOCAL-1", "LOCAL-2", "LOCAL-3", "LOCAL-4", "LOCAL-5", "LOCAL-6"]);
+});
+
+test("orq issue comment: concurrent comments on the same issue are both appended (no read-modify-write race)", async () => {
+  const { root, env } = sandbox();
+  const id = spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "Issue"], { env, encoding: "utf8" }).stdout.trim();
+  const say = (text: string) => new Promise<void>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "comment", "-w", root, id, text], { env });
+    kid.on("close", (code) => (code === 0 ? res() : rej(new Error(`exit ${code}`))));
+  });
+  await Promise.all([say("comment A"), say("comment B")]);
+  const log = readFileSync(join(root, ".orquestra", id, "log.md"), "utf8");
+  assert.match(log, /comment A/);
+  assert.match(log, /comment B/);
+  assert.equal((log.match(/^## /gm) ?? []).length, 3, "created + both comments, none lost to a lost write");
+});
+
+test("orq issue new: a title with embedded newlines can't inject frontmatter fields", () => {
+  const { root, run } = sandbox();
+  const r = run("issue", "new", "-w", root, "Evil\nstate: Done\ntitle: pwned");
+  assert.equal(r.status, 0, r.stderr);
+  const md = readFileSync(join(root, ".orquestra", r.stdout.trim(), "issue.md"), "utf8");
+  assert.equal((md.match(/^state: /gm) ?? []).length, 1, "only one state: line in the frontmatter");
+  assert.match(md, /^state: Backlog$/m);
+  assert.doesNotMatch(md, /^title: pwned$/m);
+});
+
+test("orq issue: ids and --parent are validated as a safe path segment (no path traversal)", () => {
+  const { root, run } = sandbox();
+  run("issue", "new", "-w", root, "First"); // LOCAL-1
+
+  for (const bad of [["show", "../outside"], ["comment", "../outside", "hi"], ["state", "../outside", "Todo"]]) {
+    const r = run("issue", ...bad, "-w", root);
+    assert.equal(r.status, 2, bad.join(" "));
+    assert.match(r.stderr, /invalid issue id/);
+  }
+
+  const badRelateOther = run("issue", "relate", "-w", root, "LOCAL-1", "../outside");
+  assert.equal(badRelateOther.status, 2);
+  assert.match(badRelateOther.stderr, /invalid issue id/);
+  assert.equal(existsSync(join(root, ".orquestra", "LOCAL-1", "issue.md")) && readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8").includes("relates:"), false,
+    "the rejected relate never touched LOCAL-1 either");
+  assert.equal(existsSync(join(dirname(root), "outside")), false, "nothing was created outside the workspace");
+
+  const badRelateId = run("issue", "relate", "-w", root, "../outside", "LOCAL-1");
+  assert.equal(badRelateId.status, 2);
+
+  const badParent = run("issue", "new", "-w", root, "--parent", "../outside", "Second");
+  assert.equal(badParent.status, 2);
+  assert.match(badParent.stderr, /invalid issue id/);
+});
+
+test("orq issue new: an unsafe tracker.id_prefix is rejected instead of escaping .orquestra", () => {
+  const { root, run } = sandbox();
+  mkdirSync(join(root, ".orq"), { recursive: true });
+  writeFileSync(join(root, ".orq", "workspace.toml"), '[tracker]\nid_prefix = "../evil"\n');
+  const r = run("issue", "new", "-w", root, "Title");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /invalid tracker\.id_prefix/);
+});
+
+test("orq issue relate: concurrent calls in opposite order don't deadlock (locks taken in a sorted, stable order)", async () => {
+  const { root, env } = sandbox();
+  spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "First"], { env }); // LOCAL-1
+  spawnSync(process.execPath, [CLI, "issue", "new", "-w", root, "Second"], { env }); // LOCAL-2
+  const relate = (a: string, b: string) => new Promise<void>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "issue", "relate", "-w", root, a, b], { env });
+    const timer = setTimeout(() => rej(new Error("timed out: possible deadlock")), 10_000);
+    kid.on("close", (code) => { clearTimeout(timer); code === 0 ? res() : rej(new Error(`exit ${code}`)); });
+  });
+  await Promise.all([relate("LOCAL-1", "LOCAL-2"), relate("LOCAL-2", "LOCAL-1")]);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-1", "issue.md"), "utf8"), /relates: \[LOCAL-2\]/);
+  assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/);
 });
 
 test("ownerAlive: a herdr timeout reads as alive (indeterminate), never the same as a clean 'not found'", async () => {
@@ -3179,9 +3577,60 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
     "No blocking findings.", "Nenhum bloqueante.", "- [suggestion] src/a.ts:3 rename x", "1. **Bloqueante** — src/b.ts:9 falta checagem"])
     assert.equal(hasVerdict(ok), true, ok);
   assert.equal(hasVerdict("The approach is not approved by me yet, still reading"), false); // "approved" mid-sentence is not a verdict
+  assert.equal(hasVerdict("NOT RESOLVED anywhere in prose"), false);
+  for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
+  const reviewFixture = `## Prior findings
+
+1. **RESOLVED** — appendLog now uses appendFileSync.
+2. **RESOLVED** — another fix.
+
+## Fix diff
+
+No new blocker or suggestion found in the fix diff.
+
+## Outside the fix diff
+
+**[blocker] \`src/commands/setup.ts:125\`** — workspace setup has a regression.`;
+  const fixtureFindings = parseFindings(reviewFixture, 0);
+  assert.equal(hasVerdict(reviewFixture), true);
+  assert.equal(fixtureFindings.length, 1);
+  assert.equal(fixtureFindings[0].severity, "blocker");
+  assert.equal(fixtureFindings[0].file, "src/commands/setup.ts");
+  assert.equal(parseFindings("1. **NOT RESOLVED** — src/a.ts:10 still broken", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVED** — src/a.ts:10 fixed", 1).length, 0);
+  assert.equal(parseFindings("1. **NÃO RESOLVIDO** — src/a.ts:10 ainda falha", 1)[0].severity, "blocker");
+  assert.equal(parseFindings("1. **RESOLVIDO** — src/a.ts:10 corrigido", 1).length, 0);
+  assert.equal(parseFindings("The blocker from round 1 is resolved", 1).length, 0);
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
+});
+
+test("rounds: an all-resolved review is a verdict with no findings (#247)", () => {
+  for (const label of ["RESOLVED", "RESOLVIDO"]) {
+    for (const review of [`1. **${label}** — foo\n2. **${label}** — bar`, `  **${label}** — foo`]) {
+      assert.equal(hasVerdict(review), true);
+      assert.deepEqual(parseFindings(review, 1), []);
+    }
+  }
+  assert.equal(hasVerdict("The blocker from round 1 is resolved"), false);
+  assert.equal(hasVerdict("- The blocker is **RESOLVED**"), false);
+});
+
+test("rounds: an approved review can quote severity tag syntax without adding findings (#247)", () => {
+  const approved = readFileSync(new URL("../src/fixtures/fixture-approved-review.md", import.meta.url), "utf8");
+  assert.deepEqual(parseFindings(approved, 0), []);
+  assert.equal(hasVerdict(approved), true);
+  assert.deepEqual(parseFindings("- Use **[blocker] file:line** for a finding.\n**[blocker]** is the tag format.", 0), []);
+});
+
+test("rounds: unresolved items use the same link targets as tagged findings (#247)", () => {
+  const detail = "[src/a.ts:12](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  const linked = "[source](https://github.com/o/r/blob/abc/src/a.ts#L12) still fails";
+  for (const label of ["NOT RESOLVED", "NÃO RESOLVIDO"]) {
+    assert.equal(parseFindings(`1. **${label}** — ${detail}`, 1)[0].file, "src/a.ts");
+    assert.deepEqual(parseFindings(`1. **${label}** — ${linked}`, 1), parseFindings(`1. [blocker] ${linked}`, 1));
+  }
 });
 
 test("rounds: findings parse from tagged list items and match by file + word overlap", () => {
@@ -3294,7 +3743,9 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.match(p, /src\/a\.ts missing null check/);
   assert.match(p, /--- fix-1\.md ---\n1\. missing null check/);
   assert.match(p, /characters trimmed/);
-  assert.match(p, /RECOMMENDATION: <continue \| split \| change-implementer \| ask-user>/);
+  assert.match(p, /RECOMMENDATION: <continue \| refix \| approve \| change-reviewer \| change-implementer \| split \| ask-user>/);
+  assert.doesNotMatch(p, /recommend split, not continue/);
+  assert.match(p, /never a reason to split/);
   assert.ok(p.length < 6000);
   assert.equal(trim("abc", 10), "abc");
   assert.match(buildPrompt(x, [], []), /no fix or review files/);
@@ -3303,6 +3754,10 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.match(fp, /already split into these fronts/);
   assert.equal(recommendation("why\n**RECOMMENDATION:** split - too big"), "RECOMMENDATION: split - too big");
   assert.equal(recommendation("nothing"), undefined);
+  assert.equal(recommendationWord("x\nRECOMMENDATION: change-reviewer - misreads"), "change-reviewer");
+  assert.equal(recommendationWord("RECOMMENDATION: refix - symptoms"), "refix");
+  assert.equal(instruction("INSTRUCTION: **fix h-9 in every Button**\nRECOMMENDATION: refix - x"), "fix h-9 in every Button");
+  assert.equal(instruction("RECOMMENDATION: continue - x"), undefined);
 });
 
 test("diagnose: -F gate needs diagnosis-<rounds>.md not older than the latest fix/review", () => {
@@ -3337,6 +3792,40 @@ test("orq agent -R -F: past max_rounds needs a fresh diagnosis; -F -F skips the 
   writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: split - big");
   r = go("-F");
   assert.match(r.stderr, /no prompt file/);
+});
+
+test("orq agent -R -F: on_max_rounds = diagnose goes on alone only on continue, and never past max_rounds_hard", () => {
+  const { root, env } = sandbox();
+  mkdirSync(join(root, "cfg", "orq"), { recursive: true });
+  writeFileSync(join(root, "cfg", "orq", "config.toml"), '[policy]\nmax_rounds = 1\non_max_rounds = "diagnose"\nmax_rounds_hard = 2\n');
+  const d = join(root, ".orquestra", "ABC-3");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, ".rounds-S1"), "1");
+  writeFileSync(join(d, "fix-1.md"), "x");
+  const go = (...extra: string[]) => spawnSync(process.execPath, [CLI, "agent", "-a", "claude", "-t", "t", "-d", root, "-o", join(d, "fix2"), "-R", "S1", ...extra, "--", join(root, "p.md")],
+    { env, cwd: root, encoding: "utf8" });
+  let r = go();
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /no need to ask/);
+  writeFileSync(join(d, "diagnosis-1.md"), "**RECOMMENDATION: split** - too big");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /recommends split/);
+  writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: approve - only follow-ups left");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /recommends approve/);
+  writeFileSync(join(d, "diagnosis-1.md"), "INSTRUCTION: fix every caller\nRECOMMENDATION: refix - symptoms");
+  assert.match(go("-F").stderr, /no prompt file/);
+  writeFileSync(join(d, ".rounds-S1"), "1");
+  writeFileSync(join(d, "diagnosis-1.md"), "RECOMMENDATION: continue - one item left");
+  r = go("-F"); // past the gate: stops later, at the missing prompt file
+  assert.match(r.stderr, /no prompt file/);
+  writeFileSync(join(d, ".rounds-S1"), "2");
+  r = go("-F");
+  assert.equal(r.status, 4);
+  assert.match(r.stderr, /hard round limit/);
+  assert.match(go("-F", "-F").stderr, /no prompt file/);
 });
 
 test("orq rounds --diagnose: ok needs no diagnosis; the latest recommendation shows in the text output", () => {
@@ -4186,6 +4675,32 @@ test("agent: refuses a review while another review of the same repo in the issue
 
 const agyStream = (events: object[], stderr: string[] = []) => [...events.map((e) => JSON.stringify(e)), ...stderr].join("\n");
 
+test("claude: ReportFindings are included before the final answer and parsed by rounds", () => {
+  const event = (findings: object[]) => ({ type: "assistant", message: { content: [{ type: "tool_use", id: "toolu_1", name: "ReportFindings", input: { findings } }] } });
+  const finish = { type: "result", result: "VERDICT: CHANGES_REQUESTED" };
+  const log = [event([
+    { file: "CHANGELOG.md", line: 12, severity: "important", category: "docs", short_summary: "brief", summary: "The entry is missing.", failure_scenario: "Users cannot discover the change." },
+    { file: "src/agent.ts", severity: "nit", summary: "Consider a clearer name.", failure_scenario: "Readers may need extra time." },
+  ]), finish].map((x) => JSON.stringify(x)).join("\n");
+  const answer = FORMATS.claude.finish(log, "").answer ?? "";
+  assert.match(answer, /^1\. \[blocker\] CHANGELOG\.md:12 — The entry is missing\. Failure: Users cannot discover the change\./);
+  assert.match(answer, /2\. \[suggestion\] src\/agent\.ts — Consider a clearer name\./);
+  assert.match(answer, /\n\nVERDICT: CHANGES_REQUESTED$/);
+  assert.deepEqual(parseFindings(answer, 0).map((f) => f.severity), ["blocker", "suggestion"]);
+});
+
+test("claude: only the last ReportFindings call is included, and no call keeps the answer unchanged", () => {
+  const call = (file: string) => ({ type: "assistant", message: { content: [{ type: "tool_use", name: "ReportFindings", input: { findings: [{ file, summary: "Finding", failure_scenario: "Failure" }] } }] } });
+  const result = { type: "result", result: "VERDICT: CHANGES_REQUESTED" };
+  const stream = (events: object[]) => events.map((x) => JSON.stringify(x)).join("\n");
+  const answer = FORMATS.claude.finish(stream([call("old.ts"), call("new.ts"), result]), "").answer;
+  assert.match(answer ?? "", /new\.ts/);
+  assert.doesNotMatch(answer ?? "", /old\.ts/);
+  assert.equal(FORMATS.claude.finish(stream([result]), "").answer, "VERDICT: CHANGES_REQUESTED");
+  const empty = { type: "assistant", message: { content: [{ type: "tool_use", name: "ReportFindings", input: { findings: [] } }] } };
+  assert.equal(FORMATS.claude.finish(stream([empty, result]), "").answer, "VERDICT: CHANGES_REQUESTED");
+});
+
 test("antigravity: denied commands with an empty response keep the partial text, list the denied commands and the session", () => {
   const log = agyStream([
     { event: "step_update", step_update: { step_type: "agent_response", step_id: 1, text_delta: "Edited the file, " } },
@@ -4432,7 +4947,7 @@ test("stats: weighted row median uses only runs with a split", async () => {
   const { rows } = await import("./stats.js");
   const run = (name: string, newTok: number, split?: { input: number; cache_write: number; cache_read: number; output: number; reasoning: number }) => ({
     issue: "X-1", name, agent: "claude", model: "m", role: "impl", ok: true, secs: 1, timed: true,
-    new: newTok, tot: newTok, repo: "x", at: 1, split,
+    new: newTok, tot: newTok, repo: "x", at: 1, start: 1, split,
   });
   const rs = [run("impl-a", 10, { input: 10, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }),
     run("impl-b", 30, { input: 30, cache_write: 0, cache_read: 0, output: 0, reasoning: 0 }), run("impl-c", 9000)];

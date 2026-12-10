@@ -73,6 +73,9 @@ reset_grace_min = 15                     # toda janela acima do gatilho renova d
 branch_prefix = ""                      # branches de issues: vazio por padrão; ex. "me/" → me/abc-123
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Nome de branch/worktree → ID da issue, para `orq gc` e `orq ci` — padrão mostrado; regex, grupo nomeado `issue` (senão o grupo 1)
 
+[gc]
+retention_days = 60                      # orq gc: uma pasta de issue sem claim, worktree ou agente ativo, intocada por esse número de dias, é arquivada (--yes)
+
 [policy]
 child_mcp = []                           # nomes de servidores MCP permitidos nos filhos; agentes embutidos desativam os demais configurados
 quota_week = 95                          # ≥ 95% of the week → agent out
@@ -80,6 +83,10 @@ quota_5h = { simple = 90, medium = 85, heavy = 80 }  # same for the 5h window, b
 review_retry = 1                         # review headless que termina sem veredito é refeita esse tanto de vezes por outro revisor, no mesmo prefixo (0 = desliga)
 review_fail_streak = 2                   # revisor (agente + modelo) cujas últimas N reviews falharam sai do `orq pick review`
 review_fail_hours = 24                   # … contando só as reviews das últimas N horas, a não ser que ninguém mais possa revisar
+max_rounds = 2                           # rodadas de revisão por sessão do implementador antes do limite
+on_max_rounds = "ask"                    # ask: para e chama o usuário | diagnose: roda o watchdog e segue sozinho só com RECOMMENDATION continue, refix ou change-reviewer
+max_rounds_hard = 4                      # com "diagnose": além desse número de rodadas só o usuário segue (-F -F)
+auto_pr = "ask"                          # ask: PR só quando o usuário pede | draft | ready: o conductor faz push e abre o PR quando o gate passa
 # [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25
 [policy.review]
 rule = "other-vendor"                    # regra entre fornecedores; configs antigas com `policy.review = "any"` continuam funcionando

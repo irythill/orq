@@ -81,7 +81,7 @@ Mais sobre conductors, várias issues ao mesmo tempo, avisos e limpeza: [docs/pt
 | `orq pick <papel> --explain` | Qual agente pegaria um papel, e por quê |
 | `orq stats` | Placar por agente e modelo |
 | `orq quota` | Cota por agente e conta |
-| `orq gc` | Remove as worktrees de issues já mergeadas |
+| `orq gc` | Remove as worktrees de issues já mergeadas e arquiva pastas de issue ociosas |
 | `orq config` | Mostra a configuração combinada |
 
 Todos os comandos e flags: [docs/pt-BR/commands.md](docs/pt-BR/commands.md).
@@ -101,7 +101,7 @@ Todos os comandos e flags: [docs/pt-BR/commands.md](docs/pt-BR/commands.md).
 - [Uso diário](docs/pt-BR/daily-use.md): conductors, o painel, avisos, várias issues ao mesmo tempo
 - [Comandos](docs/pt-BR/commands.md): referência completa
 - [Detalhes da instalação](docs/pt-BR/install.md): autocompletar, limite de memória, `install.sh`
-- [herdr](docs/pt-BR/herdr.md) · [Plane](docs/pt-BR/plane.md) · [Várias contas do Claude](docs/pt-BR/claude-accounts.md) · [Omarchy](docs/pt-BR/omarchy.md)
+- [Trackers](docs/pt-BR/trackers.md) (ainda sem tracker? o `orq issue` não precisa de MCP) · [herdr](docs/pt-BR/herdr.md) · [Plane](docs/pt-BR/plane.md) · [Várias contas do Claude](docs/pt-BR/claude-accounts.md) · [Omarchy](docs/pt-BR/omarchy.md)
 - [Problemas conhecidos](docs/pt-BR/troubleshooting.md) · [Roadmap](docs/pt-BR/portability.md) · [Estudo de caso](docs/pt-BR/case-study.md)
 - [CHANGELOG](CHANGELOG.pt-BR.md) · [CONTRIBUTING](CONTRIBUTING.md) · `examples/`: configurações reais para copiar
 

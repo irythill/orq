@@ -6,7 +6,9 @@ import { dirname, join } from "node:path";
 import { countRounds, frontMerged, frontOfReview, type Metrics, type Reason } from "./rounds.js";
 
 export const DIAG_CAP = 24000; // characters of fix/review text put in the prompt
-export const RECOMMENDATIONS = ["continue", "split", "change-implementer", "ask-user"] as const;
+export const RECOMMENDATIONS = ["continue", "refix", "approve", "change-reviewer", "change-implementer", "split", "ask-user"] as const;
+/** Recommendations under which `policy.on_max_rounds = "diagnose"` lets `orq agent -R -F` go on without the user. */
+export const AUTO_GO = ["continue", "refix", "change-reviewer"];
 export interface Doc { name: string; text: string }
 export interface FileTime { name: string; mtimeMs: number }
 
@@ -33,9 +35,9 @@ export function buildPrompt(x: Metrics, fixes: Doc[], reviews: Doc[], cap = DIAG
   const docs = [...fixes, ...reviews], each = docs.length ? Math.max(1500, Math.floor(cap / docs.length)) : 0;
   const block = (d: Doc) => `--- ${d.name} ---\n${trim(d.text.trim(), each)}\n--- end of ${d.name} ---`;
   return [
-    `You are an independent watchdog for issue ${x.issue}. An implementer agent and a reviewer agent have been going back and forth`,
-    `and the review/fix loop is not converging (alert: ${x.level}). Diagnose WHY. You are advisory only: do not edit, create or run anything;`,
-    `answer from the material below.`,
+    `You are an independent watchdog for issue ${x.issue}. The review/fix loop reached its round limit (alert: ${x.level}).`,
+    `Decide the cheapest next step that gets this branch merged with no real defect left, and say why from the material below.`,
+    `You are advisory only: do not edit, create or run anything.`,
     ``,
     `## Metrics`,
     `- fix rounds: ${x.rounds} (policy.max_rounds = ${x.max}); total time ${mins(x.secs)}; ${x.findings} finding(s) across reviews`,
@@ -49,16 +51,23 @@ export function buildPrompt(x: Metrics, fixes: Doc[], reviews: Doc[], cap = DIAG
     ] : []),
     ``,
     `## What to decide`,
-    `Look for the real cause, for example: reviewer and implementer disagree about the requirement or the style; the scope is too big for one`,
-    `branch; a flaky or environment-dependent test; an ambiguous spec or acceptance criterion; fixes that fix the symptom of each review and`,
-    `introduce the next one; a reviewer that keeps raising new things instead of checking the previous ones (re-reading the whole branch every
-round: findings outside the fix diff don't make a round, they go to a follow-up list — recommend split, not continue).`,
+    `First check where the loop actually is: which blockers are still open, and whether each one is inside the latest fix diff or`,
+    `an item marked NOT RESOLVED. A finding outside the fix diff does not open a round by itself (it goes to a follow-up list), so`,
+    `it is never a reason to split. Common causes: fixes that patch the reported instance and miss the same pattern elsewhere;`,
+    `a reviewer raising new things or reopening decided ones instead of checking the previous items; an environment problem`,
+    `(out of memory, a flaky test, a run that ended without its hook); requirement or style disagreement; an ambiguous spec;`,
+    `a scope that really is too big for one branch.`,
     ``,
     `## Answer format`,
-    `A short diagnosis (at most 15 lines): the cause, with the evidence (which round, which file or finding). Then, as the LAST line, exactly:`,
+    `A short diagnosis (at most 15 lines): the cause, with the evidence (which round, which file or finding). Then, as the LAST lines:`,
+    `INSTRUCTION: <only for refix: what the next fix must do differently, e.g. which pattern to fix everywhere>`,
     `RECOMMENDATION: <${RECOMMENDATIONS.join(" | ")}> - one sentence why`,
-    `where continue = one more round is likely to converge, split = split the issue into smaller ones, change-implementer = another`,
-    `implementer should take over, ask-user = a decision or information only the user has is blocking.`,
+    `where continue = the open blockers are few and clear, one more round of the same kind should close them;`,
+    `refix = the fixes treat symptoms: one more round with the INSTRUCTION (root cause, every occurrence) should close it;`,
+    `approve = no real blocker is left: what remains is a suggestion, a decided item or a follow-up;`,
+    `change-reviewer = the reviewer is the problem (new or reopened findings, misreads): another reviewer should judge the branch;`,
+    `change-implementer = the implementer can't fix what is asked; split = the open work itself is too big or mixes independent`,
+    `parts (only when that is the cause, not as a safe default); ask-user = a decision or information only the user has is blocking.`,
     ``,
     `## Material`,
     docs.length ? docs.map(block).join("\n\n") : "(no fix or review files)",
@@ -70,6 +79,18 @@ round: findings outside the fix diff don't make a round, they go to a follow-up 
 export function recommendation(text: string): string | undefined {
   const ls = text.split("\n").map((l) => l.replace(/[*_`]/g, "").trim()).filter((l) => /^RECOMMENDATION\s*:/i.test(l));
   return ls.length ? ls[ls.length - 1] : undefined;
+}
+
+/** The recommendation word (continue | split | change-implementer | ask-user) of a diagnosis text; undefined when none. */
+export function recommendationWord(text: string): string | undefined {
+  const l = recommendation(text)?.replace(/^RECOMMENDATION\s*:\s*/i, "").toLowerCase() ?? "";
+  return RECOMMENDATIONS.find((r) => l.startsWith(r));
+}
+
+/** policy.max_rounds, policy.on_max_rounds ("ask" | "diagnose" → auto) and policy.max_rounds_hard (never below max). */
+export function roundLimits(policy: Record<string, unknown>): { max: number; auto: boolean; hard: number } {
+  const max = Number(policy.max_rounds ?? 2);
+  return { max, auto: policy.on_max_rounds === "diagnose", hard: Math.max(max, Number(policy.max_rounds_hard ?? 4)) };
 }
 
 const num = (re: RegExp, n: string) => { const r = re.exec(n); return r ? Number(r[1]) : undefined; };
@@ -104,6 +125,17 @@ export function evidence(dir: string, closed: Set<string> = new Set(), fronts: S
   const reviews = names.filter((n) => /^review-.+\.out\.md$/.test(n)).sort((a, b) => rv(a) - rv(b) || a.localeCompare(b));
   const doc = (n: string): Doc => ({ name: n, text: read(join(dir, n)) });
   return { fixes: fixes.map(doc), reviews: reviews.map(doc) };
+}
+
+/** The INSTRUCTION line of a diagnosis (for refix), without the label; undefined when there is none. */
+export function instruction(text: string): string | undefined {
+  const ls = text.split("\n").map((l) => l.replace(/[*_`]/g, "").trim()).filter((l) => /^INSTRUCTION\s*:/i.test(l));
+  return ls.length ? ls[ls.length - 1].replace(/^INSTRUCTION\s*:\s*/i, "") || undefined : undefined;
+}
+
+/** The recommendation word of an issue folder's diagnosis-<rounds>.md. */
+export function recommendationOf(dir: string, rounds: number): string | undefined {
+  return recommendationWord(read(join(dir, `diagnosis-${rounds}.md`)));
 }
 
 /** Highest diagnosis-<n>.md of an issue folder → its recommendation line (for `orq rounds`). */

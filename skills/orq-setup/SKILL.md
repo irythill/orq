@@ -71,7 +71,14 @@ Explain simply, then suggest the example's values and ask if they want to change
 - `quota_week` (95) and `quota_5h` (simple 90, medium 85, heavy 80): an agent at or above these % is left out.
 - weights — already suggested by `orq setup` from the parallel tasks: `quality` (did it deliver?), `tokens` (spent
   little?), `speed` (finished fast?), `rotation` (penalty for being picked recently, spreads the work).
-- `max_rounds` (2) review rounds before handing back; `machine.agent_mem_max` / `test_mem_max` come from `orq setup`
+- `max_rounds` (2) review rounds before handing back. `on_max_rounds`: `"ask"` (default, stop and call the user) or
+  `"diagnose"` (the watchdog decides; the conductor goes on alone when it recommends continue, refix or change-reviewer, up to
+  `max_rounds_hard`, 4). Suggest `"diagnose"` to a user who doesn't want to be called at every limit.
+- `auto_pr`: `"ask"` (default, PR only when asked), `"draft"` or `"ready"` (the conductor pushes and opens the PR when
+  the issue is done: verify clean, every reviewer approved). With it on, they may allow `Bash(git push:*)` and
+  `Bash(gh pr create:*)` in the workspace's `.claude/settings.local.json` to skip the prompts. Merge and deploy stay
+  manual.
+- `machine.agent_mem_max` / `test_mem_max` come from `orq setup`
   (RAM and parallel tasks) — the user may change them.
 - **Language** of orq's messages (board, notices, CLI): `[ui] lang = "auto" | "en" | "pt"` (auto = system locale).
   Suggest the language the user is talking to you in. Mention they can switch any time with `orq lang toggle`, the
@@ -105,14 +112,20 @@ Explain simply, then suggest the example's values and ask if they want to change
   placeholders and say so.
 
 ## 7. Tracker
-- Ask which issue tracker the workspace uses. Check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every
-  account that will run a conductor) for that tracker's MCP server. Plane is one supported example.
-- Missing → point to the tracker's setup guide when available. Credentials go in **their** MCP config, typed by them, never in
-  this chat or in a repo. Map the playbook verbs and states in the workspace `ORQ.md`.
+- Ask which issue tracker the workspace uses — **or none** (`orq issue`, the file tracker: issues as plain files
+  under `.orquestra/<ID>/`, no MCP, no account, no network).
+- A tracker named → check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every account that will
+  run a conductor) for that tracker's MCP server. Plane is one supported example. Missing → point to the tracker's
+  setup guide when available, or offer the file tracker instead. Credentials go in **their** MCP config, typed by
+  them, never in this chat or in a repo.
+- **No tracker MCP found (or the user wants none): default to the file tracker.** Nothing to install or log into —
+  fill the workspace `ORQ.md` Tracker section straight from the "File (no tracker)" example in `docs/trackers.md`
+  (each playbook verb → its `orq issue` subcommand).
+- Either way, map the playbook verbs and states in the workspace `ORQ.md`.
 
 ## 8. Wrap up
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,
-tracker MCP ok/pending, anything skipped. Then how to start:
+tracker ok/pending (MCP, or the file tracker with nothing left to configure), anything skipped. Then how to start:
 ```bash
 cd <folder> && claude                     # any terminal (or codex, opencode… reading AGENTS.md)
 cd <folder> && herdr-conductor            # or inside a herdr pane (clone + install.sh)

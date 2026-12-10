@@ -19,7 +19,8 @@ rules — read the repo's own before touching it. This file only holds the map a
   criteria. Each batch must be testable and reviewable on its own; record the split in the tracker before starting.
 - Reviews hitting `policy.max_rounds`, repeated findings or the implementer asking to change scope mean it was too big:
   stop and split the remainder instead of forcing more rounds. `orq rounds <ID> --diagnose` asks an independent agent why
-  (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word).
+  (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word);
+  with `policy.on_max_rounds = "diagnose"` its `continue`, `refix` or `change-reviewer` lets the conductor go on up to `policy.max_rounds_hard`.
 
 ## Repositories
 
@@ -40,9 +41,9 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Never** merge, push to the base/`main` or deploy unless the user asks.
 
 ## Tracker
-- **Tracker:** {{name and workspace or account}}
-- **MCP:** {{MCP server name, or file operations when a tracker needs no MCP}}
-- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format; map each verb used by the playbook.
+- **Tracker:** {{name and workspace or account, or "none" for the file tracker}}
+- **MCP:** {{MCP server name, or `orq issue` for the file tracker — no MCP, no account; see docs/trackers.md}}
+- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format (including the file tracker); map each verb used by the playbook.
   | Playbook verb | MCP tool/call or file operation |
   |---|---|
   | read issue (including comments) | {{tool/call}} |

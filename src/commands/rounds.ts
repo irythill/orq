@@ -14,6 +14,7 @@ import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagn
 import { m } from "../i18n.js";
 import { expand } from "../paths.js";
 import { collectRounds, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
+import { findArchivedIssue } from "../stats.js";
 import { alive } from "../lock.js";
 import { wait } from "./wait.js";
 
@@ -60,7 +61,13 @@ export async function rounds(argv: string[]): Promise<number> {
   if (severityReview) return setSeverity(join(ws, ".orquestra", id), severityReview, severityNumber, severityValue, note);
   const { cfg } = loadConfig(ws); // the workspace's own policy.max_rounds
   const x = collectRounds(ws, id, Number(getPath(cfg, "policy.max_rounds") ?? 2), true);
-  if (!x) { console.error(m(`no rounds recorded for ${id} in ${ws}/.orquestra`, `nenhuma rodada registrada para ${id} em ${ws}/.orquestra`)); return 1; }
+  if (!x) {
+    const archived = findArchivedIssue(ws, id);
+    console.error(archived
+      ? m(`${id} is archived; restore it first: orq gc --restore ${archived}`, `${id} está arquivada; restaure primeiro: orq gc --restore ${archived}`)
+      : m(`no rounds recorded for ${id} in ${ws}/.orquestra`, `nenhuma rodada registrada para ${id} em ${ws}/.orquestra`));
+    return 1;
+  }
   if (diagnose) return diagnoseIssue(ws, id, x);
   if (json) { console.log(JSON.stringify(x, null, 2)); return 0; }
   console.log(`${id}  ${mark(x)}  ${m("alert", "alerta")}: ${x.level}${x.reasons.length ? ` (${x.reasons.map(why).join("; ")})` : ""}`);

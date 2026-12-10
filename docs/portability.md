@@ -220,6 +220,12 @@ remaining bash/Python scripts keep working until ported; old names stay as thin 
 10. ✅ **Keyring and install:** `@napi-rs/keyring`; `npm i -g @irythill/orq` + `orq setup` on all OSes; `install.sh` and
     `herdr.service` become optional Linux extras; shell completions.
 
+## tmux workspace launcher
+
+`orq up` is an optional tmux convenience around `orq conductor`; it does not introduce a new multiplexer backend.
+The conductor's child agents continue to open as windows in the current tmux session, and `orq conductor` remains
+available in herdr or a plain terminal.
+
 ## 7. Open questions
 - herdr on macOS: tmux exists there, so herdr may work as is — to verify.
 - Package name: `orq` is taken on npm → `@irythill/orq` (the command is still `orq`).
