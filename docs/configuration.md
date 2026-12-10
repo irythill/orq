@@ -35,6 +35,9 @@ Complete, commented example: [`examples/irythill/config.toml`](../examples/iryth
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
 quota  = ["codex"]                       # name in agent-quota's output
+max_parallel = 3                         # at most 3 live children of this agent at once, across every workspace; over the limit, `orq pick` holds it for another candidate (or exits 3)
+[agents.codex.accounts.codex]
+max_parallel = 2                         # same idea, scoped to this one account (agents.<x>.quota name); both limits apply together
 [agents.codex.models.impl]
 simple = "gpt-6-sol@low"                 # model@effort, per issue level
 medium = ["gpt-6-sol@medium", "gpt-6-luna@medium"]  # several: each (agent, model) pair is scored on its own history
@@ -87,7 +90,9 @@ max_rounds = 2                           # review rounds per implementer session
 on_max_rounds = "ask"                    # ask: stop and call the user | diagnose: run the watchdog and go on alone only on RECOMMENDATION continue, refix or change-reviewer
 max_rounds_hard = 4                      # with "diagnose": past this many rounds only the user goes on (-F -F)
 auto_pr = "ask"                          # ask: PR only when the user asks | draft | ready: the conductor pushes and opens it once the gate passes
-# [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25
+# [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25; scoped to
+                                         # the conductor's own account when orq conductor set one (ORQ_CONDUCTOR_ACCOUNT),
+                                         # else (today's behavior) every account of the conductor's agent
 [policy.review]
 rule = "other-vendor"                    # cross-vendor rule; old `policy.review = "any"` configs still work
 second = "never"                         # never | auto | always; `orq pick review --count auto` opts into this policy

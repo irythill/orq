@@ -6,6 +6,20 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-10
+
+### Adicionado
+- `agents.<x>.max_parallel` e `agents.<x>.accounts.<nome>.max_parallel`: limita filhos vivos de um agente, ou de uma
+  conta sua, em qualquer workspace; acima do limite, o `orq pick` segura o candidato e tenta outro, ou sai com 3
+  quando não sobra nenhum (`--explain` mostra a retenção, ex. `held: max_parallel 3/3 (account x)`) (#267).
+
+### Alterado
+- `[conductor].headroom` agora vale só para a conta do próprio conductor ativo (conhecida pela `ORQ_CONDUCTOR_ACCOUNT`,
+  definida pelo `orq conductor`), não para toda conta do seu agente; quando desconhecida (nenhuma conta escolhida, ou
+  uma sessão iniciada fora do `orq conductor`) mantém o comportamento de sempre, por agente. O guard de cota de um
+  filho em execução agora o para no mesmo limite ajustado pelo headroom que o `orq pick` usou para escolher sua
+  conta, em vez de só o headroom explícito do agente (#267).
+
 ## [0.23.0] — 2026-12-10
 
 ## [0.22.0] — 2026-12-10

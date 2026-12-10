@@ -6,6 +6,19 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-10
+
+### Added
+- `agents.<x>.max_parallel` and `agents.<x>.accounts.<name>.max_parallel`: cap live children of an agent, or of one
+  of its accounts, across every workspace; over the limit, `orq pick` holds the candidate for another one, or exits
+  3 when none is left (`--explain` shows the hold, e.g. `held: max_parallel 3/3 (account x)`) (#267).
+
+### Changed
+- `[conductor].headroom` now applies only to the active conductor's own account (known from `ORQ_CONDUCTOR_ACCOUNT`,
+  set by `orq conductor`), not to every account of its agent; unknown (no account chosen, or a session started
+  outside `orq conductor`) keeps the old per-agent behavior. A running child's own quota guard now stops it at the
+  same headroom-adjusted limit `orq pick` used to choose its account, instead of only the agent's explicit headroom (#267).
+
 ## [0.23.0] — 2026-12-10
 
 ## [0.22.0] — 2026-12-10

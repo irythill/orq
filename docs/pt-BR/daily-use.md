@@ -64,8 +64,13 @@ headroom = 25 # pontos percentuais reservados para o agente que estiver conduzin
 
 Os templates aceitam `{dir}`, `{instructions}` (caminho do arquivo), `{prompt_text}` (prompt para ler as instruções),
 `{model}`, `{account}`, `{session}` e `{name}`. Contas e `env` são mapas de variáveis de ambiente. O conductor exporta
-`ORQ_CONDUCTOR_AGENT`, então o `orq pick` trata as contas desse agente como divididas e aplica `[conductor].headroom` a ele,
-inclusive após uma troca só nessa sessão. Valores explícitos de `agents.<nome>.shared` e `headroom` têm precedência.
+`ORQ_CONDUCTOR_AGENT` (e `ORQ_CONDUCTOR_ACCOUNT`, quando uma conta foi escolhida), então o `orq pick` trata as contas
+desse agente como divididas e aplica `[conductor].headroom` a ele, inclusive após uma troca só nessa sessão. Com a
+conta conhecida, o headroom só reduz essa conta, não todas as contas do agente do conductor; sem ela (nenhuma conta
+escolhida, ou uma sessão iniciada fora do `orq conductor`), toda conta mantém o comportamento de sempre. Valores
+explícitos de `agents.<nome>.shared` e `headroom` têm precedência, e `headroom` continua valendo para toda conta
+desse agente. Um filho em execução é parado pelo próprio `orq agent` no mesmo limite em que sua conta foi escolhida,
+então ele nunca drena uma conta além do que o `orq pick` prometeu ao conductor.
 
 Com vários conductors, dê a cada um um nome fixo (`export ORQ_CONDUCTOR_ID=<nome>`; no herdr, vale o label do
 workspace) para o `orq claim` distingui-los: a sessão do Claude se chama `conductor-<workspace>:<nome>`, e o

@@ -35,6 +35,9 @@ Exemplo completo e comentado: [`examples/irythill/config.toml`](../../examples/i
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
 quota  = ["codex"]                       # name in agent-quota's output
+max_parallel = 3                         # no máximo 3 filhos vivos desse agente por vez, em qualquer workspace; acima do limite, o `orq pick` segura e tenta outro candidato (ou sai com 3)
+[agents.codex.accounts.codex]
+max_parallel = 2                         # mesma ideia, só para essa conta (nome em agents.<x>.quota); os dois limites valem juntos
 [agents.codex.models.impl]
 simple = "gpt-6-sol@low"                 # model@effort, per issue level
 medium = ["gpt-6-sol@medium", "gpt-6-luna@medium"]  # several: each (agent, model) pair is scored on its own history
@@ -87,7 +90,9 @@ max_rounds = 2                           # rodadas de revisão por sessão do im
 on_max_rounds = "ask"                    # ask: para e chama o usuário | diagnose: roda o watchdog e segue sozinho só com RECOMMENDATION continue, refix ou change-reviewer
 max_rounds_hard = 4                      # com "diagnose": além desse número de rodadas só o usuário segue (-F -F)
 auto_pr = "ask"                          # ask: PR só quando o usuário pede | draft | ready: o conductor faz push e abre o PR quando o gate passa
-# [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25
+# [conductor] headroom = 25             # pontos reservados para o conductor ativo: filhos param em limite − 25; vale só
+                                         # para a conta do próprio conductor quando o orq conductor definiu uma
+                                         # (ORQ_CONDUCTOR_ACCOUNT), senão (comportamento de sempre) para toda conta do agente
 [policy.review]
 rule = "other-vendor"                    # regra entre fornecedores; configs antigas com `policy.review = "any"` continuam funcionando
 second = "never"                         # never | auto | always; `orq pick review --count auto` ativa esta política
