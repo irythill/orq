@@ -60,8 +60,9 @@ the suggestion and the final pick level into `.job.json` as metadata. Review pic
 ## Under-classification
 
 `orq stats` flags an implementation front (one `impl-<front>` session, same grouping as `orq rounds`) as under-classified
-when it needed more than the level it ran at: a fix round escalated effort after a rejected review (`orq pick fix
---same`, effort one level up), or it reached `[policy] underclass_rounds` review rounds (default 2). The rate is
+when it needed more than the level it ran at: a review follow-up (`orq pick fix --same`) whose effort actually topped
+the round it followed, or it reached `[policy] underclass_rounds` review rounds (default 2). A fix that kept the same
+effort — already at the cap, or nothing configured to raise — does not count as escalation on its own. The rate is
 reported per level and per classifier (agent and model; a front with no classifier suggestion — an explicit `--level`,
 no classifier configured, or a job file from before this metric existed — groups as `manual`), each with its sample
 size (`n`), plus how often an explicit `--level` overrode a classifier's suggestion.

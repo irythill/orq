@@ -509,9 +509,10 @@ const classifierLabel = (job: Obj): string =>
     ? `${job.classifierAgent}/${job.classifierModel}` : "manual";
 
 /** Implementation fronts of the workspace's issue history, each read against its `impl-<front>.job.json` for the level
- *  it ran at. A front is under-classified when a fix round escalated effort after a rejected review (`orq pick fix
- *  --same`, src/pick.ts `escalate()`; a front's `review` follow-ups are exactly those rounds) or it reached
- *  `underclassRounds` review rounds (src/rounds.ts `fronts()`, reused as is — rounds and follow-ups are not recomputed here). */
+ *  it ran at. A front is under-classified when one of its review follow-ups actually escalated effort (`fronts()`'s
+ *  `escalated`, recorded by src/commands/agent.ts when a round's effort tops the round it followed — a fix at the
+ *  same effort, or already at the cap, does not count) or it reached `underclassRounds` review rounds (src/rounds.ts
+ *  `fronts()`, reused as is — rounds and follow-ups are not recomputed here). */
 export function underclassFronts(ws: string, days: number, underclassRounds = 2): UnderclassFront[] {
   const cutoff = Date.now() - days * 86400_000;
   const base = join(ws, ".orquestra");
@@ -526,8 +527,7 @@ export function underclassFronts(ws: string, days: number, underclassRounds = 2)
       if (f.last < cutoff) continue;
       let job: Obj;
       try { job = JSON.parse(read(join(dir, `impl-${f.name}.job.json`))); } catch { continue; }
-      const escalated = (f.followups.review ?? 0) > 0;
-      out.push({ issue, front: f.name, rounds: f.rounds, escalated, under: escalated || f.rounds >= underclassRounds,
+      out.push({ issue, front: f.name, rounds: f.rounds, escalated: f.escalated, under: f.escalated || f.rounds >= underclassRounds,
         level: typeof job.level === "string" && job.level ? job.level : "?",
         suggestedLevel: typeof job.suggestedLevel === "string" ? job.suggestedLevel : undefined,
         classifier: classifierLabel(job) });

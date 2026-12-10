@@ -61,9 +61,10 @@ também passam `--level` ao agente, como de costume.
 ## Subclassificação
 
 O `orq stats` marca uma frente de implementação (uma sessão `impl-<frente>`, o mesmo agrupamento do `orq rounds`) como
-subclassificada quando ela precisou de mais do que o nível em que rodou: uma rodada de fix escalou o esforço depois de
-uma revisão rejeitada (`orq pick fix --same`, esforço um nível acima), ou ela chegou a `[policy] underclass_rounds`
-rodadas de revisão (padrão 2). A taxa é mostrada por nível e por classificador (agente e modelo; uma frente sem
+subclassificada quando ela precisou de mais do que o nível em que rodou: um follow-up de revisão (`orq pick fix
+--same`) cujo esforço realmente superou o da rodada anterior, ou ela chegou a `[policy] underclass_rounds`
+rodadas de revisão (padrão 2). Um fix que manteve o mesmo esforço — já no limite, ou sem nada a subir — não conta como
+escalada por si só. A taxa é mostrada por nível e por classificador (agente e modelo; uma frente sem
 sugestão de classificador — `--level` explícito, nenhum classificador configurado, ou um job de antes dessa métrica —
 entra em `manual`), cada um com seu tamanho de amostra (`n`), além de quantas vezes um `--level` explícito substituiu
 a sugestão de um classificador.

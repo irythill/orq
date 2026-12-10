@@ -16,7 +16,7 @@ import { decodeLevelSuggestion, levelJobFields, type PickClassification } from "
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
-import { headroomFor, limitsFor, modelFor } from "../pick.js";
+import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
@@ -182,7 +182,14 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   let countRound: (() => void) | undefined;
   if (resume) {
     const lf = join(dirname(O), `.rounds-${resume}.log`);
-    const logRound = () => { mkdirSync(dirname(O), { recursive: true }); appendFileSync(lf, `${new Date().toISOString()} ${reason} ${basename(O)}\n`); };
+    // A fix round reuses the prefix, so this round's effort must be read now, before it overwrites <prefix>.job.json
+    // below (orq stats #272: an "escalated" round is one whose effort actually went up from the round it followed,
+    // not just any follow-up — a fix at the same effort, or already at the cap, does not escalate).
+    let prevEffort = "";
+    try { prevEffort = (JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as { effort?: string }).effort ?? ""; } catch { /* no prior job file */ }
+    const escalated = EFFORTS.indexOf(prevEffort) >= 0 && EFFORTS.indexOf(effort) > EFFORTS.indexOf(prevEffort);
+    const logRound = () => { mkdirSync(dirname(O), { recursive: true });
+      appendFileSync(lf, `${new Date().toISOString()} ${reason} ${basename(O)}${escalated ? " escalated" : ""}\n`); };
     countRound = logRound;
   }
   if (resume && reason === "review") {
