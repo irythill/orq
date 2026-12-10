@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-10
+
 ### Added
 - `agents.<x>.max_parallel` and `agents.<x>.accounts.<name>.max_parallel`: cap live children of an agent, or of one
   of its accounts, across every workspace; over the limit, `orq pick` holds the candidate for another one, or exits
