@@ -3333,11 +3333,18 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
 test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
   const { root, env, run } = sandbox(), bin = join(root, "bin");
   mkdirSync(bin);
-  writeFileSync(join(bin, "claude"), "");
-  // Only the fake `claude` plus git's own dir are on PATH: no other agent CLI the host happens to have
-  // installed must be picked up by detect(), or the scripted answers below stop lining up with the questions.
-  const gitDir = dirname(spawnSync("command", ["-v", "git"], { shell: true, encoding: "utf8" }).stdout.trim());
-  (env as Record<string, string>).PATH = `${bin}${delimiter}${gitDir}`;
+  // Only this bin dir is on PATH, holding a fake `claude` (so detect() finds exactly one agent CLI,
+  // regardless of what else happens to be installed on the machine running the test) and a fake `git`
+  // that just exits 0 (environment() only checks `git --version` succeeds; the real git's location
+  // varies by OS and a real dir would drag in whatever other agent CLIs sit next to it).
+  if (process.platform === "win32") {
+    writeFileSync(join(bin, "claude.cmd"), "@exit /b 0\r\n");
+    writeFileSync(join(bin, "git.cmd"), "@exit /b 0\r\n");
+  } else {
+    writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  (env as Record<string, string>).PATH = bin;
   const configFile = join(env.HOME, ".config", "orq", "config.toml");
   const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
   // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
