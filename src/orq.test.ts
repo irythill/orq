@@ -1234,7 +1234,7 @@ test("roles: legacy agents.roles become an auto pool; [roles] fixed and pool win
   const agents = { codex: { roles: ["impl", "review"] }, claude: { roles: ["impl"] }, agy: { roles: ["review"] } };
   assert.equal(resolveRole({ agents, policy: { review: "any" } }, "review").rule, "any");
   assert.deepEqual((DEFAULTS.policy as Record<string, unknown>).review,
-    { rule: "other-vendor", second: "never", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
+    { rule: "other-vendor", second: "never", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5, design: "off" });
   assert.deepEqual(resolveRole({ agents }, "worker"), { mode: "auto", pool: ["codex", "claude"], rule: "other-vendor", section: undefined });
   const cfg = { agents, policy: { review: "any" },
     roles: { primary: { agent: "codex", fallback: ["claude"] }, reviewer: { pick: "auto", pool: ["agy"], rule: "other-vendor" } } };
@@ -3019,6 +3019,41 @@ process.exit(fail ? 1 : 0);\n`);
   assert.match(r.stdout + r.stderr, /writes no report/);
 });
 
+test("verify: design metrics receive only changed files and are skipped without a repo command (#261)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api"), origin = join(root, "origin.git");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  mkdirSync(join(ws, ".orq"), { recursive: true }); mkdirSync(repo, { recursive: true });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  writeFileSync(join(repo, "runner.cjs"), "process.exit(0);\n");
+  writeFileSync(join(repo, "metrics.cjs"), "console.log(process.argv.slice(2).join('\\n'));\n");
+  writeFileSync(join(repo, "README.md"), "base\n");
+  writeFileSync(join(repo, "src.py"), "base\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "--bare", "-q", origin]);
+  git("remote", "add", "origin", origin); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin"); git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "src.py"), "changed\n"); writeFileSync(join(repo, "new.py"), "new\n"); git("add", "."); git("commit", "-qm", "feature");
+  const config = (design: string) => writeFileSync(join(ws, ".orq", "workspace.toml"), `[policy.review]\ndesign = "suggest"\n\n[repos.api]\ntest = "node runner.cjs"\n${design}`);
+  const O = join(ws, ".orquestra", "DESIGN-261", "verify-api"), verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+  config('design = "node metrics.cjs {files}"\n');
+  let r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const report = readFileSync(`${O}.design.txt`, "utf8");
+  assert.match(report, /# scope: 2 changed file\(s\) against origin\/main/);
+  assert.match(report, /## Changed files\nnew\.py\nsrc\.py/);
+  assert.match(report, /## Report \(exit 0\)\nnew\.py\nsrc\.py/);
+  assert.doesNotMatch(report, /README\.md/);
+
+  config("");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(existsSync(`${O}.design.txt`), false);
+  assert.doesNotMatch(r.stdout + r.stderr, /design metrics/);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("verify: Node load errors and empty reports fail instead of passing as pre-existing or zero new failures", () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
   Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
@@ -3667,6 +3702,20 @@ test("rounds: findings parse from tagged list items and match by file + word ove
   assert.equal(similar({ file: "src/a.ts", title: "missing null check on user input" }, { file: "src/a.ts", title: "null check missing for the user input" }), true);
   assert.equal(similar({ file: "src/a.ts", title: "missing null check" }, { file: "src/b.ts", title: "missing null check" }), false);
   assert.equal(similar({ file: "", title: "race in the queue" }, { file: "", title: "unrelated typo" }), false);
+});
+
+test("rounds: design tags parse direction and never block by default", () => {
+  const fs = parseFindings("- [design:add] src/a.ts:10 Extract the shared validation. Smallest change: add a helper.\n- **[design:remove]** src/b.ts:4 Inline this wrapper. Smallest change: remove the layer.", 0);
+  assert.deepEqual(fs.map((f) => [f.severity, f.design, f.designAction, f.file]), [
+    ["design", true, "add", "src/a.ts"], ["design", true, "remove", "src/b.ts"],
+  ]);
+  assert.equal(hasVerdict("- [design] src/a.ts:1 Long function; smallest change: split the parsing step."), true);
+  const findings = [...fs, ...fs.map((f) => ({ ...f, round: 1 }))];
+  const result = metrics("X-261", { rounds: 1, max: 2, perRound: [], secs: 0, findings });
+  assert.deepEqual(result.bySeverity, { design: 4 });
+  assert.deepEqual(result.repeats, []);
+  assert.equal(result.level, "ok");
+  assert.equal((DEFAULTS.policy as Record<string, unknown>).review && ((DEFAULTS.policy as Record<string, unknown>).review as Record<string, unknown>).design, "off");
 });
 
 test("rounds: bold severity words, markdown links, worktree paths and en-dash ranges", () => {
@@ -5017,7 +5066,7 @@ test("config: a legacy policy.review string merges with a [policy.review] table 
   const { resolveRole } = await import("./roles.js");
   const asString = merge(merge(DEFAULTS, legacyReview({ policy: { review: "any" } })), legacyReview({ policy: { review: { second: "auto" } } }));
   assert.deepEqual(asString.policy && (asString.policy as Record<string, unknown>).review,
-    { rule: "any", second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5 });
+    { rule: "any", second: "auto", levels: ["heavy"], min_lines: 400, max_scarcity: 0.5, design: "off" });
   const asTable = merge(merge(DEFAULTS, legacyReview({ policy: { review: { min_lines: 50 } } })), legacyReview({ policy: { review: "any" } }));
   assert.equal(((asTable.policy as Record<string, unknown>).review as Record<string, unknown>).min_lines, 50);
   assert.equal(resolveRole({ ...asString, agents: { a: {} } }, "review").rule, "any");
@@ -5197,6 +5246,84 @@ test("orq rounds --severity normalizes, lists effective judgments, and validates
   assert.equal(go("--invalid", "review-app", "2").status, 0);
   assert.match(go("--invalid", "review-app").stdout, /2\. \[invalid\]/);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("orq rounds: design findings are measured per reviewer, invalidatable and promotable without blocking by default (#261)", () => {
+  const { root, env } = sandbox(), d = join(root, ".orquestra", "DESIGN-261");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, "review-api.out.md"), "- [design:add] src/a.ts:10 Extract shared validation. Smallest change: add a helper.\n- [design:remove] src/b.ts:4 Inline this wrapper. Smallest change: remove the layer.\n");
+  writeFileSync(join(d, "review-api.pick"), "-a claude -m test-model --level simple\n");
+  writeFileSync(join(d, "review-api.diff"), "diff --git a/x b/x\n--- a/x\n+++ b/x\n-old\n+new\n-before\n+after\n");
+  const go = (...a: string[]) => spawnSync(process.execPath, [CLI, "rounds", "DESIGN-261", "-w", root, ...a], { env, encoding: "utf8" });
+  let json = JSON.parse(go("--json").stdout);
+  assert.deepEqual([json.rounds, json.level, json.bySeverity.design], [0, "ok", 2]);
+  assert.deepEqual(json.design[0], { agent: "claude", model: "test-model", reviews: 1, findings: 2, perReview: 2,
+    changedLines: 4, per100Lines: 50, accepted: 0, ignored: 2, acceptanceRate: 0, invalid: 0, invalidRate: 0,
+    add: 1, remove: 1, extraRounds: 0 });
+
+  assert.equal(go("--severity", "review-api", "1", "blocker").status, 0);
+  assert.equal(go("--invalid", "review-api", "2").status, 0);
+  assert.match(go("--severity", "review-api").stdout, /1\. \[blocker ← design:add\]/);
+  assert.match(go("--invalid", "review-api").stdout, /2\. \[invalid ← design:remove\]/);
+  writeFileSync(join(d, "fix-1.md"), "1. [design:add] src/a.ts:10 Extract shared validation.\n");
+  writeFileSync(join(d, "review-api-1.out.md"), "- [design:add] src/a.ts:10 Extract shared validation. Smallest change: add a helper.\n");
+  writeFileSync(join(d, "review-api-1.diff"), "diff --git a/x b/x\n--- a/x\n+++ b/x\n-old\n+new\n");
+  json = JSON.parse(go("--json").stdout);
+  const design = json.design[0];
+  assert.deepEqual([json.rounds, json.level, json.bySeverity], [1, "ok", { blocker: 1, design: 1 }]);
+  assert.deepEqual([design.reviews, design.findings, design.perReview, design.changedLines, design.per100Lines,
+    design.accepted, design.ignored, design.acceptanceRate, design.invalid, design.invalidRate, design.add, design.remove, design.extraRounds],
+  [2, 3, 1.5, 6, 50, 1, 1, 50, 1, 33, 2, 0, 1]);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("rounds: an omitted design finding needs a change in its file in the fix diff (#261)", async (t) => {
+  const { designReviewRecords } = await import("./rounds.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-design-fix-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (name: string, body: string) => writeFileSync(join(dir, name), body);
+  const change = (file: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -42 +42 @@\n-old\n+new\n`;
+  write("review-api.out.md", "- [design:add] src/a.ts:42 Extract the shared validation.\n- [design:remove] src/b.ts:42 Inline the wrapper.\n");
+  write("fix-1.md", "Apply the fix.\n");
+  write("review-api-1.out.md", "APPROVED\n");
+  write("review-api-1.done", "status=ok\n");
+  write("review-api-1.diff", change("src/a.ts") + change("src/b.ts"));
+  const outcomes = () => {
+    const first = designReviewRecords(dir).find((r) => r.round === 0)!;
+    return [first.accepted, first.ignored];
+  };
+
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("fix-1.diff", change("src/other.ts"));
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("fix-1.diff", change("src/b.ts"));
+  assert.deepEqual(outcomes(), [1, 1]);
+  write("review-api-1.out.md", "Review unfinished.\n");
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("review-api-1.out.md", "- [design:remove] src/b.ts:42 Inline the wrapper.\n");
+  assert.deepEqual(outcomes(), [0, 2]);
+});
+
+test("orq stats --json includes design outcomes per reviewer and model (#261)", async () => {
+  const { root } = sandbox(), d = join(root, ".orquestra", "DESIGN-261");
+  mkdirSync(d, { recursive: true });
+  writeFileSync(join(d, "review-api.run.sh"), "#!/usr/bin/env bash\n");
+  writeFileSync(join(d, "review-api.job.json"), JSON.stringify({ agent: "claude", argv: ["claude", "-m", "test-model"] }));
+  writeFileSync(join(d, "review-api.done"), "status=ok rc=0\n");
+  writeFileSync(join(d, "review-api.out.md"), "- [design:remove] src/a.ts:10 Inline the one-use wrapper. Smallest change: remove it.\n");
+  writeFileSync(join(d, "review-api.prompt.md"), "Design rubric (suggestions only): check changed code.\n");
+  writeFileSync(join(d, "review-api.pick"), "-a claude -m test-model --level medium\n");
+  writeFileSync(join(d, "review-api.diff"), "--- a/x\n+++ b/x\n-old\n+new\n");
+  const { stats } = await import("./commands/stats.js"), original = console.log, printed: string[] = [];
+  console.log = (line: string) => printed.push(line);
+  try {
+    assert.equal(stats(["-w", root, "--json"]), 0);
+    const row = (JSON.parse(printed[0]) as { role: string; agent: string; model: string; design?: Record<string, unknown> }[])
+      .find((x) => x.role === "review")!;
+    assert.deepEqual([row.agent, row.model], ["claude", "test-model"]);
+    assert.deepEqual([row.design?.reviews, row.design?.findings, row.design?.perReview, row.design?.per100Lines,
+      row.design?.acceptanceRate, row.design?.invalidRate, row.design?.add, row.design?.remove], [1, 1, 1, 50, 0, 0, 0, 1]);
+  } finally { console.log = original; rmSync(root, { recursive: true, force: true }); }
 });
 
 test("rounds applies severity judgments before severity counts and repeat alerts (#43)", async () => {

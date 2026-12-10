@@ -94,6 +94,7 @@ second = "never"                         # never | auto | always; `orq pick revi
 levels = ["heavy"]                       # levels that trigger a second review in auto mode
 min_lines = 400                          # changed lines (added + deleted) that trigger it when the level does not
 max_scarcity = 0.5                       # auto mode skips the second review above this account scarcity
+design = "off"                           # off | suggest: include non-blocking design findings in reviews
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
 tokens   = 0.45                          # did it spend little? (weighted tokens when available; otherwise new tokens per approved delivery)
@@ -162,6 +163,35 @@ ext = "\\.(py|toml)$"                      # changed files that call for a run (
   `node --test --test-reporter=junit`, `pytest --junitxml`, `gotestsum --junitfile`, `jest-junit`, vitest's `junit`).
 - A command without `{report}` is judged by its exit code alone: `.done` says `status=ok|fail split=none`, with no new vs
   pre-existing split. `orq baseline` needs a report.
+
+## Design rubric
+
+`[policy.review] design = "suggest"` adds a closed design rubric to the issue review prompt; the default is `"off"`.
+Design findings use `[design]`, with `[design:add]` for a proposed abstraction and `[design:remove]` for inlining or
+deleting one. They are suggestions and do not block approval or start a fix round. `orq rounds` and `orq stats` measure
+findings, acceptance, invalidity, direction and extra rounds per reviewer and model. A conductor can promote a design
+finding with `orq rounds <ID> --severity <review> <n> blocker` when it should block.
+
+The acceptance rate is the share of valid design findings that were promoted or appear fixed. For an unpromoted
+finding, the next successful review of the same work must omit it and that round's `fix-<n>.diff` must show a text
+change in the cited file. This is an estimate based on the file. Valid findings without this evidence count as
+ignored. Invalid findings are reported separately.
+
+An optional per-repo metrics command runs as part of `orq verify` only when the rubric is enabled. It receives the
+changed paths against `origin/<base>` through the required `{files}` placeholder. Its standard output is saved to
+`<verify-prefix>.design.txt`, which the `/issue` playbook can attach to the review. A repo without `design` is skipped
+silently.
+
+```toml
+[policy.review]
+design = "suggest"
+
+[repos.api]
+design = "node scripts/design-metrics.mjs {files}"
+```
+
+Use `{files}` as its own word to pass one argument per changed file. The command's exit code is recorded in the report;
+it does not change the test result from `orq verify`.
 
 ## Language and theme
 

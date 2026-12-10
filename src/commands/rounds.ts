@@ -76,6 +76,13 @@ export async function rounds(argv: string[]): Promise<number> {
   console.log(m(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews: ${counts}${x.invalid ? ` (${x.invalid} invalid)` : ""}`,
     `rodadas ${x.rounds} de no máx. ${x.max}; tempo total ${dur(x.secs)}; ${x.findings} achado(s) nas revisões: ${counts}${x.invalid ? ` (${x.invalid} inválido(s))` : ""}`));
   if (x.followups) console.log(m("follow-ups (only review counts): ", "follow-ups (só review conta): ") + Object.entries(x.followups).map(([k, n]) => `${k} ${n}`).join(", "));
+  if (x.design?.length) {
+    console.log(m("design rubric (per reviewer and model):", "rubrica de design (por revisor e modelo):"));
+    for (const d of x.design) console.log(`  ${d.agent} / ${d.model}: ${d.reviews} ${m("reviews", "revisões")}, ${d.findings} ${m("findings", "achados")} (${d.perReview}/review; ${d.per100Lines ?? "-"}/100 ${m("changed lines", "linhas alteradas")}), `
+      + `${m("accepted", "aceitos")} ${d.acceptanceRate === null ? "-" : `${d.acceptanceRate}%`} (${d.accepted}/${d.accepted + d.ignored}), `
+      + `${m("invalid", "inválidos")} ${d.invalidRate === null ? "-" : `${d.invalidRate}%`} (${d.invalid}), ${m("add/remove", "adicionar/remover")} ${d.add}/${d.remove}, `
+      + `${m("extra rounds", "rodadas extras")} ${d.extraRounds}`);
+  }
   if (x.fronts?.length) console.log(m("fronts (only open ones count):", "frentes (só as abertas contam):"));
   for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
   for (const r of x.perRound) console.log(`  ${r.round === 0 ? m("impl + review", "impl + revisão") : m(`fix ${r.round} + review`, `fix ${r.round} + revisão`)}: ${dur(r.secs)}`);
@@ -94,7 +101,7 @@ function invalidate(dir: string, review: string, nums: number[], why: string): n
     const fs = parseFindings(readFileSync(file, "utf8"), 0);
     if (!fs.length) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
     const invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
-    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1))} ${f.title.slice(0, 120)}`));
+    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1), f.design, f.designAction)} ${f.title.slice(0, 120)}`));
     return 0;
   }
   try {
@@ -110,19 +117,22 @@ function setSeverity(dir: string, review: string, n: number | undefined, raw: st
   const fs = parseFindings(readFileSync(file, "utf8"), 0), invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
   if (n === undefined) {
     if (fs.length === 0) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
-    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1))} ${f.title.slice(0, 120)}`));
+    fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1), f.design, f.designAction)} ${f.title.slice(0, 120)}`));
     return 0;
   }
   if (!raw || !normalizeSeverity(raw)) { console.error(raw ? `unknown severity: ${raw}` : USAGE); return 2; }
   try {
     const f = markSeverity(dir, review, n, raw, why);
-    console.log(`${review} ${n}. ${findingLabel(fs[n - 1]?.severity ?? f.severity, f.severity, invalid.has(n))} ${f.title.slice(0, 120)}`);
+    console.log(`${review} ${n}. ${findingLabel(fs[n - 1]?.severity ?? f.severity, f.severity, invalid.has(n), fs[n - 1]?.design, fs[n - 1]?.designAction)} ${f.title.slice(0, 120)}`);
     return 0;
   } catch (e) { console.error((e as Error).message); return 2; }
 }
 
-const findingLabel = (original: string, override: string | undefined, invalid: boolean) =>
-  invalid ? "[invalid]" : override && override !== original ? `[${override} ← ${original}]` : `[${override ?? original}]`;
+const findingLabel = (original: string, override: string | undefined, invalid: boolean, design = false, action?: "add" | "remove") => {
+  const source = design ? `design${action ? `:${action}` : ""}` : original;
+  return invalid ? (design ? `[invalid ← ${source}]` : "[invalid]")
+    : override && override !== original ? `[${override} ← ${source}]` : `[${design ? source : override ?? original}]`;
+};
 
 const orq = (...a: string[]) => spawnSync(process.execPath, [CLI, ...a], { encoding: "utf8" });
 

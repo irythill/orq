@@ -10,12 +10,13 @@
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
 // Same protocol as orq agent: `orq wait <prefix>`, or "[HERDR-AGENT DONE] verify <repo> ..." in the conductor's herdr pane.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
-import { type Ctx, dropWorktree, git, inJob, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
+import { type Ctx, dropWorktree, expandCmd, git, inJob, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
   from "../testrun.js";
 
 export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x]   tests of the diff, new vs pre-existing failures";
@@ -34,7 +35,7 @@ export async function verify(argv: string[]): Promise<number> {
   const out = resolve(o.o);
   mkdirSync(dirname(out), { recursive: true });
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
-  rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true });
+  rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
   // Title "<ID> verify <repo>" (ID = the prefix's folder, .orquestra/<ID>/) so closing the issue finds the tab.
   const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws: resolve(o.w), repo: o.r, wt: resolve(o.d), base: o.b, out };
   const { cfg } = loadConfig(j.ws);
@@ -50,9 +51,11 @@ async function run(j: TestJob): Promise<number> {
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
     if (diff === undefined) throw new Error(m(`git diff against origin/${B} failed in ${WT}`, `o git diff contra origin/${B} falhou em ${WT}`));
+    const changedFiles = diff.split(/\r?\n/).filter(Boolean);
+    runDesignMetrics(cfg, R, WT, B, changedFiles, O);
     const tc = testCommand(cfg, R, WT);
     if (typeof tc === "string") throw new Error(tc);
-    const files = diff.split(/\r?\n/).filter((f) => f && tc.ext.test(f));
+    const files = changedFiles.filter((f) => tc.ext.test(f));
     const head = git(WT, "rev-parse", "--short", "HEAD") ?? "?";
     if (!files.length) {
       writeFileSync(`${O}.txt`, `# verify ${R} ${head}: no ${tc.what ? `${tc.what} ` : ""}file changed relative to origin/${B}\n`);
@@ -115,6 +118,35 @@ async function run(j: TestJob): Promise<number> {
       + (claims.length ? ` claimed-pass=${claims.join(",")}` : "");
     return { fields: f, notice: `verify ${R} ${f} answer: ${O}.txt` };
   });
+}
+
+/** Runs the optional design report command on the changed paths only; its output is an attachment beside verify's tests. */
+function runDesignMetrics(cfg: Record<string, unknown>, repo: string, wt: string, base: string, files: string[], out: string): void {
+  const policy = (((cfg.policy as Record<string, unknown> | undefined)?.review as Record<string, unknown> | undefined)?.design);
+  const repos = cfg.repos as Record<string, Record<string, unknown>> | undefined;
+  const command = repos?.[repo]?.design;
+  if (policy !== "suggest" || command === undefined) return;
+  const target = `${out}.design.txt`;
+  const save = (text: string) => { writeFileSync(target, text); console.log(`[orq verify] ${repo} design metrics → ${target}`); };
+  const head = git(wt, "rev-parse", "--short", "HEAD") ?? "?";
+  const prefix = [`# design metrics ${repo} ${head}`, `# scope: ${files.length} changed file(s) against origin/${base}`, "", "## Changed files", ...(files.length ? files : ["none"])];
+  if (typeof command !== "string" || !command.trim()) {
+    save([...prefix, "", "## Command", `Invalid configuration: repos.${repo}.design must be a non-empty command string.`].join("\n") + "\n");
+    return;
+  }
+  if (!files.length) {
+    save([...prefix, "", "## Report", "No changed files; the metrics command was skipped."].join("\n") + "\n");
+    return;
+  }
+  if (!command.includes("{files}")) {
+    save([...prefix, "", "## Command", `Skipped: repos.${repo}.design must pass the changed paths with {files}.`].join("\n") + "\n");
+    return;
+  }
+  const argv = expandCmd(command, files, "");
+  const result = argv.length ? spawnSync(argv[0], argv.slice(1), { cwd: wt, encoding: "utf8", maxBuffer: 1 << 27 }) : undefined;
+  const output = [result?.stdout?.trimEnd(), result?.stderr?.trimEnd()].filter(Boolean).join("\n");
+  const status = result?.error ? `error: ${result.error.message}` : `exit ${result?.status ?? 1}`;
+  save([...prefix, "", `## Report (${status})`, output || "No output."].join("\n") + "\n");
 }
 
 /**

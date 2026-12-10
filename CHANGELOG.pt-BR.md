@@ -6,9 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-10
+
 ## [0.22.0] — 2026-12-10
 
 ### Adicionado
+- `[policy.review] design = "suggest"` ativa uma rubrica de design não bloqueante nas revisões; o comando opcional `[repos.<repo>] design` mede somente arquivos alterados no `orq verify`, e `orq rounds`/`orq stats` mostram os resultados por revisor e modelo. (#261)
 - O `orq pick --explain` avisa quando o `models.<papel>` do agente escolhido não tem modelo ou esforço específico por nível (só `default`, ou todo nível resolve pro mesmo modelo+esforço, ex. esforço embutido no nome do modelo): o `--level` não muda nada para ele (#56).
 
 ## [0.21.0] — 2026-12-09
