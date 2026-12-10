@@ -18,6 +18,7 @@ import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
+import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
@@ -1413,7 +1414,21 @@ test("classifier: parses short answers, honors explicit levels, and falls back o
 
 test("pick: classification preserves fallback arguments and records both levels without changing the impl budget", (t) => {
   const { root, env, run } = sandbox();
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(async () => {
+    // Result files can appear before the detached runners release their working directories on Windows.
+    const agents = join(env.XDG_STATE_HOME, "orq", "agents");
+    if (process.platform === "win32" && existsSync(agents)) {
+      let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
+        .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
+      const deadline = Date.now() + 15_000;
+      while (running.length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running = running.filter(alive);
+      }
+      assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  });
   const testEnv = env as Record<string, string | undefined>;
   testEnv.ORQ_TERMINAL = "plain";
   testEnv.XDG_RUNTIME_DIR = root;
@@ -1463,9 +1478,9 @@ test("pick: classification preserves fallback arguments and records both levels 
   const prefix = join(root, "out", "impl-task");
   const started = run("agent", ...selected.split(/\s+/), "-t", "T", "-d", root, "-o", prefix, "--", prompt);
   assert.equal(started.status, 0, started.stderr);
-  const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8"));
   const done = run("wait", "--timeout", "30", prefix);
   assert.equal(done.status, 0, done.stdout + done.stderr);
+  const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8"));
   assert.equal(job.level, "heavy");
   assert.equal(job.suggestedLevel, "simple");
   assert.equal(job.suggestedLevelReason, "A narrow change.");
