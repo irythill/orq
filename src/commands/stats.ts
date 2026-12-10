@@ -1,23 +1,24 @@
-// orq stats [-w <workspace>] [--days N] [--json]   agent scoreboard from the .orquestra/ history (src/stats.ts)
+// orq stats [-w <workspace>] [--days N] [--json] [--second-reviewer] [--underclass]   agent scoreboard from the .orquestra/ history (src/stats.ts)
 import { statSync } from "node:fs";
 import { join } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { expand, workspacesSeenInAgentState } from "../paths.js";
-import { collectRuns, rows, secondReviewerStats } from "../stats.js";
+import { collectRuns, rows, secondReviewerStats, underclassStats } from "../stats.js";
 
-export const USAGE = "orq stats [-w <workspace>] [--days N] [--json] [--second-reviewer]   scoreboard per agent and model; use -w for a workspace with .orquestra/ history";
+export const USAGE = "orq stats [-w <workspace>] [--days N] [--json] [--second-reviewer] [--underclass]   scoreboard per agent and model; use -w for a workspace with .orquestra/ history";
 
 const k = (n: number | null) => (n === null ? "-" : n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
 const ORDER = ["impl", "fix", "review", "watchdog", "other"];
 
 export function stats(argv: string[]): number {
-  let ws: string | undefined, days = 30, json = false, onlySecond = false;
+  let ws: string | undefined, days = 30, json = false, onlySecond = false, onlyUnderclass = false;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-w") ws = expand(argv[++i]);
     else if (argv[i] === "--days") days = Number(argv[++i]);
     else if (argv[i] === "--json") json = true;
     else if (argv[i] === "--second-reviewer") onlySecond = true;
+    else if (argv[i] === "--underclass") onlyUnderclass = true;
     else { console.error(USAGE); return 2; }
   }
   // Default workspace: the config's (nearest .orq/ upwards), else the current folder.
@@ -33,8 +34,10 @@ export function stats(argv: string[]): number {
   const cfg = loadConfig(ws).cfg;
   const runs = collectRuns(ws, days, Number(getPath(cfg, "policy.max_rounds") ?? 2)), rs = rows(runs, cfg);
   const second = secondReviewerStats(ws, runs);
-  if (json) { console.log(JSON.stringify(onlySecond ? second : rs, null, 2)); return 0; }
-  if (!onlySecond) {
+  const underclassRounds = Number(getPath(cfg, "policy.underclass_rounds") ?? 2);
+  const underclass = underclassStats(ws, days, underclassRounds);
+  if (json) { console.log(JSON.stringify(onlySecond ? second : onlyUnderclass ? underclass : rs, null, 2)); return 0; }
+  if (!onlySecond && !onlyUnderclass) {
     console.log(m(`Scoreboard for the last ${days} days in ${ws} (${runs.length} runs; medians per run)`,
       `Placar dos últimos ${days} dias em ${ws} (${runs.length} execuções; medianas por execução)`) + "\n");
     const hdr = `${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(12)} ${m("model", "modelo").padEnd(22)} ${"n".padStart(4)} `
@@ -73,6 +76,22 @@ export function stats(argv: string[]): number {
     for (const g of second.groups)
       console.log(`${g.level.padEnd(9)} ${g.bucket.padEnd(12)} ${String(g.pairs).padStart(5)} ${String(g.onlySecondCatches).padStart(22)} ${`${g.rate}%`.padStart(6)}`);
     console.log(`${m("total", "total").padEnd(9)} ${"".padEnd(12)} ${String(second.pairs).padStart(5)} ${String(second.onlySecondCatches).padStart(22)} ${`${second.rate}%`.padStart(6)}`);
+  }
+  if (onlyUnderclass && !underclass.byLevel.length) console.log(m("No implementation fronts to classify.", "Nenhuma frente de implementação para classificar."));
+  if (underclass.byLevel.length) {
+    const lead = onlySecond || onlyUnderclass ? "" : "\n";
+    console.log(`${lead}${m(`Under-classification (≥${underclassRounds} rounds, or an escalated fix)`,
+      `Subclassificação (≥${underclassRounds} rodadas, ou um fix escalado)`)}`);
+    const gh = `${m("key", "chave").padEnd(28)} ${"n".padStart(4)} ${m("under", "sub").padStart(7)} ${m("rate", "taxa").padStart(6)}`;
+    console.log(m("by level:", "por nível:") + "\n" + gh + "\n" + "-".repeat(gh.length));
+    for (const g of underclass.byLevel)
+      console.log(`${g.key.padEnd(28)} ${String(g.n).padStart(4)} ${String(g.under).padStart(7)} ${`${g.rate}%`.padStart(6)}`);
+    console.log("\n" + m("by classifier:", "por classificador:") + "\n" + gh + "\n" + "-".repeat(gh.length));
+    for (const g of underclass.byClassifier)
+      console.log(`${g.key.slice(0, 28).padEnd(28)} ${String(g.n).padStart(4)} ${String(g.under).padStart(7)} ${`${g.rate}%`.padStart(6)}`);
+    const o = underclass.overrides;
+    if (o.n) console.log("\n" + m(`Explicit --level overrode the classifier's suggestion in ${o.rate}% of ${o.n} suggestions (${o.overridden}).`,
+      `--level explícito substituiu a sugestão do classificador em ${o.rate}% de ${o.n} sugestões (${o.overridden}).`));
   }
   return 0;
 }

@@ -4008,7 +4008,7 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.ok(p.length < 6000);
   assert.equal(trim("abc", 10), "abc");
   assert.match(buildPrompt(x, [], []), /no fix or review files/);
-  const fp = buildPrompt({ ...x, fronts: [{ name: "api", rounds: 9, followups: { review: 9 }, state: "superseded", last: 0 }, { name: "api-b", rounds: 1, followups: {}, state: "open", last: 0 }] }, [], []);
+  const fp = buildPrompt({ ...x, fronts: [{ name: "api", rounds: 9, followups: { review: 9 }, escalated: false, state: "superseded", last: 0 }, { name: "api-b", rounds: 1, followups: {}, escalated: false, state: "open", last: 0 }] }, [], []);
   assert.match(fp, /- api: 9 fix round\(s\), superseded \(follow-ups: review 9\)\n {2}- api-b: 1 fix round\(s\), open\n/);
   assert.match(fp, /already split into these fronts/);
   assert.equal(recommendation("why\n**RECOMMENDATION:** split - too big"), "RECOMMENDATION: split - too big");
@@ -5325,6 +5325,123 @@ test("stats: pairs second reviews and counts only valid, effective heavy finding
       if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     }
   } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("orq agent -R: a follow-up is marked escalated only when its effort actually tops the round it followed (#272)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log("ANSWER " + process.argv.slice(2).join(","));\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}' [-e {effort}]`, resume: `'${process.execPath}' '${fake}' [-e {effort}] [-R {session}]`, mem_max: "off" } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const dir = join(root, ".orquestra", "ABC-1");
+  mkdirSync(dir, { recursive: true });
+  const O = join(dir, "impl-api");
+  const go = (o: string, ...args: string[]) => {
+    const r = run("agent", "-a", "fake", "-d", join(root, "w"), "-o", o, ...args, "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(run("wait", "--timeout", "60", o).status, 0);
+  };
+  go(O, "-t", "impl", "-e", "low"); // the initial implementation
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
+  const log = readFileSync(join(dir, ".rounds-S1.log"), "utf8").trim().split("\n");
+  assert.equal(log.length, 2);
+  assert.match(log[0], / review impl-api escalated$/);
+  assert.doesNotMatch(log[1], /escalated/);
+  // A verify follow-up at a higher effort is not the escalation the metric is about: it's not a rejected review.
+  const O2 = join(dir, "impl-worker");
+  go(O2, "-t", "impl", "-e", "low");
+  go(O2, "-t", "worker", "-e", "high", "-R", "S2", "--reason", "verify");
+  assert.doesNotMatch(readFileSync(join(dir, ".rounds-S2.log"), "utf8"), /escalated/);
+});
+
+test("stats: a front is under-classified by an escalated fix round or by reaching underclassRounds (#272)", async () => {
+  const { underclassFronts } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-10");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+
+  // A fix round after a rejected review that bumped effort (src/commands/agent.ts marks it "escalated"):
+  // under-classified regardless of the round threshold.
+  at("impl-escalated.id", T, "S1"); at("impl-escalated.md", T);
+  at("impl-escalated.job.json", T, JSON.stringify({ level: "simple" }));
+  at(".rounds-S1", T + h, "1"); at(".rounds-S1.log", T + h, `${iso(T + h)} review impl-escalated escalated\n`);
+
+  // A fix round after a rejected review that kept the same effort (already at the cap, or nothing to raise):
+  // not escalated — a bare "review" follow-up alone must not count.
+  at("impl-samefx.id", T, "S4"); at("impl-samefx.md", T);
+  at("impl-samefx.job.json", T, JSON.stringify({ level: "heavy" }));
+  at(".rounds-S4", T + h, "1"); at(".rounds-S4.log", T + h, `${iso(T + h)} review impl-samefx\n`);
+
+  // No escalation, but reaches the default threshold (2 rounds) through verify follow-ups alone.
+  at("impl-slow.id", T, "S2"); at("impl-slow.md", T);
+  at("impl-slow.job.json", T, JSON.stringify({ level: "medium" }));
+  at(".rounds-S2", T + h, "2"); at(".rounds-S2.log", T + h, `${iso(T)} verify impl-slow\n${iso(T + h)} verify impl-slow\n`);
+
+  // Under the threshold, no escalation: not under-classified.
+  at("impl-fine.id", T, "S3"); at("impl-fine.md", T);
+  at("impl-fine.job.json", T, JSON.stringify({ level: "heavy" }));
+  at(".rounds-S3", T + h, "1"); at(".rounds-S3.log", T + h, `${iso(T)} verify impl-fine\n`);
+
+  const byName = new Map(underclassFronts(root, 30, 2).map((f) => [f.front, f]));
+  assert.deepEqual([byName.get("escalated")?.escalated, byName.get("escalated")?.under], [true, true]);
+  assert.deepEqual([byName.get("samefx")?.escalated, byName.get("samefx")?.under], [false, false]);
+  assert.deepEqual([byName.get("slow")?.escalated, byName.get("slow")?.under], [false, true]);
+  assert.deepEqual([byName.get("fine")?.escalated, byName.get("fine")?.under], [false, false]);
+});
+
+test("stats: groups under-classification by level and by classifier, and counts --level overrides (#272)", async () => {
+  const { underclassStats } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-11");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+
+  // Classifier suggested "simple" and the pick kept it; a fix round escalated effort, so it's under-classified.
+  at("impl-a.id", T, "SA"); at("impl-a.md", T);
+  at("impl-a.job.json", T, JSON.stringify({ level: "simple", suggestedLevel: "simple", classifierAgent: "codex", classifierModel: "m1" }));
+  at(".rounds-SA", T + h, "1"); at(".rounds-SA.log", T + h, `${iso(T + h)} review impl-a escalated\n`);
+
+  // Classifier suggested "simple" but an explicit --level overrode it to "heavy"; no escalation, not under-classified.
+  at("impl-b.id", T, "SB"); at("impl-b.md", T);
+  at("impl-b.job.json", T, JSON.stringify({ level: "heavy", suggestedLevel: "simple", classifierAgent: "codex", classifierModel: "m1" }));
+  at(".rounds-SB", T + h, "1"); at(".rounds-SB.log", T + h, `${iso(T)} verify impl-b\n`);
+
+  // No classifier involved at all: grouped as "manual".
+  at("impl-c.id", T, "SC"); at("impl-c.md", T);
+  at("impl-c.job.json", T, JSON.stringify({ level: "medium" }));
+  at(".rounds-SC", T + h, "1"); at(".rounds-SC.log", T + h, `${iso(T)} verify impl-c\n`);
+
+  const out = underclassStats(root, 30, 2);
+  assert.deepEqual(out.byLevel.find((g) => g.key === "simple"), { key: "simple", n: 1, under: 1, rate: 100 });
+  assert.deepEqual(out.byLevel.find((g) => g.key === "heavy"), { key: "heavy", n: 1, under: 0, rate: 0 });
+  assert.deepEqual(out.byClassifier.find((g) => g.key === "codex/m1"), { key: "codex/m1", n: 2, under: 1, rate: 50 });
+  assert.deepEqual(out.byClassifier.find((g) => g.key === "manual"), { key: "manual", n: 1, under: 0, rate: 0 });
+  assert.deepEqual(out.overrides, { n: 2, overridden: 1, rate: 50 });
+});
+
+test("stats: an old job.json without classifier fields is grouped as manual and does not crash (#272)", async () => {
+  const { underclassFronts } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-12");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+  at("impl-old.id", T, "SO"); at("impl-old.md", T);
+  at("impl-old.job.json", T, JSON.stringify({ agent: "claude", argv: ["claude"] })); // pre-#272 job file
+  at(".rounds-SO", T + h, "1"); at(".rounds-SO.log", T + h, `${iso(T)} verify impl-old\n`);
+
+  assert.deepEqual(underclassFronts(root, 30, 2), [
+    { issue: "ABC-12", front: "old", rounds: 1, escalated: false, under: false, level: "?", suggestedLevel: undefined, classifier: "manual" },
+  ]);
 });
 
 test("stats: looping and hallucination per run, and the rates in each row (#104)", async () => {

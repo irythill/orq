@@ -569,7 +569,7 @@ function pickOnce(inp: PickInput): PickResult {
   return { mode: "auto", best: cands[0], cands, notes };
 }
 
-const EFFORTS = ["low", "medium", "high"];
+export const EFFORTS = ["low", "medium", "high"];
 
 /** A fix continues the implementer's session: the same runner arguments (agent, model, account) with the effort one
  *  level up, capped at high. Keeping the model keeps the session's prompt cache; an unknown or absent effort stays. */

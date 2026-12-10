@@ -18,7 +18,9 @@ export interface Metrics {
 export type FrontState = "open" | "merged" | "superseded";
 /** One implementer line of work (impl-<name>, its sessions and reviews). start/last are epoch ms; start is unknown without
  *  impl-<name>.md or a logged follow-up. */
-export interface Front { name: string; rounds: number; followups: Record<string, number>; state: FrontState; start?: number; last: number }
+/** `escalated`: a review follow-up (`orq pick fix --same`) whose effort actually went up from the round it followed
+ *  (src/commands/agent.ts, #272) — not just any follow-up; a fix at the same effort, or already at the cap, does not. */
+export interface Front { name: string; rounds: number; followups: Record<string, number>; escalated: boolean; state: FrontState; start?: number; last: number }
 /** Why the level is not ok: a code plus numbers, translated where it is shown (orq rounds), kept as is in --json. */
 export interface Reason { code: "over_max" | "at_max" | "same_finding" | "repeated" | "fresh" | "slow"; n: number; max?: number; rounds?: number[] }
 export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number; invalid?: number }
@@ -281,10 +283,10 @@ export function fronts(dir: string, names: string[], merged?: (front: string) =>
   for (const s of new Set(names.map((n) => /^\.rounds-(.+?)(?:\.log)?$/.exec(n)?.[1]).filter((s): s is string => !!s))) {
     const log = read(join(dir, `.rounds-${s}.log`)).split("\n").map((l) => l.split(" ")).filter((l) => l[1]);
     const name = owner.get(s) ?? log.at(-1)?.[2]?.replace(/^impl-/, "") ?? s.slice(0, 8);
-    const f = by.get(name) ?? { name, rounds: 0, followups: {}, state: "open" as FrontState, last: 0 };
+    const f = by.get(name) ?? { name, rounds: 0, followups: {}, escalated: false, state: "open" as FrontState, last: 0 };
     f.rounds = Math.max(f.rounds, Number(read(join(dir, `.rounds-${s}`))) || 0);
     const ts = log.map((l) => Date.parse(l[0])).filter((t) => !Number.isNaN(t));
-    for (const l of log) f.followups[l[1]] = (f.followups[l[1]] ?? 0) + 1;
+    for (const l of log) { f.followups[l[1]] = (f.followups[l[1]] ?? 0) + 1; if (l[3] === "escalated") f.escalated = true; }
     if (ts.length) f.start = Math.min(f.start ?? Infinity, ...ts);
     f.last = Math.max(f.last, mt(`.rounds-${s}`), mt(`.rounds-${s}.log`), ...ts);
     by.set(name, f);

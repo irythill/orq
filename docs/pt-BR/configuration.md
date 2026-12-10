@@ -87,6 +87,7 @@ review_retry = 1                         # review headless que termina sem vered
 review_fail_streak = 2                   # revisor (agente + modelo) cujas últimas N reviews falharam sai do `orq pick review`
 review_fail_hours = 24                   # … contando só as reviews das últimas N horas, a não ser que ninguém mais possa revisar
 max_rounds = 2                           # rodadas de revisão por sessão do implementador antes do limite
+underclass_rounds = 2                    # rodadas de revisão que marcam uma frente como subclassificada no `orq stats`
 on_max_rounds = "ask"                    # ask: para e chama o usuário | diagnose: roda o watchdog e segue sozinho só com RECOMMENDATION continue, refix ou change-reviewer
 max_rounds_hard = 4                      # com "diagnose": além desse número de rodadas só o usuário segue (-F -F)
 auto_pr = "ask"                          # ask: PR só quando o usuário pede | draft | ready: o conductor faz push e abre o PR quando o gate passa
@@ -137,6 +138,7 @@ O classificador roda em modo headless e somente leitura. Configurações fixas c
 seguem a ordem declarada, assim como nos outros papéis; declarações antigas `agents.<nome>.roles = ["classifier"]` também
 são lidas. Configure o modelo em `agents.<nome>.models.classify`; o primeiro modelo configurado é usado. Com uma sugestão
 válida, o job resultante registra o nível final, o nível sugerido, o motivo em uma linha, o agente classificador e o modelo.
+O `orq stats --underclass` mede se o nível escolhido valeu a pena — veja [Subclassificação](pick.md#subclassificação).
 
 `git.branch_prefix` é aplicado aos nomes das branches de issues. O padrão é vazio; defina um valor pessoal como `"me/"`
 para distinguir suas branches. Os diretórios das worktrees usam `<repo>-<id-em-minúsculas>`, independentemente do prefixo.

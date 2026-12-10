@@ -58,6 +58,24 @@ argumentos de execução de um pick sem `--classify` e emite um aviso curto no s
 os argumentos retornados levam a sugestão e o nível final escolhido ao `.job.json` como metadados. Picks de revisão
 também passam `--level` ao agente, como de costume.
 
+## Subclassificação
+
+O `orq stats` marca uma frente de implementação (uma sessão `impl-<frente>`, o mesmo agrupamento do `orq rounds`) como
+subclassificada quando ela precisou de mais do que o nível em que rodou: um follow-up de revisão (`orq pick fix
+--same`) cujo esforço realmente superou o da rodada anterior, ou ela chegou a `[policy] underclass_rounds`
+rodadas de revisão (padrão 2). Um fix que manteve o mesmo esforço — já no limite, ou sem nada a subir — não conta como
+escalada por si só. A taxa é mostrada por nível e por classificador (agente e modelo; uma frente sem
+sugestão de classificador — `--level` explícito, nenhum classificador configurado, ou um job de antes dessa métrica —
+entra em `manual`), cada um com seu tamanho de amostra (`n`), além de quantas vezes um `--level` explícito substituiu
+a sugestão de um classificador.
+
+```bash
+orq stats --underclass [--json]          # taxa de subclassificação por nível e por classificador
+```
+
+Isso só mede se a classificação ficou baixa demais, não se ficou alta demais; calibrar o próprio classificador é
+trabalho separado.
+
 ## Segundo revisor
 
 `orq pick review --count 1` mantém o comportamento atual de uma revisão. `--count auto` segue `[policy.review]`;

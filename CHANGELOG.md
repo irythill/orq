@@ -12,6 +12,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 - `orq pick impl --classify` can use a configured classifier role and `models.classify` to suggest a task level; explicit
   `--level` wins, and classifier failures keep the current level. Job files record the final level and classifier
   suggestion details (#272).
+- `orq stats --underclass [--json]`: the under-classification rate per level and per classifier (agent+model, or
+  `manual` with no classifier suggestion), with sample sizes, plus how often an explicit `--level` overrode a
+  classifier's suggestion. A front counts as under-classified when a review follow-up's effort actually topped the
+  round it followed (a fix at the same effort, or already at the cap, does not count), or it reached
+  `[policy] underclass_rounds` review rounds (default 2) (#272).
 
 ## [0.24.0] — 2026-12-10
 
