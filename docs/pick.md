@@ -53,9 +53,9 @@ orq pick impl --classify .orquestra/<ID>/issue.md --plan .orquestra/<ID>/plan.md
 ```
 
 The classifier runs headless and read only. A supplied `--level` takes precedence over its suggestion. If no classifier
-is configured, it fails or times out, or its answer is invalid, the pick keeps the existing level and emits a short
-warning. When a suggestion is parsed, the returned agent arguments carry it into `.job.json`, alongside the final level
-used for the pick.
+is configured, it fails or times out, or its answer is invalid, the pick prints the same runner arguments as a pick
+without `--classify` and emits a short warning on stderr. When a suggestion is parsed, the returned arguments carry
+the suggestion and the final pick level into `.job.json` as metadata. Review picks also pass `--level` to the agent as usual.
 
 ## Second reviewer
 

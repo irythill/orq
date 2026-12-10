@@ -12,7 +12,7 @@ import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
-import { decodeLevelSuggestion, levelJobFields, type LevelSuggestion } from "../classifier.js";
+import { decodeLevelSuggestion, levelJobFields, type PickClassification } from "../classifier.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
@@ -88,7 +88,7 @@ export async function agent(argv: string[]): Promise<number> {
 async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
   let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
-  let classification: LevelSuggestion | undefined;
+  let classification: PickClassification | undefined;
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i], v = () => argv[++i] ?? "";

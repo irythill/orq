@@ -18,6 +18,10 @@ export interface LevelSuggestion {
   model: string;
 }
 
+export interface PickClassification extends LevelSuggestion {
+  finalLevel?: string;
+}
+
 interface ClassifierModel { model: string; effort?: string }
 interface ClassifierInput { cfg: Obj; agent: string; model: string; effort?: string; prompt: string; cwd: string; configCwd: string }
 export type ClassifierRunner = (input: ClassifierInput) => Promise<string> | string;
@@ -95,24 +99,26 @@ export function finalTaskLevel(current: string, explicit: boolean, suggestion?: 
 }
 
 /** Packs pick metadata into a shell-safe argument consumed by `orq agent`. */
-export function encodeLevelSuggestion(suggestion: LevelSuggestion): string {
-  return Buffer.from(JSON.stringify(suggestion)).toString("base64url");
+export function encodeLevelSuggestion(suggestion: LevelSuggestion, finalLevel: string): string {
+  return Buffer.from(JSON.stringify({ ...suggestion, finalLevel })).toString("base64url");
 }
 
 /** Decodes internal pick metadata; malformed values are ignored. */
-export function decodeLevelSuggestion(encoded: string): LevelSuggestion | undefined {
+export function decodeLevelSuggestion(encoded: string): PickClassification | undefined {
   try {
     const value = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8")) as Record<string, unknown>;
     const level = normalizeLevel(value.level), reason = oneLine(value.reason);
     if (!level || !reason || typeof value.agent !== "string" || !value.agent || typeof value.model !== "string" || !value.model) return undefined;
-    return { level, reason, agent: value.agent, model: value.model };
+    const finalLevel = typeof value.finalLevel === "string" ? value.finalLevel : undefined;
+    return { level, reason, agent: value.agent, model: value.model, finalLevel };
   } catch { return undefined; }
 }
 
 /** Job fields that preserve both the effective level and its optional classifier provenance. */
-export function levelJobFields(level: string, suggestion?: LevelSuggestion): Record<string, unknown> {
+export function levelJobFields(level: string, suggestion?: PickClassification): Record<string, unknown> {
+  const finalLevel = level || suggestion?.finalLevel;
   return {
-    ...(level ? { level } : {}),
+    ...(finalLevel ? { level: finalLevel } : {}),
     ...(suggestion ? {
       suggestedLevel: suggestion.level,
       suggestedLevelReason: suggestion.reason,
@@ -130,20 +136,20 @@ export async function suggestTaskLevel(cfg: Obj, issueText: string, planText: st
   if (!candidates.length) return { warning: m("no classifier configured", "nenhum classificador configurado") };
   const prompt = classifierPrompt(issueText, planText);
   const configCwd = typeof cfg._workspace === "string" ? cfg._workspace : process.cwd();
-  let failed = false;
+  let attempted = false;
   for (const name of candidates) {
     const a = ((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {};
     const spec = classifierModel(a);
-    if (!spec) { failed = true; continue; }
+    if (!spec) continue;
+    attempted = true;
     try {
       const answer = await run({ cfg, agent: name, model: spec.model, effort: spec.effort, prompt, cwd, configCwd });
       const parsed = parseLevelSuggestion(answer);
       if (parsed) return { suggestion: { ...parsed, agent: name, model: spec.model } };
-      failed = true;
-    } catch { failed = true; }
+    } catch { /* try the next configured classifier */ }
   }
-  return { warning: failed ? m("classifier failed; keeping the current level", "o classificador falhou; mantendo o nível atual")
-    : m("no classifier model configured; keeping the current level", "nenhum modelo de classificador configurado; mantendo o nível atual") };
+  return { warning: attempted ? m("classifier failed or returned an invalid answer", "o classificador falhou ou retornou uma resposta inválida")
+    : m("no classifier model configured", "nenhum modelo de classificador configurado") };
 }
 
 function classifierPrompt(issue: string, plan: string): string {

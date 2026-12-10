@@ -191,8 +191,9 @@ export async function pick(argv: string[]): Promise<number> {
     return 3;
   }
   if (explain) explainCandidates(res);
-  const pickedArgs = (candidate: NonNullable<typeof res.best>) => asArgs(candidate) + (classifyFile
-    ? ` --level ${level}${classification ? ` --classification ${encodeLevelSuggestion(classification)}` : ""}` : "");
+  const metadata = classification ? ` --classification ${encodeLevelSuggestion(classification, level)}` : "";
+  // Review retries use the original pick inputs. Other roles carry the level as job metadata only.
+  const ctx = role === "review" ? ctxForReview(implAgent, implVendor, level, net) : "";
   if (record) {
     mkdirSync(stateDir(), { recursive: true });
     appendFileSync(picksF, JSON.stringify({ t: Math.floor(Date.now() / 1000), role, level, agent: res.best.agent,
@@ -213,7 +214,7 @@ export async function pick(argv: string[]): Promise<number> {
       secondPick = pickSecondReview(pickInput, res.best);
       if (secondPick.result.best) {
         decision = secondReview(policy, { count, level, lines, scarcity: secondPick.result.best.scarcity });
-        if (decision.want) secondArgs = pickedArgs(secondPick.result.best) + ctxForReview(implAgent, implVendor, level, net, !classifyFile);
+        if (decision.want) secondArgs = asArgs(secondPick.result.best) + ctx + metadata;
       }
     }
     if (secondPick && !secondPick.result.best) {
@@ -236,12 +237,10 @@ export async function pick(argv: string[]): Promise<number> {
         model: secondPick.result.best.model }) + "\n");
     }
   }
-  // A review pick carries its inputs to `orq agent`, which re-picks with them when the review ends without a verdict.
-  const ctx = role !== "review" ? "" : ctxForReview(implAgent, implVendor, level, net, !classifyFile);
-  console.log(pickedArgs(res.best) + ctx);
+  console.log(asArgs(res.best) + ctx + metadata);
   if (secondArgs) console.log(secondArgs);
   return 0;
 }
 
-const ctxForReview = (implAgent: string | undefined, implVendor: string | undefined, level: string, net: boolean, includeLevel = true) =>
-  (implAgent ? ` --impl-agent ${implAgent}` : implVendor ? ` --impl-vendor ${implVendor}` : "") + (includeLevel ? ` --level ${level}` : "") + (net ? " --net" : "");
+const ctxForReview = (implAgent: string | undefined, implVendor: string | undefined, level: string, net: boolean) =>
+  (implAgent ? ` --impl-agent ${implAgent}` : implVendor ? ` --impl-vendor ${implVendor}` : "") + ` --level ${level}` + (net ? " --net" : "");

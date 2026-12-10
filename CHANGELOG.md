@@ -7,7 +7,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ## [Unreleased]
 
 ### Added
-- `orq pick --classify` can use a configured classifier role and `models.classify` to suggest a task level; explicit
+- `orq pick impl --classify` can use a configured classifier role and `models.classify` to suggest a task level; explicit
   `--level` wins, and classifier failures keep the current level. Job files record the final level and classifier
   suggestion details (#272).
 

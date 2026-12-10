@@ -163,11 +163,13 @@ same repo, the command waits its turn (never install by hand).
 In the child's prompt: "node_modules is shared (link): don't run install/add; if you need a new dependency, stop and
 tell me".
 **Dispatch** (no MCP; memory cap; writes in automatic mode — that is why implementation only happens in a worktree):
+Use the first line when a classifier is configured and you want a suggestion. For a manual pick, save the output of
+`orq pick impl --level <level>` to the same `.pick` file before dispatching.
 ```bash
 orq pick impl --classify $O/impl-<repo>.md > $O/impl-<repo>.pick    # issue + plan are in the prompt; fix rounds reuse it (step 6)
 orq agent $(cat $O/impl-<repo>.pick) -g <group> -t "<ID> impl <repo>" -d $WT -o $O/impl-<repo> -- $O/impl-<repo>.md
 ```
-Add `--level <simple|medium|heavy>` to the pick only when the conductor needs to override a configured suggestion.
+Pass `--level` alongside `--classify` to choose the level yourself and still record a valid suggestion.
 - The Claude account (`-c`) already comes from `orq pick` (one under the limit whose pace stays within it, then the least used).
 - Full final answer in `$O/impl-<repo>.out.md`; log in `.log`; the agent's session id in `.id`.
 - An agent without network (`network = false`, e.g. Codex): `orq agent` runs `git fetch origin` before a write run, so it can rebase locally. Push/PR: yours (step 7).

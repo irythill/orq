@@ -53,9 +53,10 @@ orq pick impl --classify .orquestra/<ID>/issue.md --plan .orquestra/<ID>/plan.md
 ```
 
 O classificador roda em modo headless e somente leitura. Um `--level` fornecido tem prioridade. Se o classificador não
-estiver configurado, falhar, exceder o tempo limite ou retornar uma resposta inválida, a escolha mantém o nível atual e
-emite um aviso curto. Quando a sugestão é interpretada, os argumentos retornados a carregam até o `.job.json`, junto com
-o nível final usado.
+estiver configurado, falhar, exceder o tempo limite ou retornar uma resposta inválida, o pick imprime os mesmos
+argumentos de execução de um pick sem `--classify` e emite um aviso curto no stderr. Quando a sugestão é interpretada,
+os argumentos retornados levam a sugestão e o nível final escolhido ao `.job.json` como metadados. Picks de revisão
+também passam `--level` ao agente, como de costume.
 
 ## Segundo revisor
 
