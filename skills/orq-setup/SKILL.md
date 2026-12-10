@@ -56,6 +56,8 @@ orq setup --answers /tmp/orq-answers.json      # {"agents":{"codex":{"plan":"lar
 Explain each `# Why:` line in plain words and ask what to change. Whatever they fix becomes `[roles.<role>] agent = ...`;
 the rest stays `auto`. Presets for those who want no questions: `--preset economy | quality | single-agent`.
 **Models** (`models.<role>.<level> = "model[@effort]"`): optional — without them each CLI uses its default model.
+When the agent supports a lighter model or effort, ask for one per level (`simple`/`medium`/`heavy`): `--level`
+does nothing for an agent left on just `default`, or with the same model+effort at every level.
 Offer `$ORQ/examples/irythill/config.toml` as an example, saying clearly **it is one person's choices**.
 **quota names:** what `orq quota` prints for that agent.
 

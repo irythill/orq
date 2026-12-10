@@ -144,6 +144,26 @@ export function modelFor(a: Obj, role: PickRole, level: string): [string, string
   return modelsFor(a, role, level)?.[0];
 }
 
+const LEVELS = ["simple", "medium", "heavy"];
+
+/** True when the role's level makes no difference for this agent: only `default` is configured, or every level
+ *  (simple/medium/heavy) resolves to the same model and effort — e.g. the effort is baked into the model name
+ *  (`...-high`). `--level` then has nothing to change, which is worth a warning. */
+export function levelless(a: Obj, role: PickRole): boolean {
+  if (a.models === undefined) return false; // no models configured at all: the CLI's own default, not a pick concern
+  const sets = new Set<string>();
+  for (const level of LEVELS) {
+    const cs = modelsFor(a, role, level);
+    sets.add(cs ? cs.map(([mo, ef]) => `${mo}@${ef ?? ""}`).sort().join(",") : "");
+  }
+  return sets.size <= 1;
+}
+
+/** The warning text for `levelless`. */
+export const levelWarning = (agent: string, role: PickRole) =>
+  m(`${agent}'s ${role} models don't vary by level: --level changes nothing for it (only "default", or every level resolves to the same model+effort)`,
+    `os modelos de ${role} de ${agent} não variam por nível: --level não muda nada para ele (só "default", ou todo nível resolve pro mesmo modelo+esforço)`);
+
 // --- per-model quota ---------------------------------------------------------------------------------------------------
 // A collector may add lines "<account>/<model> 5h=.. week=.." or "<account>/<family>+<family> ..." (antigravity: one per model
 // group, plus a model a run found exhausted). The model a pick is about
@@ -236,7 +256,11 @@ export function coolingDown(runs: { role: string; agent: string; model: string; 
 
 export function pick(inp: PickInput): PickResult {
   const warnings = legacyWarnings(inp.cfg);
-  const done = (r: PickResult) => (warnings.length ? { ...r, warnings } : r);
+  const done = (r: PickResult) => {
+    const a = r.best && ((inp.cfg.agents ?? {}) as Record<string, Obj>)[r.best.agent];
+    const all = a && levelless(a, inp.role) ? [...warnings, levelWarning(r.best!.agent, inp.role)] : warnings;
+    return all.length ? { ...r, warnings: all } : r;
+  };
   // The issue's reviewers (watchdog) and a review cool-down are out only while someone else passes every filter.
   const once = (x: PickInput) => {
     const first = pickOnce(x);

@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq pick --explain` warns when the picked agent's `models.<role>` has no level-specific model or effort (only `default`, or every level resolving to the same model+effort, e.g. the effort baked into the model name): `--level` changes nothing for it (#56).
+
 ## [0.21.0] — 2026-12-09
 
 ### Added
