@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- O `orq pick --explain` avisa quando o `models.<papel>` do agente escolhido não tem modelo ou esforço específico por nível (só `default`, ou todo nível resolve pro mesmo modelo+esforço, ex. esforço embutido no nome do modelo): o `--level` não muda nada para ele (#56).
+
 ## [0.21.0] — 2026-12-09
 
 ### Adicionado

@@ -25,6 +25,8 @@
    (mediana ponderada por execução ÷ a fração aprovada na primeira revisão, ou respondida para revisores). Se algum
    candidato medido não tiver a divisão, a escolha inteira usa tokens novos. `--explain` indica qual contagem foi usada.
    `reserve` e `policy.pacing_penalty` saíram: o `orq pick` avisa e lê `reserve` como `shared`.
+   Quando o `models.<papel>` do agente escolhido só tem `default`, ou o mesmo modelo e esforço em todo nível (esforço
+   embutido no nome do modelo, ex. `...-high`), o `--level` não muda nada para ele: o `orq pick` avisa.
 4. **O watchdog** (`orq rounds --diagnose`), sem `[roles.watchdog]`, pontua os pools de opinion e review juntos: agentes de opinion ganham um
    bônus `weights.prefer` (0,30), então um único agente de opinion sem cota não deixa o diagnóstico sem agente. Ele não é o implementador
    nem o revisor da issue (`--review-agent`) enquanto outro agente puder assumir.
