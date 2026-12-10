@@ -326,7 +326,8 @@ export function collectRuns(ws: string, days: number, maxRounds = 2): Run[] {
 function attachDesignRecords(ws: string, runs: Run[]): void {
   const issues = new Set(runs.filter((r) => r.role === "review").map((r) => r.issue));
   for (const issue of issues) {
-    const dir = join(ws, ".orquestra", issue), records = designReviewRecords(dir);
+    let records: ReturnType<typeof designReviewRecords>;
+    try { records = designReviewRecords(join(ws, ".orquestra", issue)); } catch { continue; }
     const byName = new Map(records.filter((r) => r.enabled).map((r) => [r.review, r]));
     for (const run of runs.filter((r) => r.issue === issue && r.role === "review")) {
       const record = byName.get(run.name);

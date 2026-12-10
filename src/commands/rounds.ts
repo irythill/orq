@@ -123,7 +123,7 @@ function setSeverity(dir: string, review: string, n: number | undefined, raw: st
   if (!raw || !normalizeSeverity(raw)) { console.error(raw ? `unknown severity: ${raw}` : USAGE); return 2; }
   try {
     const f = markSeverity(dir, review, n, raw, why);
-    console.log(`${review} ${n}. ${findingLabel(fs[n - 1]?.severity ?? f.severity, f.severity, invalid.has(n))} ${f.title.slice(0, 120)}`);
+    console.log(`${review} ${n}. ${findingLabel(fs[n - 1]?.severity ?? f.severity, f.severity, invalid.has(n), fs[n - 1]?.design, fs[n - 1]?.designAction)} ${f.title.slice(0, 120)}`);
     return 0;
   } catch (e) { console.error((e as Error).message); return 2; }
 }
