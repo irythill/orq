@@ -3710,8 +3710,11 @@ test("rounds: design tags parse direction and never block by default", () => {
     ["design", true, "add", "src/a.ts"], ["design", true, "remove", "src/b.ts"],
   ]);
   assert.equal(hasVerdict("- [design] src/a.ts:1 Long function; smallest change: split the parsing step."), true);
-  assert.equal(metrics("X-261", { rounds: 1, max: 2, perRound: [], secs: 0, findings: fs }).level, "ok");
-  assert.equal(repeats([...fs, ...fs.map((f) => ({ ...f, round: 1 }))]).length, 0);
+  const findings = [...fs, ...fs.map((f) => ({ ...f, round: 1 }))];
+  const result = metrics("X-261", { rounds: 1, max: 2, perRound: [], secs: 0, findings });
+  assert.deepEqual(result.bySeverity, { design: 4 });
+  assert.deepEqual(result.repeats, []);
+  assert.equal(result.level, "ok");
   assert.equal((DEFAULTS.policy as Record<string, unknown>).review && ((DEFAULTS.policy as Record<string, unknown>).review as Record<string, unknown>).design, "off");
 });
 
