@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-10
+
 ## [0.22.0] — 2026-12-10
 
 ### Added
