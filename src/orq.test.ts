@@ -5277,6 +5277,33 @@ test("orq rounds: design findings are measured per reviewer, invalidatable and p
   rmSync(root, { recursive: true, force: true });
 });
 
+test("rounds: an omitted design finding needs a change in its file in the fix diff (#261)", async (t) => {
+  const { designReviewRecords } = await import("./rounds.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-design-fix-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = (name: string, body: string) => writeFileSync(join(dir, name), body);
+  const change = (file: string) => `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -42 +42 @@\n-old\n+new\n`;
+  write("review-api.out.md", "- [design:add] src/a.ts:42 Extract the shared validation.\n- [design:remove] src/b.ts:42 Inline the wrapper.\n");
+  write("fix-1.md", "Apply the fix.\n");
+  write("review-api-1.out.md", "APPROVED\n");
+  write("review-api-1.done", "status=ok\n");
+  write("review-api-1.diff", change("src/a.ts") + change("src/b.ts"));
+  const outcomes = () => {
+    const first = designReviewRecords(dir).find((r) => r.round === 0)!;
+    return [first.accepted, first.ignored];
+  };
+
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("fix-1.diff", change("src/other.ts"));
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("fix-1.diff", change("src/b.ts"));
+  assert.deepEqual(outcomes(), [1, 1]);
+  write("review-api-1.out.md", "Review unfinished.\n");
+  assert.deepEqual(outcomes(), [0, 2]);
+  write("review-api-1.out.md", "- [design:remove] src/b.ts:42 Inline the wrapper.\n");
+  assert.deepEqual(outcomes(), [0, 2]);
+});
+
 test("orq stats --json includes design outcomes per reviewer and model (#261)", async () => {
   const { root } = sandbox(), d = join(root, ".orquestra", "DESIGN-261");
   mkdirSync(d, { recursive: true });

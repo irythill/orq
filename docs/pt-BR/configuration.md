@@ -172,6 +172,11 @@ incorporar ou excluir uma camada. São sugestões: não bloqueiam a aprovação 
 e `orq stats` medem achados, aceitação, invalidade, direção e rodadas extras por revisor e modelo. O conductor pode
 promover um achado de design com `orq rounds <ID> --severity <review> <n> blocker` quando ele deve bloquear.
 
+A taxa de aceitação é a proporção de achados de design válidos que foram promovidos ou parecem corrigidos. Para um
+achado sem promoção, a próxima revisão bem-sucedida do mesmo trabalho precisa omiti-lo e o `fix-<n>.diff` daquela
+rodada precisa mostrar uma alteração de texto no arquivo citado. A estimativa é feita por arquivo. Achados válidos sem
+essa evidência contam como ignorados. Achados inválidos são contabilizados à parte.
+
 Um comando opcional por repo gera métricas como parte de `orq verify`, somente quando a rubrica está ativa. Ele recebe
 os caminhos alterados em relação a `origin/<base>` pelo placeholder obrigatório `{files}`. A saída padrão é salva em
 `<prefixo-verify>.design.txt`, que o playbook `/issue` pode anexar à revisão. Repos sem `design` são ignorados sem aviso.

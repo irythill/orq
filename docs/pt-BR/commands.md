@@ -35,4 +35,4 @@ Com `[policy.review] design = "suggest"`, `orq rounds <ID>` e `orq stats` mostra
 modelo: achados por revisão e por 100 linhas alteradas, taxas de aceitação e invalidade, adição/remoção de abstrações e
 rodadas extras de fix após a promoção de um achado de design. Achados `[design]` ficam fora das contagens de blockers e
 repetições, a menos que o conductor promova um explicitamente com `--severity`. Esses campos aparecem no `--json` dos
-dois comandos.
+dois comandos. Veja como a [rubrica de design](configuration.md#rubrica-de-design) contabiliza a aceitação.

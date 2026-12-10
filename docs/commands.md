@@ -35,3 +35,4 @@ With `[policy.review] design = "suggest"`, `orq rounds <ID>` and `orq stats` rep
 model: findings per review and per 100 changed lines, acceptance and invalid rates, abstraction additions/removals, and
 extra fix rounds after a design finding was promoted. `[design]` findings stay outside blocker and repeat counts unless
 the conductor explicitly promotes one with `--severity`. These fields are included in both commands' `--json` output.
+See how the [design rubric](configuration.md#design-rubric) counts acceptance.

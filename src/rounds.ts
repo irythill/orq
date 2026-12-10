@@ -132,6 +132,16 @@ export function similar(a: Pick<Finding, "file" | "title">, b: Pick<Finding, "fi
   return j >= (both ? SIMILAR_FILE : SIMILAR_LOOSE);
 }
 
+/** Paths with text changes in a fix diff, including files deleted by the fix. */
+function fixDiffFiles(diff: string): Set<string> {
+  const files = new Set<string>();
+  for (const [, before, after] of diff.matchAll(/^--- (?:a\/([^\r\n]+)|\/dev\/null)\r?\n\+\+\+ (?:b\/([^\r\n]+)|\/dev\/null)\r?\n@@ /gm)) {
+    if (before) files.add(before.trimEnd());
+    if (after) files.add(after.trimEnd());
+  }
+  return files;
+}
+
 /** Per-review rubric outcomes from the saved answer, pick, diff and human judgments in an issue folder. */
 export function designReviewRecords(dir: string, names = readdirSync(dir)): DesignReview[] {
   const fixes = new Set(names.map((n) => /^fix-(\d+)\.md$/.exec(n)?.[1]).filter((n): n is string => n !== undefined));
@@ -156,10 +166,11 @@ export function designReviewRecords(dir: string, names = readdirSync(dir)): Desi
       model, changedLines, design, enabled: /design rubric\b/i.test(prompt) || design.length > 0 }];
   });
   return source.map((current) => {
-    const followup = source.filter((next) => next.stem === current.stem && next.round > current.round
+    const followup = current.design.length ? source.filter((next) => next.stem === current.stem && next.round > current.round
       && (!existsSync(join(dir, `${next.review}.done`)) || /\bstatus=ok\b/.test(read(join(dir, `${next.review}.done`))))
-      && (!existsSync(join(dir, `${next.review}.done`)) || read(join(dir, `${next.review}.out.md`)).trim() !== ""))
-      .sort((a, b) => a.round - b.round)[0];
+      && hasVerdict(read(join(dir, next.name))))
+      .sort((a, b) => a.round - b.round)[0] : undefined;
+    const changedFiles = followup ? fixDiffFiles(read(join(dir, `fix-${followup.round}.diff`))) : undefined;
     let findings = current.design.length, accepted = 0, ignored = 0, invalid = 0, add = 0, remove = 0, promoted = false;
     for (const f of current.design) {
       if (f.invalid) { invalid++; continue; }
@@ -167,7 +178,8 @@ export function designReviewRecords(dir: string, names = readdirSync(dir)): Desi
       if (f.designAction === "remove") remove++;
       const raised = HEAVY.has(f.severity);
       promoted ||= raised;
-      const fixed = Boolean(followup && !followup.design.some((later) => !later.invalid && similar(f, later)));
+      const fixed = followup && changedFiles?.has(f.file.replace(/^\.\//, ""))
+        && !followup.design.some((later) => !later.invalid && similar(f, later));
       if (raised || fixed) accepted++; else ignored++;
     }
     return { review: current.review, round: current.round, agent: current.agent, model: current.model,
@@ -440,7 +452,7 @@ export function markInvalid(dir: string, review: string, ns: number[], why = "")
 /** Cheap change signature of an issue folder (names + mtimes, no reads) for caching collectRounds between redraws. */
 export function roundsSig(ws: string, issue: string): string {
   const dir = join(ws, ".orquestra", issue);
-  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.md|review2?-.+\.(?:out\.md|pick|diff|prompt\.md)|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
+  try { return readdirSync(dir).filter((n) => /^(fix-\d+\.(?:md|diff)|review2?-.+\.(?:out\.md|pick|diff|prompt\.md|done)|\.rounds-.+|\.invalid\.log|\.severity\.log|impl-.+\.(?:md|id))$/.test(n)).map((n) => `${n}:${statSync(join(dir, n)).mtimeMs}`).join("|"); } catch { return ""; }
 }
 
 /** Board marker: "r2/2 ⚠", "r3/2 ✗"; just "r1/2" when ok. */

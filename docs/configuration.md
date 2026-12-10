@@ -172,6 +172,11 @@ deleting one. They are suggestions and do not block approval or start a fix roun
 findings, acceptance, invalidity, direction and extra rounds per reviewer and model. A conductor can promote a design
 finding with `orq rounds <ID> --severity <review> <n> blocker` when it should block.
 
+The acceptance rate is the share of valid design findings that were promoted or appear fixed. For an unpromoted
+finding, the next successful review of the same work must omit it and that round's `fix-<n>.diff` must show a text
+change in the cited file. This is an estimate based on the file. Valid findings without this evidence count as
+ignored. Invalid findings are reported separately.
+
 An optional per-repo metrics command runs as part of `orq verify` only when the rubric is enabled. It receives the
 changed paths against `origin/<base>` through the required `{files}` placeholder. Its standard output is saved to
 `<verify-prefix>.design.txt`, which the `/issue` playbook can attach to the review. A repo without `design` is skipped
