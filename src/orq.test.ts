@@ -1567,6 +1567,11 @@ test("pick: warns when the picked agent's role has no level-specific model or ef
     roles: { primary: { agent: "a" } } };
   assert.equal(levelless(varied.agents.a, "impl"), false);
   assert.equal(pick({ ...base, cfg: varied, role: "impl" }).warnings, undefined);
+  // each level lists several candidates; they share a first model ("m") but the full sets differ per level
+  const variedLists = { agents: { a: { models: { impl: { simple: ["m", "n"], medium: ["m", "p"], heavy: ["m", "q"] } } } },
+    roles: { primary: { agent: "a" } } };
+  assert.equal(levelless(variedLists.agents.a, "impl"), false);
+  assert.equal(pick({ ...base, cfg: variedLists, role: "impl" }).warnings, undefined);
 });
 
 test("agyNote: idle vs expired vs fresh; the idle note reaches pick's rejection detail", () => {

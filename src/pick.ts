@@ -151,12 +151,12 @@ const LEVELS = ["simple", "medium", "heavy"];
  *  (`...-high`). `--level` then has nothing to change, which is worth a warning. */
 export function levelless(a: Obj, role: PickRole): boolean {
   if (a.models === undefined) return false; // no models configured at all: the CLI's own default, not a pick concern
-  const seen = new Set<string>();
+  const sets = new Set<string>();
   for (const level of LEVELS) {
-    const c = modelFor(a, role, level);
-    if (c) seen.add(`${c[0]}@${c[1] ?? ""}`);
+    const cs = modelsFor(a, role, level);
+    sets.add(cs ? cs.map(([mo, ef]) => `${mo}@${ef ?? ""}`).sort().join(",") : "");
   }
-  return seen.size <= 1;
+  return sets.size <= 1;
 }
 
 /** The warning text for `levelless`. */
