@@ -3334,12 +3334,17 @@ test("setup: interactive write-config question defaults to yes; no writes config
   const { root, env, run } = sandbox(), bin = join(root, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "claude"), "");
-  (env as Record<string, string>).PATH = `${bin}${delimiter}${process.env.PATH}`;
+  // Only the fake `claude` plus git's own dir are on PATH: no other agent CLI the host happens to have
+  // installed must be picked up by detect(), or the scripted answers below stop lining up with the questions.
+  const gitDir = dirname(spawnSync("command", ["-v", "git"], { shell: true, encoding: "utf8" }).stdout.trim());
+  (env as Record<string, string>).PATH = `${bin}${delimiter}${gitDir}`;
   const configFile = join(env.HOME, ".config", "orq", "config.toml");
   const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
   // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
   const answers = "n\n\n\n\n\n\n\n";
 
+  // All answers piped at once, as a real `printf ... | orq setup` would: every line must survive even
+  // though they can all arrive in a single stdin chunk, before the code asks for the next one.
   let r = interactive(`${answers}n\n`);
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /config not written — run orq setup again or orq setup --answers <file> --write/);
