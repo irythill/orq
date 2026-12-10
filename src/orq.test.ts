@@ -18,6 +18,7 @@ import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
+import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
@@ -1357,6 +1358,135 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   const off = join(root, "out", "review-off");
   assert.equal(go(off).status, 1);
   assert.ok(!existsSync(`${off}.try1.done`));
+});
+
+test("classifier: documented pick commands include the required role", () => {
+  const files = ["CHANGELOG.md", "CHANGELOG.pt-BR.md", "docs/configuration.md", "docs/pt-BR/configuration.md",
+    "docs/pick.md", "docs/pt-BR/pick.md", "skills/issue/SKILL.md"];
+  for (const file of files)
+    assert.doesNotMatch(readFileSync(new URL("../" + file, import.meta.url), "utf8"), /\borq\s+pick\s+--classify\b/, file);
+});
+
+test("classifier: resolves the classifier role and its classify model", async () => {
+  const { classifierAgents, classifierModel } = await import("./classifier.js");
+  const cfg = { roles: { classifier: { agent: "first", fallback: ["second"] } }, agents: {
+    first: { models: { classify: { simple: ["fast@low", "other"], default: "fallback" } } },
+  } };
+  assert.deepEqual(classifierAgents(cfg), ["first", "second"]);
+  assert.deepEqual(classifierModel(cfg.agents.first), { model: "fast", effort: "low" });
+  assert.deepEqual(classifierAgents({ roles: { classifier: { pick: "auto", pool: ["x", "y"] } } }), ["x", "y"]);
+  assert.deepEqual(classifierAgents({ agents: { old: { roles: ["classifier"] } } }), ["old"]);
+});
+
+test("classifier: parses short answers, honors explicit levels, and falls back on failure", async () => {
+  const { parseLevelSuggestion, finalTaskLevel, suggestTaskLevel } = await import("./classifier.js");
+  assert.deepEqual(parseLevelSuggestion('```json\n{"level":"heavy","reason":"Cross-cutting changes span several systems."}\n```'),
+    { level: "heavy", reason: "Cross-cutting changes span several systems." });
+  assert.deepEqual(parseLevelSuggestion("Suggested level: SIMPLE\nReason: One localized change."),
+    { level: "simple", reason: "One localized change." });
+  assert.deepEqual(parseLevelSuggestion("medium — Several files and a business rule."),
+    { level: "medium", reason: "Several files and a business rule." });
+  assert.equal(parseLevelSuggestion("maybe medium"), undefined);
+
+  const cfg = { roles: { classifier: { agent: "cheap" } }, agents: { cheap: { models: { classify: { default: "small-model" } } } } };
+  const seen: string[] = [];
+  const result = await suggestTaskLevel(cfg, "Issue text", "Plan text", "/work", (input) => {
+    seen.push(`${input.agent}:${input.model}`);
+    assert.match(input.prompt, /Issue:\nIssue text/);
+    assert.match(input.prompt, /Plan:\nPlan text/);
+    return '{"level":"heavy","reason":"The change is broad."}';
+  });
+  assert.deepEqual(seen, ["cheap:small-model"]);
+  assert.deepEqual(result.suggestion, { level: "heavy", reason: "The change is broad.", agent: "cheap", model: "small-model" });
+  assert.equal(finalTaskLevel("simple", true, result.suggestion), "simple");
+  assert.equal(finalTaskLevel("medium", false, result.suggestion), "heavy");
+
+  const failed = await suggestTaskLevel(cfg, "Issue", "Plan", "/work", () => { throw new Error("mock timeout"); });
+  assert.equal(failed.suggestion, undefined);
+  assert.ok(failed.warning);
+  assert.equal(finalTaskLevel("medium", false, failed.suggestion), "medium");
+  const absent = await suggestTaskLevel({}, "Issue", "Plan", "/work", () => { throw new Error("must not run"); });
+  assert.equal(absent.suggestion, undefined);
+  assert.ok(absent.warning);
+  const noModel = await suggestTaskLevel({ roles: cfg.roles }, "Issue", "Plan", "/work", () => assert.fail("must not run"));
+  assert.deepEqual(noModel, { warning: "no classifier model configured" });
+});
+
+test("pick: classification preserves fallback arguments and records both levels without changing the impl budget", (t) => {
+  const { root, env, run } = sandbox();
+  t.after(async () => {
+    // Result files can appear before the detached runners release their working directories on Windows.
+    const agents = join(env.XDG_STATE_HOME, "orq", "agents");
+    if (process.platform === "win32" && existsSync(agents)) {
+      let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
+        .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
+      const deadline = Date.now() + 15_000;
+      while (running.length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running = running.filter(alive);
+      }
+      assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  });
+  const testEnv = env as Record<string, string | undefined>;
+  testEnv.ORQ_TERMINAL = "plain";
+  testEnv.XDG_RUNTIME_DIR = root;
+  delete testEnv.HERDR_PANE_ID;
+  const cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), tool = join(root, "mock-agent.mjs"), prompt = join(root, "prompt.md");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(root, "herdr-board.quota"), "");
+  writeFileSync(prompt, "task\n");
+  const mock = { run: `'${process.execPath}' '${tool}'`, mem_max: "off" };
+  const config = (classify: boolean) => writeFileSync(join(cfgDir, "config.json"), JSON.stringify({
+    agents: {
+      mock: { ...mock, models: { impl: { simple: "light-model", medium: "medium-model", heavy: "large-model" },
+        review: { default: "review-model" } } },
+      classifier: { ...mock, models: { classify: { default: "small-model" }, review: { default: "alternate-review-model" } } },
+    },
+    roles: { primary: { agent: "mock" }, reviewer: { agent: "mock", fallback: ["classifier"] },
+      ...(classify ? { classifier: { agent: "classifier" } } : {}) },
+    policy: { budget: { impl: { turns: [10, 20] }, heavy: { turns: [1, 2] } } },
+  }));
+  const pick = (...args: string[]) => {
+    const result = run("pick", ...args, "--no-record");
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const classify = ["--classify", prompt];
+  const heavy = ["--level", "heavy"];
+  const review = ["review", "--impl-agent", "implementer", ...heavy, "--net", "--count", "2"];
+  writeFileSync(tool, "process.exitCode = 1;\n");
+  for (const configured of [false, true]) {
+    config(configured);
+    const implArgs = configured ? ["impl", ...heavy] : ["impl"];
+    for (const args of [implArgs, review]) {
+      const fallback = pick(...args, ...classify);
+      assert.equal(fallback.stdout, pick(...args).stdout);
+      assert.match(fallback.stderr, configured ? /classifier failed/ : /no classifier configured/);
+    }
+  }
+  writeFileSync(tool, 'console.log(JSON.stringify({ level: "simple", reason: "A narrow change." }));\n');
+  assert.match(pick("impl", ...classify).stdout, /^-a mock -m light-model --classification /);
+  const reviews = pick(...review, ...classify).stdout.trim().split(/\r?\n/);
+  assert.equal(reviews.length, 2);
+  assert.match(reviews[0], /^-a mock -m review-model --impl-agent implementer --level heavy --net --classification \S+$/);
+  assert.match(reviews[1], /^-a classifier -m alternate-review-model --impl-agent implementer --level heavy --net --classification \S+$/);
+  const selected = pick("impl", ...classify, ...heavy).stdout.trim();
+  assert.match(selected, /^-a mock -m large-model --classification \S+$/);
+
+  const prefix = join(root, "out", "impl-task");
+  const started = run("agent", ...selected.split(/\s+/), "-t", "T", "-d", root, "-o", prefix, "--", prompt);
+  assert.equal(started.status, 0, started.stderr);
+  const done = run("wait", "--timeout", "30", prefix);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8"));
+  assert.equal(job.level, "heavy");
+  assert.equal(job.suggestedLevel, "simple");
+  assert.equal(job.suggestedLevelReason, "A narrow change.");
+  assert.equal(job.classifierAgent, "classifier");
+  assert.equal(job.classifierModel, "small-model");
+  assert.deepEqual(job.budget.turns, [10, 20]);
 });
 
 test("pick: priors blend with few observations and exploration is bounded", async () => {
