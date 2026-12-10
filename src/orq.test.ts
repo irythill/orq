@@ -3345,7 +3345,6 @@ test("setup: interactive write-config question defaults to yes; no writes config
     writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   }
   (env as Record<string, string>).PATH = bin;
-  const configFile = join(env.HOME, ".config", "orq", "config.toml");
   const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
   // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
   const answers = "n\n\n\n\n\n\n\n";
@@ -3356,13 +3355,13 @@ test("setup: interactive write-config question defaults to yes; no writes config
   assert.equal(r.status, 1, r.stdout + r.stderr);
   assert.match(r.stdout, /config not written — run orq setup again or orq setup --answers <file> --write/);
   assert.doesNotMatch(r.stdout, /Next:/);
-  assert.ok(!existsSync(configFile));
+  assert.ok(!existsSync(join(env.XDG_CONFIG_HOME ?? join(env.HOME!, ".config"), "orq", "config.toml")));
 
   r = interactive(`${answers}\n\n`); // Enter on the write question too: defaults to yes
   assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.match(r.stdout, /written: /);
+  const written = /written: (.+)/.exec(r.stdout)?.[1]?.trim();
+  assert.ok(written && existsSync(written), r.stdout);
   assert.match(r.stdout, /Next:/);
-  assert.ok(existsSync(configFile));
 });
 
 test("completion: scripts per shell, each one checked by its own shell when it is installed", () => {
