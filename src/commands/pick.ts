@@ -3,7 +3,7 @@
 // <state dir>/picks.jsonl (that feeds rotation). Exit 3 = no candidate: ask the user.
 // Review accepts --count auto|1|2 (default 1); a requested second pick follows review policy and keeps the first pick if unavailable.
 // `orq pick fix --same <file>`: the implementer's saved pick, effort one level up (no choice, nothing recorded).
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -28,6 +28,38 @@ const QCACHE = join(process.env.XDG_RUNTIME_DIR ?? tmpdir(), "herdr-board.quota"
 async function quotaText(cfg: Obj): Promise<string> {
   if (existsSync(QCACHE) && Date.now() - statSync(QCACHE).mtimeMs < 600_000) return readFileSync(QCACHE, "utf8");
   return (await collect((cfg.quota ?? {}) as Record<string, Source>)).join("\n");
+}
+
+/** Live children (no terminal status, no .done yet, runner still alive) across every workspace, by agent and
+ *  account — from the global run-state files (<state dir>/agents/*.json; one per child, from any workspace). */
+function liveChildren(): { agent: string; account?: string }[] {
+  const dir = join(stateDir(), "agents");
+  let files: string[];
+  try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { return []; }
+  const out: { agent: string; account?: string }[] = [];
+  for (const f of files) {
+    try {
+      const s = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, unknown>;
+      const status = typeof s.status === "string" ? s.status : undefined;
+      if (status === "ok" || status === "fail" || status === "killed") continue;
+      const prefix = String(s.prefix ?? "");
+      if (prefix && existsSync(`${prefix}.done`)) continue;
+      const pid = Number(s.pid);
+      if (!(pid > 0)) continue;
+      try { process.kill(pid, 0); } catch (e) { if ((e as NodeJS.ErrnoException).code !== "EPERM") continue; }
+      out.push({ agent: String(s.agent ?? ""), account: typeof s.account === "string" ? s.account : undefined });
+    } catch { /* torn or foreign state file */ }
+  }
+  return out;
+}
+
+function liveCounts(children: { agent: string; account?: string }[]): { byAgent: Map<string, number>; byAccount: Map<string, number> } {
+  const byAgent = new Map<string, number>(), byAccount = new Map<string, number>();
+  for (const c of children) {
+    byAgent.set(c.agent, (byAgent.get(c.agent) ?? 0) + 1);
+    if (c.account) byAccount.set(c.account, (byAccount.get(c.account) ?? 0) + 1);
+  }
+  return { byAgent, byAccount };
 }
 
 /** Added plus deleted lines from the selected base, or undefined when git cannot measure the diff. */
@@ -89,6 +121,10 @@ export async function pick(argv: string[]): Promise<number> {
   if (countSet && (!(["auto", "1", "2"] as string[]).includes(count) || role !== "review")) { console.error(USAGE); return 2; }
   const { cfg } = loadConfig(ws);
   if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
+  // "default" means orq conductor started without a specific account: which one that is can't be told, so
+  // headroomFor falls back to its old per-agent behavior (every account of the conductor's agent).
+  if (process.env.ORQ_CONDUCTOR_ACCOUNT && process.env.ORQ_CONDUCTOR_ACCOUNT !== "default")
+    cfg._conductorAccount = process.env.ORQ_CONDUCTOR_ACCOUNT;
   const agents = (cfg.agents ?? {}) as Record<string, Obj>;
   if (implAgent && !implVendor) implVendor = vendorOf(implAgent, agents[implAgent]);
   // review/opinion with an auto pool of more than one declared agent: --impl-agent/--impl-vendor is required so the
@@ -121,8 +157,9 @@ export async function pick(argv: string[]): Promise<number> {
   const r0 = resolveRole(cfg, role);
   const missing = new Map<string, string>();
   for (const n of r0.mode === "fixed" ? r0.order : r0.pool) { const why = agents[n] && missingBinary(cfg, n); if (why) missing.set(n, why); }
+  const { byAgent: liveByAgent, byAccount: liveByAccount } = liveCounts(liveChildren());
   const pickInput: PickInput = { cfg, role, level, implVendor, implAgent, exclude, reviewAgents, commitBase, net, missing, stats, quota: parseQuota(qt), windows: parseWindows(qt),
-    blocks: new Set(Object.keys(loadBlocks())), recent, cooling };
+    blocks: new Set(Object.keys(loadBlocks())), recent, cooling, liveByAgent, liveByAccount };
   const res = choose(pickInput);
   for (const wn of res.warnings ?? []) console.error(`orq pick: ${m("warning", "aviso")}: ${wn}`);
   if (!res.best) {

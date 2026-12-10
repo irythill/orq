@@ -15,7 +15,7 @@ import { m } from "../i18n.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
-import { limitsFor, modelFor } from "../pick.js";
+import { headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
@@ -107,6 +107,9 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (!a) { console.error(m("missing -a (if it came from orq pick, it found no candidate): nothing started", "faltou -a (se veio do orq pick, ele não achou candidato): nada foi iniciado")); return 2; }
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
+  if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
+  if (process.env.ORQ_CONDUCTOR_ACCOUNT && process.env.ORQ_CONDUCTOR_ACCOUNT !== "default")
+    cfg._conductorAccount = process.env.ORQ_CONDUCTOR_ACCOUNT;
   const def = agentDef(cfg, a);
   const runRole = (role || roleOf(basename(o), ro, Boolean(resume))) as PickRole;
   // No -m: the model configured for the role (what orq pick would give), else the CLI's default.
@@ -327,11 +330,10 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       const from = carrySession(claudeAccounts(), acc, resume);
       if (from) console.log(m(`[orq agent] session ${resume} copied from account ${from} to ${acc}`, `[orq agent] sessão ${resume} copiada da conta ${from} para ${acc}`));
     }
-    // Stop the run once the account reaches the pick limits (policy.quota_guard = false turns it off).
-    if (getPath(cfg, "policy.quota_guard") !== false) {
-      const ad = ((cfg.agents ?? {}) as Record<string, Obj>)[a] ?? {};
-      quotaGuard = guardFor(ac, limitsFor((cfg.policy ?? {}) as Obj, "high"), Number(ad.headroom ?? 0));
-    }
+    // Stop the run once the account reaches the pick limits (policy.quota_guard = false turns it off); the same
+    // headroom orq pick used to choose this account (agents.<a>.headroom, else the conductor's own, scoped to it).
+    if (getPath(cfg, "policy.quota_guard") !== false)
+      quotaGuard = guardFor(ac, limitsFor((cfg.policy ?? {}) as Obj, "high"), headroomFor(cfg, a, acc));
   }
   const unit = `herdr-agent-${Math.floor(Date.now() / 1000)}-${process.pid}`; // herdr-board lists herdr-agent-* scopes
   const prior = inheritedRetry();
@@ -981,7 +983,8 @@ async function runJob(file: string): Promise<number> {
   const stateF = join(stateDir(), "agents", `${j.unit}.json`);
   const at = new Date().toISOString();
   let meterState: Obj | undefined;
-  const state = (extra: Obj = {}) => { try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at, ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
+  const state = (extra: Obj = {}) => { try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at,
+    ...(j.quotaGuard?.account ? { account: j.quotaGuard.account } : {}), ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();

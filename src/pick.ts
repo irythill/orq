@@ -24,6 +24,8 @@ export interface PickInput {
   cooling?: Map<string, number> /* coolKey → failed reviews in a row (coolingDown) */;
   avoidVendors?: Set<string> /* prefer a reviewer outside these vendors; retried without this set if none pass */;
   avoidModels?: Set<string> /* models not to repeat when relaxing the vendor preference */;
+  liveByAgent?: Map<string, number> /* agent → live children across every workspace (no .done yet) */;
+  liveByAccount?: Map<string, number> /* account → live children across every workspace */;
 }
 export interface Candidate {
   agent: string; model: string; effort?: string; acct?: string; score: number; why: string; scarcity: number;
@@ -116,6 +118,24 @@ const FIVE = { simple: 90, medium: 85, heavy: 80 } as Record<string, number>;
 export function limitsFor(pol: Obj, level: string): [number, number] {
   const five = { ...FIVE, ...((pol.quota_5h ?? {}) as Record<string, number>) };
   return [Math.min(Number(five[level] ?? five.medium), Number(pol.quota_limit ?? 90)), Number(pol.quota_week ?? 95)];
+}
+
+/** The active or configured conductor (cfg._conductorAgent, set from ORQ_CONDUCTOR_AGENT, else roles.conductor.agent). */
+export const conductorAgent = (cfg: Obj): string =>
+  String(cfg._conductorAgent ?? ((cfg.roles as Obj | undefined)?.conductor as Obj | undefined)?.agent ?? "");
+
+/** The headroom that applies to `agentName` on `account`: its own agents.<name>.headroom when set, else, only while
+ *  it is the active conductor, [conductor].headroom — scoped to the conductor's own account (cfg._conductorAccount,
+ *  set from ORQ_CONDUCTOR_ACCOUNT) when known, else (today's behavior) every account of that agent. Shared by
+ *  `pick` (which account to use) and the running quota guard (src/quota-guard.ts), so both stop a child at the
+ *  same limit. */
+export function headroomFor(cfg: Obj, agentName: string, account: string | undefined): number {
+  const a = ((cfg.agents ?? {}) as Record<string, Obj>)[agentName] ?? {};
+  if (a.headroom !== undefined) return Math.max(0, Number(a.headroom));
+  if (agentName !== conductorAgent(cfg)) return 0;
+  const conductorHeadroom = Math.max(0, Number((cfg.conductor as Obj | undefined)?.headroom ?? 0));
+  const conductorAccount = cfg._conductorAccount !== undefined ? String(cfg._conductorAccount) : undefined;
+  return conductorAccount === undefined || account === conductorAccount ? conductorHeadroom : 0;
 }
 
 /** A level's spec: one "model@effort" or a list of candidates, each scored as its own (agent, model) pair. */
@@ -295,8 +315,7 @@ const HALLUC_ROLES = new Set<PickRole>(["impl", "fix", "worker", "review", "opin
 function pickOnce(inp: PickInput): PickResult {
   const { cfg, role, level } = inp;
   const agents = (cfg.agents ?? {}) as Record<string, Obj>;
-  const conductor = String(cfg._conductorAgent ?? ((cfg.roles as Obj | undefined)?.conductor as Obj | undefined)?.agent ?? "");
-  const conductorHeadroom = Number((cfg.conductor as Obj | undefined)?.headroom ?? 0);
+  const conductor = conductorAgent(cfg);
   const pol = (cfg.policy ?? {}) as Obj;
   const [base5, baseWeek] = limitsFor(pol, level);
   const w = weights(cfg);
@@ -315,6 +334,11 @@ function pickOnce(inp: PickInput): PickResult {
     if (!a) { out(name, m("not declared in [agents]", "não declarado em [agents]")); continue; }
     if (inp.exclude.has(name)) { out(name, m("excluded (--exclude-agent)", "excluído (--exclude-agent)")); continue; }
     if (inp.blocks.has(name)) { out(name, m("blocked (orq block -l)", "bloqueado (orq block -l)")); continue; }
+    const maxParallel = Number(a.max_parallel ?? 0);
+    if (maxParallel > 0) {
+      const live = inp.liveByAgent?.get(name) ?? 0;
+      if (live >= maxParallel) { out(name, `held: max_parallel ${live}/${maxParallel}`); continue; }
+    }
     const gone = inp.missing?.get(name);
     if (gone) { out(name, gone); continue; }
     if ((role === "review" || role === "opinion" || role === "watchdog") && name === inp.implAgent && someoneElse) {
@@ -349,10 +373,21 @@ function pickOnce(inp: PickInput): PickResult {
     }
     // Quota: an agent with several accounts (claude) prefers one not projecting past the limit, then the least used.
     const qn = (a.quota as string[] | undefined) ?? [];
-    const headroom = Math.max(0, Number(a.headroom ?? (name === conductor ? conductorHeadroom : 0)));
-    const limit5 = base5 - headroom, limitWeek = baseWeek - headroom;
-    const accs = qn.filter((n) => !inp.blocks.has(n)).map((n) => [n, n in inp.quota ? inp.quota[n] : -1] as const);
-    if (qn.length && !accs.length) { out(name, m("all accounts blocked", "todas as contas bloqueadas")); continue; }
+    const explicitHeadroom = a.headroom !== undefined ? Math.max(0, Number(a.headroom)) : undefined;
+    const limit5 = (acct: string) => base5 - headroomFor(cfg, name, acct), limitWeek = (acct: string) => baseWeek - headroomFor(cfg, name, acct);
+    // An account over its own max_parallel (agents.<x>.accounts.<n>.max_parallel) is held, same as a blocked one.
+    const acctAccounts = (a.accounts as Record<string, Obj> | undefined) ?? {};
+    const acctHold = (n: string): string | undefined => {
+      if (inp.blocks.has(n)) return m("blocked", "bloqueado");
+      const mp = Number(acctAccounts[n]?.max_parallel ?? 0), live = inp.liveByAccount?.get(n) ?? 0;
+      return mp > 0 && live >= mp ? `held: max_parallel ${live}/${mp} (account ${n})` : undefined;
+    };
+    const held = qn.map((n) => [n, acctHold(n)] as const).filter(([, why]) => why);
+    const accs = qn.filter((n) => !acctHold(n)).map((n) => [n, n in inp.quota ? inp.quota[n] : -1] as const);
+    if (qn.length && !accs.length) {
+      out(name, held.length ? held.map(([n, why]) => `${n}: ${why}`).join(", ") : m("all accounts blocked", "todas as contas bloqueadas"));
+      continue;
+    }
     const fix = accs.map(([n]) => inp.windows?.[n]?.expired).filter((x): x is string => Boolean(x));
     if (accs.length && fix.length === accs.length) { out(name, fix[0]); continue; }
     // An idle agy token with nothing cached: the fix is one agy run, not a quota number.
@@ -361,7 +396,7 @@ function pickOnce(inp: PickInput): PickResult {
     if (accs.length && accs.every(idleNoData)) { out(name, noRead); continue; }
     const under = ([n, v]: readonly [string, number | null]) => {
       const q = inp.windows?.[n];
-      return !q?.expired && v !== null && (q?.five ?? (q ? -1 : v)) < limit5 && (q?.week ?? (q ? -1 : v)) < limitWeek;
+      return !q?.expired && v !== null && (q?.five ?? (q ? -1 : v)) < limit5(n) && (q?.week ?? (q ? -1 : v)) < limitWeek(n);
     };
     const usable = accs.filter(under);
     if (accs.length && !usable.length) {
@@ -370,16 +405,20 @@ function pickOnce(inp: PickInput): PickResult {
         if (q?.expired) return `${n}: ${q.expired}`;
         if (idleNoData([n, v])) return `${n}: ${noRead}`;
         const five = q?.five ?? (q ? -1 : vn), week = q?.week ?? (q ? -1 : vn);
-        const fiveOver = five >= limit5, weekOver = week >= limitWeek;
+        const fiveOver = five >= limit5(n), weekOver = week >= limitWeek(n);
         // The account is usable again only once every over-limit window has reset: the latest of their reset times.
         // If one of them has no reset time, that time can't be promised at all.
         const known = [fiveOver ? q?.resetFive : undefined, weekOver ? q?.resetWeek : undefined]
           .filter((t): t is number => t !== undefined);
         const allKnown = (fiveOver || weekOver) && (!fiveOver || q?.resetFive !== undefined) && (!weekOver || q?.resetWeek !== undefined);
-        return `${n}=${v}` + (q?.note ? ` (${q.note})` : "") + (allKnown ? ` (${m("back", "volta")} ${humanReset(Math.max(...known))})` : "");
+        // A conductor-scoped headroom (unlike the explicit, uniform agents.<x>.headroom) can differ per account: say so here.
+        const h = headroomFor(cfg, name, n);
+        return `${n}=${v}` + (q?.note ? ` (${q.note})` : "") + (h && explicitHeadroom === undefined ? ` (headroom ${h})` : "")
+          + (allKnown ? ` (${m("back", "volta")} ${humanReset(Math.max(...known))})` : "");
       }).join(", ");
-      out(name, `${m("quota", "cota")} >= 5h ${limit5}% / ${m("week", "semana")} ${limitWeek}% ${m("or no data", "ou sem dados")}`
-        + (headroom ? ` (headroom ${headroom})` : "") + ` (${detail})`);
+      const [h5, hw] = explicitHeadroom !== undefined ? [base5 - explicitHeadroom, baseWeek - explicitHeadroom] : [base5, baseWeek];
+      out(name, `${m("quota", "cota")} >= 5h ${h5}% / ${m("week", "semana")} ${hw}% ${m("or no data", "ou sem dados")}`
+        + (explicitHeadroom ? ` (headroom ${explicitHeadroom})` : "") + ` (${detail})`);
       continue;
     }
     const sharedSpec = a.shared ?? a.reserve ?? name === conductor;
@@ -389,7 +428,7 @@ function pickOnce(inp: PickInput): PickResult {
       const p5 = projected(q?.five, q?.resetFive, (q?.spanFive ? q.spanFive * 60 : WINDOW_S.five), at);
       const pw = projected(q?.week, q?.resetWeek, (q?.spanWeek ? q.spanWeek * 60 : WINDOW_S.week), at);
       const five = p5 ?? (q ? q.five : v), week = pw ?? (q ? q.week : v);
-      const ratios = [[five, limit5], [week, limitWeek]].filter(([x, l]) => x !== undefined && x >= 0 && l! > 0).map(([x, l]) => x! / l!);
+      const ratios = [[five, limit5(n)], [week, limitWeek(n)]].filter(([x, l]) => x !== undefined && x >= 0 && l! > 0).map(([x, l]) => x! / l!);
       const trust = 0.5 ** (age / STALE_HALF_S), read = ratios.length ? Math.max(...ratios) : 0;
       const pressure = (trust * read + (1 - trust) * STALE_PRESSURE) * (isShared(n) ? w.shared : 1);
       return { scarcity: (Math.min(pressure, 2) / 2) ** 2, pace: Math.max(p5 ?? 0, pw ?? 0) || undefined, shared: isShared(n),
@@ -405,7 +444,7 @@ function pickOnce(inp: PickInput): PickResult {
       const over = (model: string) => {
         const k = modelKey(model, mkeys), q = k ? inp.windows?.[`${acc}/${k}`] : undefined;
         if (!q) return undefined;
-        const five = (q.five ?? -1) >= limit5, week = (q.week ?? -1) >= limitWeek;
+        const five = (q.five ?? -1) >= limit5(acc), week = (q.week ?? -1) >= limitWeek(acc);
         if (!five && !week) return undefined;
         const at = [five ? q.resetFive : undefined, week ? q.resetWeek : undefined].filter((t): t is number => t !== undefined);
         return `${model} ${five ? `5h ${q.five}%` : `${m("week", "semana")} ${q.week}%`}`

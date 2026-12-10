@@ -61,8 +61,13 @@ headroom = 25 # percentage points kept for whichever agent conducts
 
 Templates accept `{dir}`, `{instructions}` (file path), `{prompt_text}` (read-instructions prompt), `{model}`,
 `{account}`, `{session}` and `{name}`. Account entries and `env` are environment-variable maps. The running conductor
-exports `ORQ_CONDUCTOR_AGENT`, so `orq pick` treats that agent's accounts as shared and applies `[conductor].headroom` to it,
-even after a session override. Explicit `agents.<name>.shared` and `headroom` take precedence.
+exports `ORQ_CONDUCTOR_AGENT` (and `ORQ_CONDUCTOR_ACCOUNT`, when an account was chosen), so `orq pick` treats that
+agent's accounts as shared and applies `[conductor].headroom` to it, even after a session override. With the account
+known, the headroom only narrows that one account, not every account the conductor's agent has; without it (no
+account chosen, or a session started outside `orq conductor`), every account keeps today's behavior. Explicit
+`agents.<name>.shared` and `headroom` take precedence, and `headroom` still applies to every account of that agent.
+A running child is stopped by `orq agent`'s own quota guard at the same limit its account was picked under, so it
+never drains an account past what `orq pick` promised the conductor.
 
 With several conductors, give each a fixed name (`export ORQ_CONDUCTOR_ID=<name>`; in herdr, the workspace label is
 used) so `orq claim` can tell them apart: the Claude session is named `conductor-<workspace>:<name>`, and

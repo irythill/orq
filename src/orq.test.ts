@@ -1549,6 +1549,32 @@ test("pick: scarcity penalizes a projected overrun (soft); headroom and expired 
   assert.equal(nd.notes[0], "a: no reading yet: run `agy models` once");
 });
 
+test("pick: max_parallel holds an agent, or just an account, at its live-children count", async () => {
+  const { pick } = await import("./pick.js");
+  const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [] };
+  const mk = (n: string) => ({ quota: [n], models: { impl: { default: "m" } } });
+  const agents = { a: { ...mk("a"), max_parallel: 1 }, b: mk("b") };
+  const cfg = { agents, roles: { primary: { pick: "auto", pool: ["a", "b"] } } };
+  const quota = { a: 10, b: 10 };
+  // agent-level: "a" is held at its own max_parallel whatever its quota or account says
+  const held = pick({ ...base, cfg, role: "impl", quota, liveByAgent: new Map([["a", 1]]) });
+  assert.deepEqual(held.cands.map((c) => c.agent), ["b"]);
+  assert.equal(held.notes[0], "a: held: max_parallel 1/1");
+  const free = pick({ ...base, cfg, role: "impl", quota, liveByAgent: new Map([["a", 0]]) });
+  assert.deepEqual(free.cands.map((c) => c.agent).sort(), ["a", "b"]);
+  // account-level (agents.<x>.accounts.<n>.max_parallel): only the busy account is held, a sibling account still wins
+  const c = { quota: ["w", "h"], accounts: { w: { max_parallel: 1 } }, models: { impl: { default: "m" } } };
+  const acctCfg = { agents: { c }, roles: { primary: { pick: "auto", pool: ["c"] } } };
+  const acctPick = pick({ ...base, cfg: acctCfg, role: "impl", quota: { w: 10, h: 10 }, liveByAccount: new Map([["w", 1]]) });
+  assert.equal(acctPick.best?.acct, "h");
+  // the single account an agent has: held there leaves no candidate, with an --explain-ready reason
+  const single = { quota: ["w"], accounts: { w: { max_parallel: 1 } }, models: { impl: { default: "m" } } };
+  const singleCfg = { agents: { c: single }, roles: { primary: { pick: "auto", pool: ["c"] } } };
+  const none = pick({ ...base, cfg: singleCfg, role: "impl", quota: { w: 10 }, liveByAccount: new Map([["w", 1]]) });
+  assert.equal(none.best, undefined);
+  assert.equal(none.notes[0], "c: w: held: max_parallel 1/1 (account w)");
+});
+
 test("pick: warns when the picked agent's role has no level-specific model or effort (#56)", async () => {
   const { pick, levelless } = await import("./pick.js");
   const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), quota: {}, recent: [] };
@@ -4245,6 +4271,25 @@ test("pick: shared and headroom follow the configured or active conductor, with 
     cfg: { agents: { claude: accts }, roles: { primary: { pick: "auto", pool: ["claude"] } } } });
   assert.equal(listed.best?.acct, "home");
   assert.doesNotMatch(listed.best?.why ?? "", /shared/);
+});
+
+test("pick: conductor headroom applies only to the conductor's own account once it is known", () => {
+  const agents = { claude: { roles: ["impl"], quota: ["work", "home"], models: { impl: { default: "m" } } } };
+  const cfg = { agents, roles: { conductor: { agent: "claude" } }, conductor: { headroom: 25 } };
+  const base = { role: "impl" as const, level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [] };
+  // 65% is under the plain limit (85) but over it once headroom 25 lowers it to 60.
+  const quota = { work: 65, home: 65 };
+  // the conductor's own account is unknown: today's behavior keeps headroom applying to every account it has
+  const unknown = pickAgent({ ...base, cfg, quota });
+  assert.equal(unknown.best, undefined);
+  // once the active conductor's account is known (cfg._conductorAccount, set from ORQ_CONDUCTOR_ACCOUNT), headroom
+  // only narrows that one account; a sibling account of the same agent keeps the full limit
+  const known = pickAgent({ ...base, cfg: { ...cfg, _conductorAccount: "work" }, quota });
+  assert.equal(known.best?.acct, "home");
+  // an explicit agents.<x>.headroom still wins over the conductor's and still applies to every account
+  const explicitAll = pickAgent({ ...base, cfg: { ...cfg, _conductorAccount: "work",
+    agents: { claude: { ...agents.claude, headroom: 25 } } }, quota });
+  assert.equal(explicitAll.best, undefined);
 });
 
 test("pick: economy compares tokens per approved delivery, and a shared account near its limit loses to a quiet one", () => {
