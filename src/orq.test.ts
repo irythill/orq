@@ -1475,7 +1475,9 @@ test("pick: scarcity penalizes a projected overrun (soft); headroom and expired 
   assert.equal(Math.round(projected(40, now + 7200, 5 * 3600, now)!), 67);
   assert.equal(projected(50, now + 4 * 3600 + 3000, 5 * 3600, now), undefined); // <10% elapsed: too early
   assert.equal(projected(50, undefined, 5 * 3600, now), undefined);
-  const mk = (n: string) => ({ quota: [n], models: { impl: { default: "m" } } });
+  // simple/medium/heavy differ (not just "default") so this test's own warning count isn't disturbed by the
+  // "no level-specific model" warning (#56), which is covered by its own test below.
+  const mk = (n: string) => ({ quota: [n], models: { impl: { simple: "m@low", medium: "m@medium", heavy: "m@high" } } });
   const agents = { a: mk("a"), b: mk("b") };
   const cfg = { agents, roles: { primary: { pick: "auto", pool: ["a", "b"] } } };
   const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], now };
