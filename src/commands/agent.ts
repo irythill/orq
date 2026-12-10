@@ -187,7 +187,9 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     // not just any follow-up — a fix at the same effort, or already at the cap, does not escalate).
     let prevEffort = "";
     try { prevEffort = (JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as { effort?: string }).effort ?? ""; } catch { /* no prior job file */ }
-    const escalated = EFFORTS.indexOf(prevEffort) >= 0 && EFFORTS.indexOf(effort) > EFFORTS.indexOf(prevEffort);
+    // Only a rejected-review follow-up counts: a verify/unblock/external resume at a higher effort isn't the
+    // escalation the metric is about.
+    const escalated = reason === "review" && EFFORTS.indexOf(prevEffort) >= 0 && EFFORTS.indexOf(effort) > EFFORTS.indexOf(prevEffort);
     const logRound = () => { mkdirSync(dirname(O), { recursive: true });
       appendFileSync(lf, `${new Date().toISOString()} ${reason} ${basename(O)}${escalated ? " escalated" : ""}\n`); };
     countRound = logRound;

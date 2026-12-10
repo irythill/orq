@@ -5341,18 +5341,23 @@ test("orq agent -R: a follow-up is marked escalated only when its effort actuall
   const dir = join(root, ".orquestra", "ABC-1");
   mkdirSync(dir, { recursive: true });
   const O = join(dir, "impl-api");
-  const go = (...args: string[]) => {
-    const r = run("agent", "-a", "fake", "-d", join(root, "w"), "-o", O, ...args, "--", join(root, "p.md"));
+  const go = (o: string, ...args: string[]) => {
+    const r = run("agent", "-a", "fake", "-d", join(root, "w"), "-o", o, ...args, "--", join(root, "p.md"));
     assert.equal(r.status, 0, r.stderr);
-    assert.equal(run("wait", "--timeout", "60", O).status, 0);
+    assert.equal(run("wait", "--timeout", "60", o).status, 0);
   };
-  go("-t", "impl", "-e", "low"); // the initial implementation
-  go("-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
-  go("-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
+  go(O, "-t", "impl", "-e", "low"); // the initial implementation
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
   const log = readFileSync(join(dir, ".rounds-S1.log"), "utf8").trim().split("\n");
   assert.equal(log.length, 2);
   assert.match(log[0], / review impl-api escalated$/);
   assert.doesNotMatch(log[1], /escalated/);
+  // A verify follow-up at a higher effort is not the escalation the metric is about: it's not a rejected review.
+  const O2 = join(dir, "impl-worker");
+  go(O2, "-t", "impl", "-e", "low");
+  go(O2, "-t", "worker", "-e", "high", "-R", "S2", "--reason", "verify");
+  assert.doesNotMatch(readFileSync(join(dir, ".rounds-S2.log"), "utf8"), /escalated/);
 });
 
 test("stats: a front is under-classified by an escalated fix round or by reaching underclassRounds (#272)", async () => {
