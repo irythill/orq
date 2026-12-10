@@ -25,6 +25,8 @@
    A reading that isn't fresh (Codex's last session, a cached reading: `asof=` on its quota line) is projected from when
    it was taken and its pressure fades toward 0.5 with a 6 h half-life; `--explain` shows its age (`reading=16h old`).
    `reserve` and `policy.pacing_penalty` are retired: `orq pick` warns, and reads `reserve` as `shared`.
+   When the picked agent's `models.<role>` has only `default`, or the same model and effort at every level (effort
+   baked into the model name, e.g. `...-high`), `--level` changes nothing for it: `orq pick` warns.
 4. **The watchdog** (`orq rounds --diagnose`), without a `[roles.watchdog]`, scores the opinion and review pools together: opinion agents get
    a `weights.prefer` bonus (0.30), so a single opinion agent out of quota doesn't leave the diagnosis without an agent. It is neither the
    implementer nor the issue's reviewer (`--review-agent`) while someone else can take it.

@@ -1475,7 +1475,9 @@ test("pick: scarcity penalizes a projected overrun (soft); headroom and expired 
   assert.equal(Math.round(projected(40, now + 7200, 5 * 3600, now)!), 67);
   assert.equal(projected(50, now + 4 * 3600 + 3000, 5 * 3600, now), undefined); // <10% elapsed: too early
   assert.equal(projected(50, undefined, 5 * 3600, now), undefined);
-  const mk = (n: string) => ({ quota: [n], models: { impl: { default: "m" } } });
+  // simple/medium/heavy differ (not just "default") so this test's own warning count isn't disturbed by the
+  // "no level-specific model" warning (#56), which is covered by its own test below.
+  const mk = (n: string) => ({ quota: [n], models: { impl: { simple: "m@low", medium: "m@medium", heavy: "m@high" } } });
   const agents = { a: mk("a"), b: mk("b") };
   const cfg = { agents, roles: { primary: { pick: "auto", pool: ["a", "b"] } } };
   const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], now };
@@ -1545,6 +1547,31 @@ test("pick: scarcity penalizes a projected overrun (soft); headroom and expired 
     windows: parseWindows("a 5h=?% week=?% [token idle (agy refreshes on next run)]\nb 5h=10% week=10%") });
   assert.deepEqual(nd.cands.map((c) => c.agent), ["b"]);
   assert.equal(nd.notes[0], "a: no reading yet: run `agy models` once");
+});
+
+test("pick: warns when the picked agent's role has no level-specific model or effort (#56)", async () => {
+  const { pick, levelless } = await import("./pick.js");
+  const base = { level: "medium" as const, exclude: new Set<string>(), stats: [], blocks: new Set<string>(), quota: {}, recent: [] };
+  // only "default": every level resolves to it
+  const onlyDefault = { agents: { a: { models: { impl: { default: "m@medium" } } } }, roles: { primary: { agent: "a" } } };
+  assert.equal(levelless(onlyDefault.agents.a, "impl"), true);
+  const r1 = pick({ ...base, cfg: onlyDefault, role: "impl" });
+  assert.match(r1.warnings?.[0] ?? "", /a's impl models don't vary by level/);
+  // same model+effort at every level (effort baked into the model name)
+  const sameEffort = { agents: { a: { models: { impl: { simple: "m-high", medium: "m-high", heavy: "m-high" } } } },
+    roles: { primary: { agent: "a" } } };
+  assert.equal(levelless(sameEffort.agents.a, "impl"), true);
+  assert.match(pick({ ...base, cfg: sameEffort, role: "impl" }).warnings?.[0] ?? "", /a's impl models don't vary by level/);
+  // levels resolve to different model/effort: no warning
+  const varied = { agents: { a: { models: { impl: { simple: "m@low", medium: "m@medium", heavy: "m@high" } } } },
+    roles: { primary: { agent: "a" } } };
+  assert.equal(levelless(varied.agents.a, "impl"), false);
+  assert.equal(pick({ ...base, cfg: varied, role: "impl" }).warnings, undefined);
+  // each level lists several candidates; they share a first model ("m") but the full sets differ per level
+  const variedLists = { agents: { a: { models: { impl: { simple: ["m", "n"], medium: ["m", "p"], heavy: ["m", "q"] } } } },
+    roles: { primary: { agent: "a" } } };
+  assert.equal(levelless(variedLists.agents.a, "impl"), false);
+  assert.equal(pick({ ...base, cfg: variedLists, role: "impl" }).warnings, undefined);
 });
 
 test("agyNote: idle vs expired vs fresh; the idle note reaches pick's rejection detail", () => {
