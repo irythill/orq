@@ -94,6 +94,7 @@ second = "never"                         # never | auto | always; `orq pick revi
 levels = ["heavy"]                       # níveis que acionam uma segunda revisão no modo auto
 min_lines = 400                          # linhas alteradas (adicionadas + removidas) que acionam quando o nível não aciona
 max_scarcity = 0.5                       # no modo auto, pula a segunda revisão acima desta escassez da conta
+design = "off"                           # off | suggest: inclui achados de design não bloqueantes nas revisões
 [policy.weights]
 quality  = 0.40                          # did it deliver? (impl: approved on the first review)
 tokens   = 0.45                          # gastou pouco? (tokens ponderados quando disponíveis; senão, novos por entrega aprovada)
@@ -162,6 +163,29 @@ ext = "\\.(py|toml)$"                      # arquivos alterados que pedem uma ex
   `node --test --test-reporter=junit`, `pytest --junitxml`, `gotestsum --junitfile`, `jest-junit`, o `junit` do vitest).
 - Um comando sem `{report}` é julgado só pelo código de saída: o `.done` diz `status=ok|fail split=none`, sem separar
   novas de pré-existentes. O `orq baseline` precisa de relatório.
+
+## Rubrica de design
+
+`[policy.review] design = "suggest"` inclui uma rubrica fechada de design no prompt da revisão de issues; o padrão é
+`"off"`. Achados de design usam `[design]`, com `[design:add]` para propor uma abstração e `[design:remove]` para
+incorporar ou excluir uma camada. São sugestões: não bloqueiam a aprovação nem iniciam uma rodada de fix. `orq rounds`
+e `orq stats` medem achados, aceitação, invalidade, direção e rodadas extras por revisor e modelo. O conductor pode
+promover um achado de design com `orq rounds <ID> --severity <review> <n> blocker` quando ele deve bloquear.
+
+Um comando opcional por repo gera métricas como parte de `orq verify`, somente quando a rubrica está ativa. Ele recebe
+os caminhos alterados em relação a `origin/<base>` pelo placeholder obrigatório `{files}`. A saída padrão é salva em
+`<prefixo-verify>.design.txt`, que o playbook `/issue` pode anexar à revisão. Repos sem `design` são ignorados sem aviso.
+
+```toml
+[policy.review]
+design = "suggest"
+
+[repos.api]
+design = "node scripts/design-metrics.mjs {files}"
+```
+
+Use `{files}` como palavra própria para passar um argumento por arquivo alterado. O código de saída do comando fica no
+relatório; ele não muda o resultado dos testes do `orq verify`.
 
 ## Idioma e tema
 

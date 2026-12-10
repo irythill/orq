@@ -7,6 +7,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 ## [Unreleased]
 
 ### Added
+- `[policy.review] design = "suggest"` opts reviews into a non-blocking design rubric; an optional `[repos.<repo>] design` command measures changed files in `orq verify`, and `orq rounds`/`orq stats` report outcomes per reviewer and model. (#261)
 - `orq pick --explain` warns when the picked agent's `models.<role>` has no level-specific model or effort (only `default`, or every level resolving to the same model+effort, e.g. the effort baked into the model name): `--level` changes nothing for it (#56).
 
 ## [0.21.0] — 2026-12-09
