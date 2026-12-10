@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-10
+
 ### Adicionado
 - `agents.<x>.max_parallel` e `agents.<x>.accounts.<nome>.max_parallel`: limita filhos vivos de um agente, ou de uma
   conta sua, em qualquer workspace; acima do limite, o `orq pick` segura o candidato e tenta outro, ou sai com 3
