@@ -17,6 +17,29 @@
   how many tokens it spent, how long it took, the current quota, and a rotation so no agent gets all the work.
 - **The machine stays up.** Each agent runs under its own memory cap; tests wait in a queue.
 
+### Plan before dispatch
+
+For a request with multiple fronts, show the user a plan and wait for confirmation before the first write dispatch. A
+single clear change skips planning. This applies to ad-hoc jobs, investigations and councils; no tracker issue is
+required. Save the plan in `.orquestra/<issue-id-or-label>/plan.md`. Give every user request or decision a row with the
+work, its front, and whether it needs more user input. List the fronts (one PR each) and their order. Keep checkboxes
+and decision statuses current. Put extra work the user did not ask for under Proposals and wait for approval before
+including it.
+
+The board reads this tolerant markdown format; unknown lines and missing sections are ignored:
+
+```markdown
+# Plan: <title>
+## Fronts
+- [ ] front-a — short description
+- [x] GH-41 — completed front (PR #12)
+## Decisions
+- [ ] pending: question that needs the user's answer (user input: yes)
+- [x] decided: requested change → front-a (user input: no)
+## Proposals
+- extra not asked for; needs approval
+```
+
 When a step ends, the conductor gets `[HERDR-AGENT DONE] ...` typed into its herdr pane, or `orq wait` prints `[ORQ AGENT DONE] ...`.
 
 ## Opening the conductor
