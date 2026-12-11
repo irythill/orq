@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- Pedidos com várias frentes agora exigem um `.orquestra/<nome>/plan.md` confirmado antes do primeiro dispatch que
+  escreve, inclusive trabalhos avulsos sem issue no tracker. `orq board` mostra as frentes e decisões pendentes do
+  usuário; `board --json` também as inclui.
+
 ## [0.25.0] — 2026-12-11
 
 ### Corrigido

@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- Multi-front requests now require a confirmed `.orquestra/<name>/plan.md` before the first write dispatch, including
+  ad-hoc work without a tracker issue. `orq board` shows plan fronts and pending user decisions; `board --json` includes
+  them too.
+
 ## [0.25.0] — 2026-12-11
 
 ### Fixed
