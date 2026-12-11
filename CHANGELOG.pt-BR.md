@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-11
+
 ## [0.25.0] — 2026-12-11
 
 ### Adicionado
