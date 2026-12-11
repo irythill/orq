@@ -56,11 +56,20 @@ function show(a: Answers): string {
 async function interactive(preset?: Answers["preset"]): Promise<number> {
   process.stdout.write(banner([...infoLines({}).slice(0, 3), m("setup — let's build your orchestra", "setup — vamos montar sua orquestra")]));
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  // Input closed mid-question (Ctrl+D, empty stdin): cancel cleanly instead of hanging.
-  const closed = new Promise<never>((_, rej) => rl.once("close", () => rej(new Error("closed"))));
-  closed.catch(() => {});
-  const ask = async (q: string, def = "") =>
-    ((await Promise.race([rl.question(def ? `${q} [${def}] ` : `${q} `), closed])).trim() || def);
+  // rl.question() loses lines that arrive before it is called again (piped answers can all land in one
+  // chunk); queue every "line" ourselves instead so none are dropped between questions.
+  const lines: string[] = [];
+  let waiting: ((v: string | null) => void) | null = null, endedEmpty = false;
+  rl.on("line", (line) => { if (waiting) { const w = waiting; waiting = null; w(line); } else lines.push(line); });
+  rl.once("close", () => { endedEmpty = true; if (waiting) { const w = waiting; waiting = null; w(null); } });
+  const nextLine = () => lines.length ? Promise.resolve(lines.shift() as string) :
+    endedEmpty ? Promise.resolve(null) : new Promise<string | null>((res) => { waiting = res; });
+  const ask = async (q: string, def = "") => {
+    process.stdout.write(def ? `${q} [${def}] ` : `${q} `);
+    const line = await nextLine();
+    if (line === null) throw new Error("closed"); // Ctrl+D, empty stdin: cancel cleanly instead of hanging.
+    return line.trim() || def;
+  };
   const yes = async (q: string, def = "n") => /^[ysYS]/.test(await ask(`${q} (y/n)`, def));
   try {
     env();
@@ -94,8 +103,12 @@ async function interactive(preset?: Answers["preset"]): Promise<number> {
     const ramGB = Number(await ask(m("RAM agents may use, in GB", "RAM que os agentes podem usar, em GB"),
       String(Math.round(totalmem() / 2 ** 30)))) || 8;
     const toml = show({ agents, conductor, parallel, ramGB, preset });
-    if (await yes(m(`Write this to ${userConfigFile()}?`, `Gravar em ${userConfigFile()}?`)))
-      console.log(m(`written: ${write(toml)}`, `gravado: ${write(toml)}`));
+    if (!(await yes(m(`Write this to ${userConfigFile()}?`, `Gravar em ${userConfigFile()}?`), "y"))) {
+      console.log(m("config not written — run orq setup again or orq setup --answers <file> --write",
+        "config não gravado — rode orq setup de novo ou orq setup --answers <arquivo> --write"));
+      return 1;
+    }
+    console.log(m(`written: ${write(toml)}`, `gravado: ${write(toml)}`));
     if (names.includes("claude") || existsSync(join(homedir(), ".claude"))) skills();
     const ws = await ask(m("Folder that groups your repos, for the conductor (empty = later: orq setup --workspace <dir>)",
       "Pasta que agrupa seus repos, para o conductor (vazio = depois: orq setup --workspace <pasta>)"));

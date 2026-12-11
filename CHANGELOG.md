@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq setup`'s "Write this to config.toml?" question now defaults to yes, so pressing Enter through the whole
+  interactive setup writes the config instead of silently skipping it. Answering no prints a short message instead
+  of the usual "Next" block (#277).
+
 ## [0.25.0] — 2026-12-10
 
 ### Added

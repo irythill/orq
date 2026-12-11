@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- A pergunta "Gravar em config.toml?" do `orq setup` agora tem padrão sim, então apertar Enter durante todo o setup
+  interativo grava o config em vez de pular silenciosamente. Responder não imprime uma mensagem curta em vez do
+  bloco "Next" habitual (#277).
+
 ## [0.25.0] — 2026-12-10
 
 ### Adicionado

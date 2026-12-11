@@ -3330,6 +3330,40 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
 });
 
+test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
+  const { root, env, run } = sandbox(), bin = join(root, "bin");
+  mkdirSync(bin);
+  // Only this bin dir is on PATH, holding a fake `claude` (so detect() finds exactly one agent CLI,
+  // regardless of what else happens to be installed on the machine running the test) and a fake `git`
+  // that just exits 0 (environment() only checks `git --version` succeeds; the real git's location
+  // varies by OS and a real dir would drag in whatever other agent CLIs sit next to it).
+  if (process.platform === "win32") {
+    writeFileSync(join(bin, "claude.cmd"), "@exit /b 0\r\n");
+    writeFileSync(join(bin, "git.cmd"), "@exit /b 0\r\n");
+  } else {
+    writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  (env as Record<string, string>).PATH = bin;
+  const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
+  // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
+  const answers = "n\n\n\n\n\n\n\n";
+
+  // All answers piped at once, as a real `printf ... | orq setup` would: every line must survive even
+  // though they can all arrive in a single stdin chunk, before the code asks for the next one.
+  let r = interactive(`${answers}n\n`);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /config not written — run orq setup again or orq setup --answers <file> --write/);
+  assert.doesNotMatch(r.stdout, /Next:/);
+  assert.ok(!existsSync(join(env.XDG_CONFIG_HOME ?? join(env.HOME!, ".config"), "orq", "config.toml")));
+
+  r = interactive(`${answers}\n\n`); // Enter on the write question too: defaults to yes
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const written = /written: (.+)/.exec(r.stdout)?.[1]?.trim();
+  assert.ok(written && existsSync(written), r.stdout);
+  assert.match(r.stdout, /Next:/);
+});
+
 test("completion: scripts per shell, each one checked by its own shell when it is installed", () => {
   const { env, run } = sandbox();
   assert.equal(run("completion", "cmd").status, 2);
