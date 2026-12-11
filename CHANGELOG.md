@@ -6,12 +6,12 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-11
+
 ### Fixed
 - `orq setup`'s "Write this to config.toml?" question now defaults to yes, so pressing Enter through the whole
   interactive setup writes the config instead of silently skipping it. Answering no prints a short message instead
   of the usual "Next" block (#277).
-
-## [0.25.0] — 2026-12-10
 
 ### Added
 - `orq pick impl --classify` can use a configured classifier role and `models.classify` to suggest a task level; explicit

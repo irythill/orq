@@ -6,12 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-11
+
 ### Corrigido
 - A pergunta "Gravar em config.toml?" do `orq setup` agora tem padrão sim, então apertar Enter durante todo o setup
   interativo grava o config em vez de pular silenciosamente. Responder não imprime uma mensagem curta em vez do
   bloco "Next" habitual (#277).
-
-## [0.25.0] — 2026-12-10
 
 ### Adicionado
 - `orq pick impl --classify` pode usar um papel classificador configurado e `models.classify` para sugerir o nível da tarefa;
