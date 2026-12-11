@@ -98,6 +98,9 @@ orq pick impl --level simple|medium|heavy                          # → e.g. -a
 orq pick review --level <level> --impl-agent <agent that implemented>   # → another vendor, e.g. -a opencode -m ...
 orq pick opinion --impl-agent <agent that implemented>             # second opinion (e.g. Copilot), see step 5
 ```
+When a classifier role is configured, the implementation pick can classify the issue together with the written plan:
+`orq pick impl --classify <issue-and-plan file>`. An explicit `--level` still wins. The classifier is optional; without
+one, or when it fails, the pick keeps its current level.
 More than one agent eligible for `review`/`opinion` (declared, not excluded or blocked, with a model for the role; quota is not considered) and neither `--impl-agent` nor `--impl-vendor` given → exit 2:
 always pass one of them (`--no-record`/`--explain` do not change this).
 The output goes straight into `orq agent` (`orq agent $(orq pick ...) -g ... -t ... -d ... -o ... -- prompt.md`).
@@ -160,10 +163,13 @@ same repo, the command waits its turn (never install by hand).
 In the child's prompt: "node_modules is shared (link): don't run install/add; if you need a new dependency, stop and
 tell me".
 **Dispatch** (no MCP; memory cap; writes in automatic mode — that is why implementation only happens in a worktree):
+Use the first line when a classifier is configured and you want a suggestion. For a manual pick, save the output of
+`orq pick impl --level <level>` to the same `.pick` file before dispatching.
 ```bash
-orq pick impl --level <level> > $O/impl-<repo>.pick    # the fix rounds reuse it (step 6)
+orq pick impl --classify $O/impl-<repo>.md > $O/impl-<repo>.pick    # issue + plan are in the prompt; fix rounds reuse it (step 6)
 orq agent $(cat $O/impl-<repo>.pick) -g <group> -t "<ID> impl <repo>" -d $WT -o $O/impl-<repo> -- $O/impl-<repo>.md
 ```
+Pass `--level` alongside `--classify` to choose the level yourself and still record a valid suggestion.
 - The Claude account (`-c`) already comes from `orq pick` (one under the limit whose pace stays within it, then the least used).
 - Full final answer in `$O/impl-<repo>.out.md`; log in `.log`; the agent's session id in `.id`.
 - An agent without network (`network = false`, e.g. Codex): `orq agent` runs `git fetch origin` before a write run, so it can rebase locally. Push/PR: yours (step 7).

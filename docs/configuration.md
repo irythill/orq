@@ -87,6 +87,7 @@ review_retry = 1                         # a headless review that ends without a
 review_fail_streak = 2                   # a reviewer (agent + model) whose last N reviews failed is out of `orq pick review`
 review_fail_hours = 24                   # … counting only reviews from the last N hours, unless nobody else can review
 max_rounds = 2                           # review rounds per implementer session before the limit
+underclass_rounds = 2                    # review rounds that flag a front as under-classified in `orq stats`
 on_max_rounds = "ask"                    # ask: stop and call the user | diagnose: run the watchdog and go on alone only on RECOMMENDATION continue, refix or change-reviewer
 max_rounds_hard = 4                      # with "diagnose": past this many rounds only the user goes on (-F -F)
 auto_pr = "ask"                          # ask: PR only when the user asks | draft | ready: the conductor pushes and opens it once the gate passes
@@ -110,6 +111,33 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+## Optional task classifier
+
+`orq pick impl --classify <file>` can ask a configured classifier to suggest `simple`, `medium` or `heavy` before choosing
+the implementation model. The file should contain the issue and plan; pass a separate plan with `--plan <file>` when
+they are kept separately. A supplied `--level` always wins. If no classifier is configured, its run fails or times out,
+or the answer cannot be parsed, `orq pick` keeps its current level and prints a short warning.
+
+Configure a classifier role and a classification model on any agent:
+
+```toml
+[roles.classifier]
+agent = "codex"
+fallback = ["claude"]
+
+[agents.codex.models.classify]
+default = "your-low-cost-model@low"
+
+[agents.claude.models.classify]
+default = "your-low-cost-model@low"
+```
+
+The classifier runs headless and read only. Fixed `agent`/`fallback` and automatic `pool` configurations follow the
+same order as other roles; legacy `agents.<name>.roles = ["classifier"]` declarations are also read. Set the model
+under `agents.<name>.models.classify`; the first configured model is used. With a valid suggestion, the resulting agent
+job records the final level, suggested level, reason on one line, classifier agent and model. `orq stats --underclass`
+measures whether the level it picked paid off — see [Under-classification](pick.md#under-classification).
 
 `git.branch_prefix` applies to issue branch names. The default is empty; set a personal value such as `"me/"` to keep your
 branches distinct. Worktree directories use `<repo>-<lowercase-id>` regardless of the branch prefix. `git.issue_pattern`

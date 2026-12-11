@@ -14,10 +14,11 @@ import { acctKey, asArgs, coolingDown, escalate, parseQuota, modelFor, parseWind
 import { expand, stateDir } from "../paths.js";
 import { collect, type Source } from "../quota.js";
 import { PICK_ROLES, type PickRole, resolveRole, vendorOf } from "../roles.js";
+import { encodeLevelSuggestion, finalTaskLevel, suggestTaskLevel, type LevelSuggestion } from "../classifier.js";
 import { collectRuns, rows } from "../stats.js";
 import { load as loadBlocks } from "./block.js";
 
-export const USAGE = `orq pick <impl|fix|worker|review|opinion|watchdog> [--level simple|medium|heavy] [--impl-vendor <v>|--impl-agent <a>]
+export const USAGE = `orq pick <impl|fix|worker|review|opinion|watchdog> [--level simple|medium|heavy] [--classify <issue/plan file> [--plan <plan file>]] [--impl-vendor <v>|--impl-agent <a>]
          [--exclude-agent <a>]... [--review-agent <a>]... [-w <workspace>] [-d <worktree>] [--base <ref>] [--count auto|1|2] [--net] [--explain] [--no-record]
          (review --count defaults to 1)
 orq pick fix --same <impl pick file>   same agent/model/account as the implementer, effort one level up`;
@@ -99,13 +100,16 @@ export async function pick(argv: string[]): Promise<number> {
     console.log(escalate(prev));
     return 0;
   }
-  let level = "medium", implVendor: string | undefined, implAgent: string | undefined, ws: string | undefined, worktree = process.cwd();
+  let level = "medium", explicitLevel = false, classifyFile: string | undefined, planFile: string | undefined;
+  let implVendor: string | undefined, implAgent: string | undefined, ws: string | undefined, worktree = process.cwd();
   let explain = false, record = true, net = false, base: string | undefined;
   let count: ReviewCount = "1", countSet = false;
   const exclude = new Set<string>(), reviewAgents = new Set<string>();
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--level") level = argv[++i];
+    if (a === "--level") { level = argv[++i]; explicitLevel = true; }
+    else if (a === "--classify") classifyFile = argv[++i];
+    else if (a === "--plan") planFile = argv[++i];
     else if (a === "--impl-vendor") implVendor = argv[++i];
     else if (a === "--impl-agent") implAgent = argv[++i];
     else if (a === "--exclude-agent") exclude.add(argv[++i]);
@@ -120,12 +124,30 @@ export async function pick(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   if (countSet && (!(["auto", "1", "2"] as string[]).includes(count) || role !== "review")) { console.error(USAGE); return 2; }
+  if ((classifyFile !== undefined && !classifyFile) || (planFile !== undefined && !planFile) || (planFile && !classifyFile)) {
+    console.error(USAGE); return 2;
+  }
   const { cfg } = loadConfig(ws);
   if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
   // "default" means orq conductor started without a specific account: which one that is can't be told, so
   // headroomFor falls back to its old per-agent behavior (every account of the conductor's agent).
   if (process.env.ORQ_CONDUCTOR_ACCOUNT && process.env.ORQ_CONDUCTOR_ACCOUNT !== "default")
     cfg._conductorAccount = process.env.ORQ_CONDUCTOR_ACCOUNT;
+  let classification: LevelSuggestion | undefined;
+  if (classifyFile) {
+    try {
+      const issueText = readFileSync(resolve(expand(classifyFile)), "utf8");
+      const planText = planFile ? readFileSync(resolve(expand(planFile)), "utf8") : "";
+      const result = await suggestTaskLevel(cfg, issueText, planText, worktree);
+      classification = result.suggestion;
+      if (result.warning) console.error(`orq pick: ${m("warning", "aviso")}: ${result.warning}; ${m("keeping", "mantendo")} --level ${level}`);
+      level = finalTaskLevel(level, explicitLevel, classification);
+      if (classification) console.error(`orq pick: ${m(`classifier suggests ${classification.level} — ${classification.reason}; pick uses ${level} (${classification.agent}/${classification.model})`,
+        `classificador sugere ${classification.level} — ${classification.reason}; o pick usa ${level} (${classification.agent}/${classification.model})`)}`);
+    } catch {
+      console.error(`orq pick: ${m("warning", "aviso")}: ${m("classifier input unavailable; keeping the current level", "entrada do classificador indisponível; mantendo o nível atual")} (${level})`);
+    }
+  }
   const agents = (cfg.agents ?? {}) as Record<string, Obj>;
   if (implAgent && !implVendor) implVendor = vendorOf(implAgent, agents[implAgent]);
   // review/opinion with an auto pool of more than one declared agent: --impl-agent/--impl-vendor is required so the
@@ -169,6 +191,9 @@ export async function pick(argv: string[]): Promise<number> {
     return 3;
   }
   if (explain) explainCandidates(res);
+  const metadata = classification ? ` --classification ${encodeLevelSuggestion(classification, level)}` : "";
+  // Review retries use the original pick inputs. Other roles carry the level as job metadata only.
+  const ctx = role === "review" ? ctxForReview(implAgent, implVendor, level, net) : "";
   if (record) {
     mkdirSync(stateDir(), { recursive: true });
     appendFileSync(picksF, JSON.stringify({ t: Math.floor(Date.now() / 1000), role, level, agent: res.best.agent,
@@ -189,7 +214,7 @@ export async function pick(argv: string[]): Promise<number> {
       secondPick = pickSecondReview(pickInput, res.best);
       if (secondPick.result.best) {
         decision = secondReview(policy, { count, level, lines, scarcity: secondPick.result.best.scarcity });
-        if (decision.want) secondArgs = asArgs(secondPick.result.best) + ctxForReview(implAgent, implVendor, level, net);
+        if (decision.want) secondArgs = asArgs(secondPick.result.best) + ctx + metadata;
       }
     }
     if (secondPick && !secondPick.result.best) {
@@ -212,9 +237,7 @@ export async function pick(argv: string[]): Promise<number> {
         model: secondPick.result.best.model }) + "\n");
     }
   }
-  // A review pick carries its inputs to `orq agent`, which re-picks with them when the review ends without a verdict.
-  const ctx = role !== "review" ? "" : ctxForReview(implAgent, implVendor, level, net);
-  console.log(asArgs(res.best) + ctx);
+  console.log(asArgs(res.best) + ctx + metadata);
   if (secondArgs) console.log(secondArgs);
   return 0;
 }

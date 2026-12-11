@@ -6,6 +6,23 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-11
+
+### Corrigido
+- A pergunta "Gravar em config.toml?" do `orq setup` agora tem padrão sim, então apertar Enter durante todo o setup
+  interativo grava o config em vez de pular silenciosamente. Responder não imprime uma mensagem curta em vez do
+  bloco "Next" habitual (#277).
+
+### Adicionado
+- `orq pick impl --classify` pode usar um papel classificador configurado e `models.classify` para sugerir o nível da tarefa;
+  `--level` explícito tem prioridade, e falhas do classificador mantêm o nível atual. Os arquivos de job registram o
+  nível final e os detalhes da sugestão (#272).
+- `orq stats --underclass [--json]`: a taxa de subclassificação por nível e por classificador (agente+modelo, ou
+  `manual` quando não há sugestão de classificador), com o tamanho de cada amostra, além de quantas vezes um `--level`
+  explícito substituiu a sugestão de um classificador. Uma frente é subclassificada quando o esforço de um follow-up
+  de revisão realmente supera o da rodada anterior (um fix no mesmo esforço, ou já no limite, não conta), ou ela
+  chega a `[policy] underclass_rounds` rodadas de revisão (padrão 2) (#272).
+
 ## [0.24.0] — 2026-12-10
 
 ### Adicionado

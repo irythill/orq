@@ -41,6 +41,39 @@ orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implem
 `orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
+## Optional task-level suggestion
+
+With a `[roles.classifier]` and `agents.<name>.models.classify` configured, `orq pick impl --classify <file>` asks that
+agent to classify the issue and plan before selecting the implementation model. Put both in the file, or pass the plan
+separately with `--plan <file>`:
+
+```bash
+orq pick impl --classify .orquestra/<ID>/impl-<repo>.md
+orq pick impl --classify .orquestra/<ID>/issue.md --plan .orquestra/<ID>/plan.md
+```
+
+The classifier runs headless and read only. A supplied `--level` takes precedence over its suggestion. If no classifier
+is configured, it fails or times out, or its answer is invalid, the pick prints the same runner arguments as a pick
+without `--classify` and emits a short warning on stderr. When a suggestion is parsed, the returned arguments carry
+the suggestion and the final pick level into `.job.json` as metadata. Review picks also pass `--level` to the agent as usual.
+
+## Under-classification
+
+`orq stats` flags an implementation front (one `impl-<front>` session, same grouping as `orq rounds`) as under-classified
+when it needed more than the level it ran at: a review follow-up (`orq pick fix --same`) whose effort actually topped
+the round it followed, or it reached `[policy] underclass_rounds` review rounds (default 2). A fix that kept the same
+effort — already at the cap, or nothing configured to raise — does not count as escalation on its own. The rate is
+reported per level and per classifier (agent and model; a front with no classifier suggestion — an explicit `--level`,
+no classifier configured, or a job file from before this metric existed — groups as `manual`), each with its sample
+size (`n`), plus how often an explicit `--level` overrode a classifier's suggestion.
+
+```bash
+orq stats --underclass [--json]          # under-classification rate per level and per classifier
+```
+
+This only measures whether classification was too low, not whether it was too high; calibrating the classifier itself
+is separate work.
+
 ## Second reviewer
 
 `orq pick review --count 1` keeps the current single-review behavior. `--count auto` follows `[policy.review]`;

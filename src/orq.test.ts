@@ -18,6 +18,7 @@ import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
+import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
@@ -1357,6 +1358,135 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   const off = join(root, "out", "review-off");
   assert.equal(go(off).status, 1);
   assert.ok(!existsSync(`${off}.try1.done`));
+});
+
+test("classifier: documented pick commands include the required role", () => {
+  const files = ["CHANGELOG.md", "CHANGELOG.pt-BR.md", "docs/configuration.md", "docs/pt-BR/configuration.md",
+    "docs/pick.md", "docs/pt-BR/pick.md", "skills/issue/SKILL.md"];
+  for (const file of files)
+    assert.doesNotMatch(readFileSync(new URL("../" + file, import.meta.url), "utf8"), /\borq\s+pick\s+--classify\b/, file);
+});
+
+test("classifier: resolves the classifier role and its classify model", async () => {
+  const { classifierAgents, classifierModel } = await import("./classifier.js");
+  const cfg = { roles: { classifier: { agent: "first", fallback: ["second"] } }, agents: {
+    first: { models: { classify: { simple: ["fast@low", "other"], default: "fallback" } } },
+  } };
+  assert.deepEqual(classifierAgents(cfg), ["first", "second"]);
+  assert.deepEqual(classifierModel(cfg.agents.first), { model: "fast", effort: "low" });
+  assert.deepEqual(classifierAgents({ roles: { classifier: { pick: "auto", pool: ["x", "y"] } } }), ["x", "y"]);
+  assert.deepEqual(classifierAgents({ agents: { old: { roles: ["classifier"] } } }), ["old"]);
+});
+
+test("classifier: parses short answers, honors explicit levels, and falls back on failure", async () => {
+  const { parseLevelSuggestion, finalTaskLevel, suggestTaskLevel } = await import("./classifier.js");
+  assert.deepEqual(parseLevelSuggestion('```json\n{"level":"heavy","reason":"Cross-cutting changes span several systems."}\n```'),
+    { level: "heavy", reason: "Cross-cutting changes span several systems." });
+  assert.deepEqual(parseLevelSuggestion("Suggested level: SIMPLE\nReason: One localized change."),
+    { level: "simple", reason: "One localized change." });
+  assert.deepEqual(parseLevelSuggestion("medium — Several files and a business rule."),
+    { level: "medium", reason: "Several files and a business rule." });
+  assert.equal(parseLevelSuggestion("maybe medium"), undefined);
+
+  const cfg = { roles: { classifier: { agent: "cheap" } }, agents: { cheap: { models: { classify: { default: "small-model" } } } } };
+  const seen: string[] = [];
+  const result = await suggestTaskLevel(cfg, "Issue text", "Plan text", "/work", (input) => {
+    seen.push(`${input.agent}:${input.model}`);
+    assert.match(input.prompt, /Issue:\nIssue text/);
+    assert.match(input.prompt, /Plan:\nPlan text/);
+    return '{"level":"heavy","reason":"The change is broad."}';
+  });
+  assert.deepEqual(seen, ["cheap:small-model"]);
+  assert.deepEqual(result.suggestion, { level: "heavy", reason: "The change is broad.", agent: "cheap", model: "small-model" });
+  assert.equal(finalTaskLevel("simple", true, result.suggestion), "simple");
+  assert.equal(finalTaskLevel("medium", false, result.suggestion), "heavy");
+
+  const failed = await suggestTaskLevel(cfg, "Issue", "Plan", "/work", () => { throw new Error("mock timeout"); });
+  assert.equal(failed.suggestion, undefined);
+  assert.ok(failed.warning);
+  assert.equal(finalTaskLevel("medium", false, failed.suggestion), "medium");
+  const absent = await suggestTaskLevel({}, "Issue", "Plan", "/work", () => { throw new Error("must not run"); });
+  assert.equal(absent.suggestion, undefined);
+  assert.ok(absent.warning);
+  const noModel = await suggestTaskLevel({ roles: cfg.roles }, "Issue", "Plan", "/work", () => assert.fail("must not run"));
+  assert.deepEqual(noModel, { warning: "no classifier model configured" });
+});
+
+test("pick: classification preserves fallback arguments and records both levels without changing the impl budget", (t) => {
+  const { root, env, run } = sandbox();
+  t.after(async () => {
+    // Result files can appear before the detached runners release their working directories on Windows.
+    const agents = join(env.XDG_STATE_HOME, "orq", "agents");
+    if (process.platform === "win32" && existsSync(agents)) {
+      let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
+        .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
+      const deadline = Date.now() + 15_000;
+      while (running.length && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        running = running.filter(alive);
+      }
+      assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
+    }
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  });
+  const testEnv = env as Record<string, string | undefined>;
+  testEnv.ORQ_TERMINAL = "plain";
+  testEnv.XDG_RUNTIME_DIR = root;
+  delete testEnv.HERDR_PANE_ID;
+  const cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), tool = join(root, "mock-agent.mjs"), prompt = join(root, "prompt.md");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(root, "herdr-board.quota"), "");
+  writeFileSync(prompt, "task\n");
+  const mock = { run: `'${process.execPath}' '${tool}'`, mem_max: "off" };
+  const config = (classify: boolean) => writeFileSync(join(cfgDir, "config.json"), JSON.stringify({
+    agents: {
+      mock: { ...mock, models: { impl: { simple: "light-model", medium: "medium-model", heavy: "large-model" },
+        review: { default: "review-model" } } },
+      classifier: { ...mock, models: { classify: { default: "small-model" }, review: { default: "alternate-review-model" } } },
+    },
+    roles: { primary: { agent: "mock" }, reviewer: { agent: "mock", fallback: ["classifier"] },
+      ...(classify ? { classifier: { agent: "classifier" } } : {}) },
+    policy: { budget: { impl: { turns: [10, 20] }, heavy: { turns: [1, 2] } } },
+  }));
+  const pick = (...args: string[]) => {
+    const result = run("pick", ...args, "--no-record");
+    assert.equal(result.status, 0, result.stderr);
+    return result;
+  };
+  const classify = ["--classify", prompt];
+  const heavy = ["--level", "heavy"];
+  const review = ["review", "--impl-agent", "implementer", ...heavy, "--net", "--count", "2"];
+  writeFileSync(tool, "process.exitCode = 1;\n");
+  for (const configured of [false, true]) {
+    config(configured);
+    const implArgs = configured ? ["impl", ...heavy] : ["impl"];
+    for (const args of [implArgs, review]) {
+      const fallback = pick(...args, ...classify);
+      assert.equal(fallback.stdout, pick(...args).stdout);
+      assert.match(fallback.stderr, configured ? /classifier failed/ : /no classifier configured/);
+    }
+  }
+  writeFileSync(tool, 'console.log(JSON.stringify({ level: "simple", reason: "A narrow change." }));\n');
+  assert.match(pick("impl", ...classify).stdout, /^-a mock -m light-model --classification /);
+  const reviews = pick(...review, ...classify).stdout.trim().split(/\r?\n/);
+  assert.equal(reviews.length, 2);
+  assert.match(reviews[0], /^-a mock -m review-model --impl-agent implementer --level heavy --net --classification \S+$/);
+  assert.match(reviews[1], /^-a classifier -m alternate-review-model --impl-agent implementer --level heavy --net --classification \S+$/);
+  const selected = pick("impl", ...classify, ...heavy).stdout.trim();
+  assert.match(selected, /^-a mock -m large-model --classification \S+$/);
+
+  const prefix = join(root, "out", "impl-task");
+  const started = run("agent", ...selected.split(/\s+/), "-t", "T", "-d", root, "-o", prefix, "--", prompt);
+  assert.equal(started.status, 0, started.stderr);
+  const done = run("wait", "--timeout", "30", prefix);
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8"));
+  assert.equal(job.level, "heavy");
+  assert.equal(job.suggestedLevel, "simple");
+  assert.equal(job.suggestedLevelReason, "A narrow change.");
+  assert.equal(job.classifierAgent, "classifier");
+  assert.equal(job.classifierModel, "small-model");
+  assert.deepEqual(job.budget.turns, [10, 20]);
 });
 
 test("pick: priors blend with few observations and exploration is bounded", async () => {
@@ -3200,6 +3330,40 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
 });
 
+test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
+  const { root, env, run } = sandbox(), bin = join(root, "bin");
+  mkdirSync(bin);
+  // Only this bin dir is on PATH, holding a fake `claude` (so detect() finds exactly one agent CLI,
+  // regardless of what else happens to be installed on the machine running the test) and a fake `git`
+  // that just exits 0 (environment() only checks `git --version` succeeds; the real git's location
+  // varies by OS and a real dir would drag in whatever other agent CLIs sit next to it).
+  if (process.platform === "win32") {
+    writeFileSync(join(bin, "claude.cmd"), "@exit /b 0\r\n");
+    writeFileSync(join(bin, "git.cmd"), "@exit /b 0\r\n");
+  } else {
+    writeFileSync(join(bin, "claude"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    writeFileSync(join(bin, "git"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  }
+  (env as Record<string, string>).PATH = bin;
+  const interactive = (input: string) => spawnSync(process.execPath, [CLI, "setup"], { env, cwd: root, encoding: "utf8", input });
+  // smoke-test? n, use claude? (enter=y), plan (enter), trust (enter), conductor (enter), parallel (enter), ramGB (enter)
+  const answers = "n\n\n\n\n\n\n\n";
+
+  // All answers piped at once, as a real `printf ... | orq setup` would: every line must survive even
+  // though they can all arrive in a single stdin chunk, before the code asks for the next one.
+  let r = interactive(`${answers}n\n`);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(r.stdout, /config not written — run orq setup again or orq setup --answers <file> --write/);
+  assert.doesNotMatch(r.stdout, /Next:/);
+  assert.ok(!existsSync(join(env.XDG_CONFIG_HOME ?? join(env.HOME!, ".config"), "orq", "config.toml")));
+
+  r = interactive(`${answers}\n\n`); // Enter on the write question too: defaults to yes
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  const written = /written: (.+)/.exec(r.stdout)?.[1]?.trim();
+  assert.ok(written && existsSync(written), r.stdout);
+  assert.match(r.stdout, /Next:/);
+});
+
 test("completion: scripts per shell, each one checked by its own shell when it is installed", () => {
   const { env, run } = sandbox();
   assert.equal(run("completion", "cmd").status, 2);
@@ -3878,7 +4042,7 @@ test("diagnose: the prompt carries metrics, repeats and the fix/review files, ea
   assert.ok(p.length < 6000);
   assert.equal(trim("abc", 10), "abc");
   assert.match(buildPrompt(x, [], []), /no fix or review files/);
-  const fp = buildPrompt({ ...x, fronts: [{ name: "api", rounds: 9, followups: { review: 9 }, state: "superseded", last: 0 }, { name: "api-b", rounds: 1, followups: {}, state: "open", last: 0 }] }, [], []);
+  const fp = buildPrompt({ ...x, fronts: [{ name: "api", rounds: 9, followups: { review: 9 }, escalated: false, state: "superseded", last: 0 }, { name: "api-b", rounds: 1, followups: {}, escalated: false, state: "open", last: 0 }] }, [], []);
   assert.match(fp, /- api: 9 fix round\(s\), superseded \(follow-ups: review 9\)\n {2}- api-b: 1 fix round\(s\), open\n/);
   assert.match(fp, /already split into these fronts/);
   assert.equal(recommendation("why\n**RECOMMENDATION:** split - too big"), "RECOMMENDATION: split - too big");
@@ -5195,6 +5359,123 @@ test("stats: pairs second reviews and counts only valid, effective heavy finding
       if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     }
   } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("orq agent -R: a follow-up is marked escalated only when its effort actually tops the round it followed (#272)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log("ANSWER " + process.argv.slice(2).join(","));\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}' [-e {effort}]`, resume: `'${process.execPath}' '${fake}' [-e {effort}] [-R {session}]`, mem_max: "off" } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const dir = join(root, ".orquestra", "ABC-1");
+  mkdirSync(dir, { recursive: true });
+  const O = join(dir, "impl-api");
+  const go = (o: string, ...args: string[]) => {
+    const r = run("agent", "-a", "fake", "-d", join(root, "w"), "-o", o, ...args, "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(run("wait", "--timeout", "60", o).status, 0);
+  };
+  go(O, "-t", "impl", "-e", "low"); // the initial implementation
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
+  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
+  const log = readFileSync(join(dir, ".rounds-S1.log"), "utf8").trim().split("\n");
+  assert.equal(log.length, 2);
+  assert.match(log[0], / review impl-api escalated$/);
+  assert.doesNotMatch(log[1], /escalated/);
+  // A verify follow-up at a higher effort is not the escalation the metric is about: it's not a rejected review.
+  const O2 = join(dir, "impl-worker");
+  go(O2, "-t", "impl", "-e", "low");
+  go(O2, "-t", "worker", "-e", "high", "-R", "S2", "--reason", "verify");
+  assert.doesNotMatch(readFileSync(join(dir, ".rounds-S2.log"), "utf8"), /escalated/);
+});
+
+test("stats: a front is under-classified by an escalated fix round or by reaching underclassRounds (#272)", async () => {
+  const { underclassFronts } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-10");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+
+  // A fix round after a rejected review that bumped effort (src/commands/agent.ts marks it "escalated"):
+  // under-classified regardless of the round threshold.
+  at("impl-escalated.id", T, "S1"); at("impl-escalated.md", T);
+  at("impl-escalated.job.json", T, JSON.stringify({ level: "simple" }));
+  at(".rounds-S1", T + h, "1"); at(".rounds-S1.log", T + h, `${iso(T + h)} review impl-escalated escalated\n`);
+
+  // A fix round after a rejected review that kept the same effort (already at the cap, or nothing to raise):
+  // not escalated — a bare "review" follow-up alone must not count.
+  at("impl-samefx.id", T, "S4"); at("impl-samefx.md", T);
+  at("impl-samefx.job.json", T, JSON.stringify({ level: "heavy" }));
+  at(".rounds-S4", T + h, "1"); at(".rounds-S4.log", T + h, `${iso(T + h)} review impl-samefx\n`);
+
+  // No escalation, but reaches the default threshold (2 rounds) through verify follow-ups alone.
+  at("impl-slow.id", T, "S2"); at("impl-slow.md", T);
+  at("impl-slow.job.json", T, JSON.stringify({ level: "medium" }));
+  at(".rounds-S2", T + h, "2"); at(".rounds-S2.log", T + h, `${iso(T)} verify impl-slow\n${iso(T + h)} verify impl-slow\n`);
+
+  // Under the threshold, no escalation: not under-classified.
+  at("impl-fine.id", T, "S3"); at("impl-fine.md", T);
+  at("impl-fine.job.json", T, JSON.stringify({ level: "heavy" }));
+  at(".rounds-S3", T + h, "1"); at(".rounds-S3.log", T + h, `${iso(T)} verify impl-fine\n`);
+
+  const byName = new Map(underclassFronts(root, 30, 2).map((f) => [f.front, f]));
+  assert.deepEqual([byName.get("escalated")?.escalated, byName.get("escalated")?.under], [true, true]);
+  assert.deepEqual([byName.get("samefx")?.escalated, byName.get("samefx")?.under], [false, false]);
+  assert.deepEqual([byName.get("slow")?.escalated, byName.get("slow")?.under], [false, true]);
+  assert.deepEqual([byName.get("fine")?.escalated, byName.get("fine")?.under], [false, false]);
+});
+
+test("stats: groups under-classification by level and by classifier, and counts --level overrides (#272)", async () => {
+  const { underclassStats } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-11");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+
+  // Classifier suggested "simple" and the pick kept it; a fix round escalated effort, so it's under-classified.
+  at("impl-a.id", T, "SA"); at("impl-a.md", T);
+  at("impl-a.job.json", T, JSON.stringify({ level: "simple", suggestedLevel: "simple", classifierAgent: "codex", classifierModel: "m1" }));
+  at(".rounds-SA", T + h, "1"); at(".rounds-SA.log", T + h, `${iso(T + h)} review impl-a escalated\n`);
+
+  // Classifier suggested "simple" but an explicit --level overrode it to "heavy"; no escalation, not under-classified.
+  at("impl-b.id", T, "SB"); at("impl-b.md", T);
+  at("impl-b.job.json", T, JSON.stringify({ level: "heavy", suggestedLevel: "simple", classifierAgent: "codex", classifierModel: "m1" }));
+  at(".rounds-SB", T + h, "1"); at(".rounds-SB.log", T + h, `${iso(T)} verify impl-b\n`);
+
+  // No classifier involved at all: grouped as "manual".
+  at("impl-c.id", T, "SC"); at("impl-c.md", T);
+  at("impl-c.job.json", T, JSON.stringify({ level: "medium" }));
+  at(".rounds-SC", T + h, "1"); at(".rounds-SC.log", T + h, `${iso(T)} verify impl-c\n`);
+
+  const out = underclassStats(root, 30, 2);
+  assert.deepEqual(out.byLevel.find((g) => g.key === "simple"), { key: "simple", n: 1, under: 1, rate: 100 });
+  assert.deepEqual(out.byLevel.find((g) => g.key === "heavy"), { key: "heavy", n: 1, under: 0, rate: 0 });
+  assert.deepEqual(out.byClassifier.find((g) => g.key === "codex/m1"), { key: "codex/m1", n: 2, under: 1, rate: 50 });
+  assert.deepEqual(out.byClassifier.find((g) => g.key === "manual"), { key: "manual", n: 1, under: 0, rate: 0 });
+  assert.deepEqual(out.overrides, { n: 2, overridden: 1, rate: 50 });
+});
+
+test("stats: an old job.json without classifier fields is grouped as manual and does not crash (#272)", async () => {
+  const { underclassFronts } = await import("./stats.js");
+  const { root } = sandbox();
+  const dir = join(root, ".orquestra", "ABC-12");
+  mkdirSync(dir, { recursive: true });
+  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
+  at("impl-old.id", T, "SO"); at("impl-old.md", T);
+  at("impl-old.job.json", T, JSON.stringify({ agent: "claude", argv: ["claude"] })); // pre-#272 job file
+  at(".rounds-SO", T + h, "1"); at(".rounds-SO.log", T + h, `${iso(T)} verify impl-old\n`);
+
+  assert.deepEqual(underclassFronts(root, 30, 2), [
+    { issue: "ABC-12", front: "old", rounds: 1, escalated: false, under: false, level: "?", suggestedLevel: undefined, classifier: "manual" },
+  ]);
 });
 
 test("stats: looping and hallucination per run, and the rates in each row (#104)", async () => {

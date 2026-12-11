@@ -12,10 +12,11 @@ import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
+import { decodeLevelSuggestion, levelJobFields, type PickClassification } from "../classifier.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
-import { headroomFor, limitsFor, modelFor } from "../pick.js";
+import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
@@ -25,7 +26,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto }
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
@@ -42,6 +43,7 @@ interface Job {
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
+  level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
 }
 
@@ -86,6 +88,7 @@ export async function agent(argv: string[]): Promise<number> {
 async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
   let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
+  let classification: PickClassification | undefined;
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const x = argv[i], v = () => argv[++i] ?? "";
@@ -96,6 +99,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "--net") net = true; else if (x === "-F") force++;
     else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--role") role = v(); else if (x === "--base-branch") baseBranch = v();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
+    else if (x === "--classification") classification = decodeLevelSuggestion(v());
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
     else { console.error(USAGE); return 2; }
   }
@@ -178,7 +182,16 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   let countRound: (() => void) | undefined;
   if (resume) {
     const lf = join(dirname(O), `.rounds-${resume}.log`);
-    const logRound = () => { mkdirSync(dirname(O), { recursive: true }); appendFileSync(lf, `${new Date().toISOString()} ${reason} ${basename(O)}\n`); };
+    // A fix round reuses the prefix, so this round's effort must be read now, before it overwrites <prefix>.job.json
+    // below (orq stats #272: an "escalated" round is one whose effort actually went up from the round it followed,
+    // not just any follow-up — a fix at the same effort, or already at the cap, does not escalate).
+    let prevEffort = "";
+    try { prevEffort = (JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as { effort?: string }).effort ?? ""; } catch { /* no prior job file */ }
+    // Only a rejected-review follow-up counts: a verify/unblock/external resume at a higher effort isn't the
+    // escalation the metric is about.
+    const escalated = reason === "review" && EFFORTS.indexOf(prevEffort) >= 0 && EFFORTS.indexOf(effort) > EFFORTS.indexOf(prevEffort);
+    const logRound = () => { mkdirSync(dirname(O), { recursive: true });
+      appendFileSync(lf, `${new Date().toISOString()} ${reason} ${basename(O)}${escalated ? " escalated" : ""}\n`); };
     countRound = logRound;
   }
   if (resume && reason === "review") {
@@ -360,6 +373,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
+    ...levelJobFields(level, classification),
     account: acc || undefined,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
