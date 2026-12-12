@@ -14,9 +14,13 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Agents:** chosen by `orq pick` from each developer's `~/.config/orq/config.toml` — nothing about models here.
 
 ## Scope
-- Before dispatching, split big issues into sub-issues or sequential batches (one PR, one implementer each) when they touch
-  several unrelated areas, change roughly >400 lines, mix refactor with behavior change, or have independent acceptance
-  criteria. Each batch must be testable and reviewable on its own; record the split in the tracker before starting.
+- Before dispatching, split big requests into fronts (one PR, one implementer each) when they touch several unrelated
+  areas, change roughly >400 lines, mix refactor with behavior change, or have independent acceptance criteria. Each
+  front must be testable and reviewable on its own. For a multi-front request, write `.orquestra/<issue-id-or-label>/plan.md`
+  and wait for the user's confirmation before the first write dispatch; a single clear change skips planning. This applies
+  to ad-hoc jobs, investigations and councils too; a tracker issue is not required. List every user request/decision,
+  the work, front, user-input dependency, fronts and order. Put anything unasked-for in Proposals, and keep statuses
+  current. Follow the `/issue` plan format. A front is identified by an issue ID or a free label and gets one PR.
 - Reviews hitting `policy.max_rounds`, repeated findings or the implementer asking to change scope mean it was too big:
   stop and split the remainder instead of forcing more rounds. `orq rounds <ID> --diagnose` asks an independent agent why
   (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word);

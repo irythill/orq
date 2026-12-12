@@ -19,6 +19,7 @@ import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
 import { kfmt } from "../run-guard.js";
 import { collectRuns, type Row, rows } from "../stats.js";
 import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
+import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
@@ -38,10 +39,11 @@ export interface Agent {
 }
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
 export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
+export interface BoardPlan { workspace: string; name: string; plan: Plan }
 export interface Quota { name: string; five: string; week: string; reset5h?: number; resetWeek?: number; note?: string; off?: boolean }
 export interface Snapshot {
   at: string; mem: { used: number; total: number }; workspaces: string[];
-  queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[];
+  queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[]; plans: BoardPlan[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
@@ -49,6 +51,20 @@ export interface Snapshot {
 
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
 const models = new Map<string, string | undefined>();
+
+function plans(wss: string[]): BoardPlan[] {
+  const out: BoardPlan[] = [];
+  for (const ws of wss) {
+    const root = join(ws, ".orquestra");
+    let dirs: string[] = [];
+    try { dirs = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name); } catch { /* no orchestration directory */ }
+    for (const name of dirs) {
+      const file = join(root, name, "plan.md");
+      if (existsSync(file)) out.push({ workspace: ws, name, plan: parsePlan(read(file)) });
+    }
+  }
+  return out;
+}
 
 /** The model of a run recorded before its state file had one, from its job file; a rerun on the same prefix
  *  overwrites that file, so another unit's job says nothing about this run. */
@@ -380,7 +396,7 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now),
-    conductors: await conductors(wss), quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: await conductors(wss), plans: plans(wss), quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
 
@@ -487,6 +503,14 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   for (const k of s.conductors)
     out.push(` ${c.ok}●${c.r} ${c.mut}${fit(k.name || k.id, 22)}${c.r} ${c.ink2}${fit(k.account || "-", 14)}${c.r} ${c.ink}${k.issues.map((i) => (k.rounds?.[i] ? `${i} ${mark(k.rounds[i])}` : i)).join("  ")}${c.r}`);
   if (!s.conductors.length) out.push(` ${c.mut}${m("no claimed issues", "nenhuma issue reivindicada")}${c.r}`);
+
+  section("PLANS", m("fronts and pending decisions", "frentes e decisões pendentes"));
+  for (const p of s.plans ?? []) {
+    const pending = p.plan.decisions.filter((d) => d.pending);
+    out.push(` ${c.ink}${fit(p.name, 14)}${c.r} ${c.mut}${p.plan.fronts.map((f) => `${f.done ? "✓" : "○"} ${f.name}`).join("  ") || m("no fronts", "sem frentes")}${c.r}`);
+    out.push(`   ${pending.length ? c.wrn : c.mut}${m(`${pending.length} pending decision(s)`, `${pending.length} decisão(ões) pendente(s)`)}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
+  }
+  if (!(s.plans ?? []).length) out.push(` ${c.mut}${m("no plans", "nenhum plano")}${c.r}`);
 
   section("MONITOR", m("CI/CD", "CI/CD"));
   const ciMark: Record<CiEntry["state"], string> = { passed: `${c.ok}✓`, failed: `${c.err}✗`, running: `${c.acc}●`, queued: `${c.mut}‖`, none: `${c.mut}·` };

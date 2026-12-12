@@ -19,6 +19,29 @@
   trabalho.
 - **A máquina não cai.** Cada agente roda com seu próprio limite de memória; os testes esperam numa fila.
 
+### Planeje antes de despachar
+
+Para um pedido com várias frentes, mostre um plano ao usuário e espere a confirmação antes do primeiro dispatch que
+escreve. Uma mudança única e clara dispensa o plano. Isso também vale para tarefas avulsas, investigações e conselhos;
+não é preciso ter uma issue no tracker. Salve o plano em `.orquestra/<id-da-issue-ou-rótulo>/plan.md`. Cada pedido ou
+decisão do usuário ganha uma linha com o trabalho, sua frente e se depende de mais informações do usuário. Liste as
+frentes (uma PR cada) e a ordem. Mantenha caixas e status das decisões atualizados. Coloque trabalho extra que o usuário
+não pediu em Propostas e espere aprovação antes de incluí-lo.
+
+O board lê este formato Markdown tolerante; linhas desconhecidas e seções ausentes são ignoradas:
+
+```markdown
+# Plan: <título>
+## Fronts
+- [ ] frente-a — descrição curta
+- [x] GH-41 — frente concluída (PR #12)
+## Decisions
+- [ ] pending: pergunta que precisa da resposta do usuário (user input: yes)
+- [x] decided: mudança pedida → frente-a (user input: no)
+## Proposals
+- extra não solicitado; precisa de aprovação
+```
+
 Quando cada etapa termina, o conductor recebe `[HERDR-AGENT DONE] ...` digitado no pane do herdr, ou o `orq wait` imprime `[ORQ AGENT DONE] ...`.
 
 ## Abrir o conductor

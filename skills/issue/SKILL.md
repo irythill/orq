@@ -89,6 +89,33 @@ independent acceptance criteria.
   Each batch is a front: its own prefix `impl-<repo>-<batch>` and a fresh implementer session, so `orq rounds` counts
   its rounds apart and drops a merged or abandoned front from the alert.
 
+## Plan before dispatch
+
+For a **multi-front request**, do not make the first write dispatch until you have shown the user a plan and they have
+confirmed it. A single clear change skips the plan. This applies with or without a tracker issue: ad-hoc jobs,
+investigations and councils are valid. A front is one PR and is named by its issue ID or a free label. Put the plan at
+`$WS/.orquestra/<name>/plan.md`, where `<name>` is the issue ID or a short free label.
+
+Give every user request and decision its own row stating what will be done, its front, and whether it depends on more
+input from the user. List the fronts and their order. Put anything not explicitly asked for under `## Proposals`; a
+proposal is not authorization to dispatch it. Show the plan and wait for confirmation before the first write dispatch.
+If the user changes it, update the plan and get confirmation again. Keep front checkboxes and decision rows current as
+work progresses. Never silently omit a request or include an unapproved proposal in the work.
+
+Use this parseable, tolerant markdown shape (the board ignores unknown lines and accepts missing sections):
+
+```markdown
+# Plan: <title>
+## Fronts
+- [ ] front-a — short description
+- [x] GH-41 — completed front (PR #12)
+## Decisions
+- [ ] pending: question that needs the user's answer (user input: yes)
+- [x] decided: requested change → front-a (user input: no)
+## Proposals
+- extra not asked for; wait for the user's approval before including it
+```
+
 ## 3. Pick agent and model: always `orq pick`, never by hand
 `orq pick` decides agent, model, effort and account (user config + delivery and token history + current quota +
 rotation). **Do not choose by preference, by a rule you read elsewhere, or by what worked last time**: run it before

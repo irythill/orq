@@ -11,6 +11,7 @@ import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
+import { parsePlan } from "./plan.js";
 import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
@@ -331,6 +332,43 @@ test("board: implicit conductor scope includes workspaces of running agents", as
     // The board starts detached collectors that write to the state dir; Windows keeps it locked until they exit.
     rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
+});
+
+test("plan: parses fronts and decisions while ignoring unknown markdown", () => {
+  assert.deepEqual(parsePlan(`# Plan: Release
+## Fronts
+- [ ] front-a — prepare
+- [x] GH-41 — ship (PR #12)
+ignored text
+## Decisions
+- [ ] pending: choose a date
+- [x] decided: keep compatibility → front-a
+## Proposals
+- extra
+## Unknown
+- [ ] ignored`), {
+    title: "Release",
+    fronts: [{ name: "front-a", description: "prepare", done: false }, { name: "GH-41", description: "ship (PR #12)", done: true }],
+    decisions: [{ text: "choose a date", pending: true }, { text: "keep compatibility → front-a", pending: false }],
+  });
+  assert.deepEqual(parsePlan("# Not a plan\n## Fronts\n"), { title: "", fronts: [], decisions: [] });
+});
+
+test("board render: plan fronts and pending decisions appear only when present", async () => {
+  const { render } = await import("./commands/board.js");
+  const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
+    agents: [], conductors: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+  const plain = render(base as never, "gunmetal", 100, "none").join("\n");
+  assert.match(plain, /no plans/);
+  const withPlan = render({ ...base, plans: [{ workspace: "/w", name: "GH-41", plan: parsePlan(`# Plan: Release
+## Fronts
+- [ ] front-a — prepare
+- [x] GH-41 — done
+## Decisions
+- [ ] pending: choose a date
+- [x] decided: keep compatibility → front-a`) }] } as never, "gunmetal", 100, "none").join("\n");
+  assert.match(withPlan, /GH-41.*○ front-a.*✓ GH-41/);
+  assert.match(withPlan, /1 pending decision\(s\): choose a date/);
 });
 
 test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
@@ -2814,6 +2852,7 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   const pre = join(ws, ".orquestra", "ABC-1", "impl-api");
   mkdirSync(join(st, "agents"), { recursive: true }); mkdirSync(dirname(pre), { recursive: true });
   mkdirSync(join(st, "locks", "verify"), { recursive: true }); mkdirSync(join(st, "board"), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", "ABC-1", "plan.md"), "# Plan: API\n## Fronts\n- [ ] api — update endpoint\n## Decisions\n- [ ] pending: choose response shape\n");
   writeFileSync(`${pre}.job.json`, JSON.stringify({ argv: ["claude", "-p", "--model", "claude-opus-5"] }));
   writeFileSync(`${pre}.log`, `start\n${JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Edit" }] } })}\n`);
   const agent = (unit: string, o: object) => writeFileSync(join(st, "agents", `${unit}.json`),
@@ -2844,6 +2883,7 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   assert.ok(a.secs >= 89 && a.mem > 0, `secs=${a.secs} mem=${a.mem}`);
   assert.equal(j.queue.holders[0].label, "verify ABC-1 api");
   assert.deepEqual(j.conductors, [{ id: "me@box", kind: "id", account: "work", alive: true, issues: ["ABC-1"], name: "", rounds: { "ABC-1": { rounds: 0, max: 2, level: "ok" } } }]);
+  assert.deepEqual(j.plans, [{ workspace: ws, name: "ABC-1", plan: { title: "API", fronts: [{ name: "api", description: "update endpoint", done: false }], decisions: [{ text: "choose response shape", pending: true }] } }]);
   assert.deepEqual(j.quota.lines[0], { name: "work", five: "42%", week: "7%" });
   assert.deepEqual(j.ci.entries[0], { ws, issue: "ABC-1", repo: "api", branch: "work/plane-abc-1", pr: 9, sha: "abc1234", state: "failed", at: now });
   assert.equal(j.blocks.copilot.reason, "out");
@@ -2852,7 +2892,7 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   assert.equal(o.status, 0, o.stderr);
   assert.ok(!o.stdout.includes("\x1b"), "no escape codes when piped");
   for (const s of ["TRANSPORT", "verify ABC-1 api", "impl-api", "claude-opus-5", "· Edit", "runner gone", "rc=3", "me@box", "42%",
-    "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
+    "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed", "PLANS", "api", "choose response shape"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
   const pt = spawnSync(process.execPath, [CLI, "board", "--once", "-w", ws], { env: { ...env, ORQ_LANG: "pt" }, encoding: "utf8" });
   assert.ok(pt.stdout.includes("fila de testes"), pt.stdout);
 });
@@ -3001,7 +3041,7 @@ test("board --collect-ci: a failing non-herdr owner's notice lands in ci.log, ne
 test("board: render colors only when asked, activity from the log tail", async () => {
   const { render, activity, dur } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+    agents: [], conductors: [], plans: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
   assert.ok(!render(s, "gunmetal", 80, "none").join("\n").includes("\x1b"));
   assert.ok(render(s, "gunmetal", 80, "true").join("\n").includes("\x1b[48;2;25;27;29m"));
   assert.ok(render(s, "gunmetal", 80, "basic").join("\n").includes("\x1b[36m"));
@@ -3597,7 +3637,7 @@ test("notice: ack records an acknowledgement and clears the pane title, only for
 test("board: red line lists failures whose notice was not delivered or acknowledged", async () => {
   const { render } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
+    agents: [], conductors: [], plans: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
     notices: [{ id: "a", issue: "ABC-1", line: "[HERDR-AGENT DONE] verify demo status=fail new=2 answer: /x", at: Date.now() - 120_000, why: "undelivered" as const }] };
   const text = render(s, "gunmetal", 100, "none").join("\n");
   assert.match(text, /1 failure\(s\) the conductor may not know about/);
