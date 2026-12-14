@@ -1,7 +1,7 @@
 /** Detect direct child repositories and maintain the repository table in a workspace map. */
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { detect as detectTestRunner } from "./testrun.js";
 
 export interface WorkspaceRepo {
@@ -35,7 +35,8 @@ const stack = (dir: string): string => {
 export function detectWorkspaceRepos(workspace: string): WorkspaceRepo[] {
   return readdirSync(workspace, { withFileTypes: true }).filter((entry) => entry.isDirectory()).flatMap((entry) => {
     const dir = join(workspace, entry.name);
-    if (!git(dir, "rev-parse", "--is-inside-work-tree") || resolve(git(dir, "rev-parse", "--show-toplevel")) !== resolve(dir)) return [];
+    // --show-prefix is empty only at the top level; comparing paths breaks on Windows short names (RUNNER~1).
+    if (!git(dir, "rev-parse", "--is-inside-work-tree") || git(dir, "rev-parse", "--show-prefix") !== "") return [];
     const branch = git(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "") ||
       git(dir, "branch", "--show-current") || "—";
     const packageScripts = scripts(dir), runner = detectTestRunner(dir);
