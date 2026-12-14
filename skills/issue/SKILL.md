@@ -332,7 +332,10 @@ Blocking problems → write the list (blockers only) to `$O/fix-<n>.md` (always 
 `orq agent $(orq pick fix --same $O/impl-<repo>.pick) -g <group> -t "<ID> fix<n> <repo>" -d $WT -o $O/impl-<repo> -R $(cat $O/impl-<repo>.id) -- $O/fix-<n>.md`.
 A fix is a continuation: same agent, model, account and session, effort one level up (`--same` reads the implementer's
 pick; never a new `orq pick`, never `-a` alone — without `-m` the session resumes on the CLI's default model, which
-loses the prompt cache and hands the work to a weaker model). `fix-<n>.md` = the numbered blockers + these rules: "fix these
+loses the prompt cache and hands the work to a weaker model). `orq agent` enforces this across prefixes: if it says a
+finished write session already owns `$WT`, resume the named session with `-R`; do not evade the guard with a new prefix.
+If the user changes the scope enough to start a deliberate new front, pass `--fresh "<reason>"` and name the changed scope.
+`orq rounds $WT` lists output folders and fronts recorded for that worktree. `fix-<n>.md` = the numbered blockers + these rules: "fix these
 items at their cause, not only the line quoted: `git grep` the branch for the same pattern and fix every occurrence, listing
 them in your answer; don't refactor, rename or reformat code unrelated to the items; for
 each blocker add or adjust a test that fails without the fix, when the code is testable (say so when it isn't); if an

@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq agent` agora conta sessões de escrita por worktree real em todas as pastas de saída de `.orquestra` e recusa um novo prefixo quando há uma sessão de escrita concluída; continue com `-R <sessão>`. `--fresh "<motivo>"` registra uma nova frente deliberada no job, no `.done` e em `orq rounds`. `orq rounds <caminho-da-worktree>` lista as pastas de saída correspondentes, inclusive as avulsas.
+
 ## [0.26.0] — 2026-12-11
 
 ## [0.25.0] — 2026-12-11

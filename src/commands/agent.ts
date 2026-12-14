@@ -26,7 +26,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto }
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
@@ -45,6 +45,7 @@ interface Job {
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
+  fresh?: string;
 }
 
 /** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
@@ -74,6 +75,39 @@ const git = (dir: string, ...a: string[]) => {
   return r.status === 0 ? r.stdout.trim() : undefined;
 };
 
+/** Finds the most recently finished write job for the same real worktree across issue and ad hoc output folders. */
+function finishedWriteForWorktree(workspace: string | undefined, repo: string, current: string): string | undefined {
+  let target: string;
+  try { target = realpathSync(repo); } catch { return undefined; }
+  const root = join(workspace || process.cwd(), ".orquestra");
+  let best: { session: string; at: number } | undefined;
+  const visit = (dir: string): void => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
+    for (const name of names) {
+      if (!name.endsWith(".id")) continue;
+      const prefix = join(dir, name.slice(0, -3));
+      if (resolve(prefix) === resolve(current) || !names.has(`${name.slice(0, -3)}.job.json`) || !names.has(`${name.slice(0, -3)}.done`)) continue;
+      try {
+        const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8")) as Job;
+        if (job.ro || !job.dir || realpathSync(job.dir) !== target) continue;
+        const session = readFileSync(`${prefix}.id`, "utf8").trim() || job.session;
+        const at = statSync(`${prefix}.done`).mtimeMs;
+        if (session && (!best || at > best.at)) best = { session, at };
+      } catch { /* incomplete or stale output files */ }
+    }
+    for (const entry of entries) if (entry.isDirectory()) visit(join(dir, entry.name));
+  };
+  visit(root);
+  return best?.session;
+}
+
+/** Adds the explicit fresh-front reason to the run's completion record. */
+function freshDone(j: Job): string {
+  return j.fresh ? ` fresh=${encodeURIComponent(j.fresh)}` : "";
+}
+
 export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
@@ -87,7 +121,7 @@ export async function agent(argv: string[]): Promise<number> {
 /** The launcher. A started run leaves its claim on the prefix (`held`) for its runner to release; any other end releases it. */
 async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
-  let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", level = "", role = "", implAgent = "", implVendor = "";
+  let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", fresh = "", level = "", role = "", implAgent = "", implVendor = "";
   let classification: PickClassification | undefined;
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -98,6 +132,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     else if (x === "-c") acc = v(); else if (x === "-i") inc.push(resolve(v())); else if (x === "-R") resume = v();
     else if (x === "-b") base = v(); else if (x === "-p") v(); else if (x === "-r") ro = true; else if (x === "-T") tui = true; else if (x === "--net") net = true; else if (x === "-F") force++;
     else if (x === "--reason") reason = v(); else if (x === "--level") level = v(); else if (x === "--role") role = v(); else if (x === "--base-branch") baseBranch = v();
+    else if (x === "--fresh") fresh = v().replace(/\s+/g, " ").trim();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (x === "--classification") classification = decodeLevelSuggestion(v());
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
@@ -107,6 +142,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (!ROUND_REASONS.includes(reason)) { console.error(m(`--reason must be one of ${ROUND_REASONS.join("|")}`, `--reason deve ser ${ROUND_REASONS.join("|")}`)); return 2; }
   if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(m(`--role must be one of ${PICK_ROLES.join("|")}`, `--role deve ser ${PICK_ROLES.join("|")}`)); return 2; }
   if (reason !== "review" && !resume) { console.error(m("--reason only applies to a follow-up (-R)", "--reason só vale para um follow-up (-R)")); return 2; }
+  if (fresh && (ro || resume)) { console.error(m("--fresh only applies to a new write run", "--fresh só vale para uma nova execução de escrita")); return 2; }
+  if (argv.includes("--fresh") && !fresh) { console.error(m("--fresh needs a reason", "--fresh precisa de um motivo")); return 2; }
   for (const [f, val] of [["t", t], ["d", d], ["o", o]]) if (!val) { console.error(`${m("missing", "faltou")} -${f}`); return 2; }
   // No default agent: an empty $(orq pick ...) means no candidate, and must not start anything.
   if (!a) { console.error(m("missing -a (if it came from orq pick, it found no candidate): nothing started", "faltou -a (se veio do orq pick, ele não achou candidato): nada foi iniciado")); return 2; }
@@ -162,6 +199,14 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     console.error(m(`${basename(O)} still has a live run (${pid ? `pid ${pid}` : "unit active"}): wait for it (orq wait ${O}) or stop it, or use another prefix. Nothing started.`,
       `${basename(O)} ainda tem uma execução viva (${pid ? `pid ${pid}` : "unit ativa"}): espere (orq wait ${O}) ou pare, ou use outro prefixo. Nada foi iniciado.`));
     return 3;
+  }
+  if (!ro && !resume && !fresh) {
+    const previous = finishedWriteForWorktree(cfg._workspace as string | undefined, repo, O);
+    if (previous) {
+      console.error(m(`${basename(O)} was refused: this worktree already has finished write session ${previous}. Resume it with -R ${previous}, or start a new front with --fresh "<reason>". Nothing started.`,
+        `${basename(O)} foi recusado: esta worktree já tem a sessão de escrita concluída ${previous}. Continue com -R ${previous} ou inicie uma nova frente com --fresh "<motivo>". Nada foi iniciado.`));
+      return 2;
+    }
   }
   const sibling = !resume ? liveSiblingReview(O) : undefined;
   if (sibling) {
@@ -374,7 +419,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
     ...levelJobFields(level, classification),
-    account: acc || undefined,
+    account: acc || undefined, fresh: fresh || undefined,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -624,7 +669,7 @@ function turn(file: string, kind: string, rest: string[]): number {
       : !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
     const st = why ? "fail" : "ok";
     const flags = guardFlags(j, writeRefs(j, answer));
-    writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
+    writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
@@ -811,7 +856,7 @@ function noHook(j: Job, pane: string): void {
   const O = j.prefix;
   writeFileSync(`${O}.out.md`, `${m("The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:",
     "O hook de fim de turno do agente não disparou; o turno parece terminado (a tela ficou quieta). Provisório: se o hook disparar depois, uma linha de conclusão final substitui esta. Últimas linhas da tela:")}\n\n${readPane(pane, 80) ?? ""}`);
-  writeAtomic(`${O}.done`, `status=unconfirmed rc=0 reason=no-hook at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
+  writeAtomic(`${O}.done`, `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`);
 }
 
@@ -878,7 +923,7 @@ function guardStopped(j: Job, s: Stop, meter?: Meter): void {
       `instructions with -R usually repeats the same loop. Limits: [policy.budget] (see ${O}.guard).\n`;
   writeFileSync(`${O}.out.md`, text);
   const acct = s.reason === "quota" && g ? ` account=${g.account}` : "";
-  writeAtomic(`${O}.done`, `status=fail rc=3 reason=${s.reason}${acct} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
+  writeAtomic(`${O}.done`, `status=fail rc=3 reason=${s.reason}${acct}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=3 reason=${s.reason}${acct} answer: ${O}.out.md`);
 }
 
@@ -1268,7 +1313,7 @@ async function runJob(file: string): Promise<number> {
     return 0;
   }
   const deniedField = res.denied?.length ? ` denied=${encodeDeniedCommands(res.denied)}` : "";
-  const done = `status=${st} rc=${rc}${why}${flags}${deniedField} at=${new Date().toISOString()} agent=${j.agent}`;
+  const done = `status=${st} rc=${rc}${why}${flags}${deniedField}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}`;
   const next = st === "fail" && j.retry && j.retry.left > 0 ? retryReview(j, done) : undefined;
   if (next) {
     state({ status: st, rc, end: new Date().toISOString(), reason: "retried" });

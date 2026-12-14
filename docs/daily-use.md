@@ -13,6 +13,8 @@
   one level up), fixes only the listed blockers with a test each, and the next review, by the same reviewer, checks
   those blockers and the fix's own diff instead of starting over. The implementer ends with a `## Decisions` section, so
   a deliberate choice doesn't come back as a blocker.
+- **Keep one session per worktree.** A finished write session blocks a new write prefix; continue it with `-R <session>`.
+  Start another front only when the scope changes, using `--fresh "<reason>"` so `orq rounds` can show why it began.
 - **Nobody picks an agent by gut feeling.** `orq pick` decides from data: what each agent delivered in the history,
   how many tokens it spent, how long it took, the current quota, and a rotation so no agent gets all the work.
 - **The machine stays up.** Each agent runs under its own memory cap; tests wait in a queue.

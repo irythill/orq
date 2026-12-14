@@ -3888,6 +3888,37 @@ test("agent: --reason is validated and only applies to -R", async () => {
   assert.equal(await agent(["-a", "codex", "-t", "x", "-d", ".", "-o", "x", "--reason", "verify", "--", "p.md"]), 2);
 });
 
+test("agent: finished write sessions guard the worktree across output folders; --fresh records a new front", async () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "worktree"), old = join(root, ".orquestra", "new-issues", "impl-retry"), next = join(root, ".orquestra", "GH-266", "impl-final");
+  mkdirSync(repo); mkdirSync(join(old, ".."), { recursive: true }); writeFileSync(join(root, "p.md"), "work\n");
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => { console.log("session id: fresh-session"); console.log("done"); });\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", stdin: true, session: { from_log: "session id: (\\S+)" }, mem_max: "off",
+  } } }));
+  writeFileSync(`${old}.id`, "session-old\n");
+  writeFileSync(`${old}.job.json`, JSON.stringify({ dir: repo, prefix: old, ro: false }));
+  writeFileSync(`${old}.done`, "status=ok rc=0\n");
+  const args = ["agent", "-a", "fake", "-t", "work", "-d", repo, "-o", next, "--", join(root, "p.md")];
+  const refused = run(...args);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /Resume it with -R session-old/);
+  assert.equal(existsSync(`${next}.job.json`), false);
+  assert.equal(run("agent", "-a", "fake", "-t", "review", "-d", repo, "-o", join(root, ".orquestra", "GH-266", "review"), "-r", "--", join(root, "p.md")).status, 0);
+  const fresh = run("agent", "-a", "fake", "-t", "work", "-d", repo, "-o", next, "--fresh", "scope changed after review", "--", join(root, "p.md"));
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(run("wait", "--timeout", "60", next).status, 0);
+  assert.equal(JSON.parse(readFileSync(`${next}.job.json`, "utf8")).fresh, "scope changed after review");
+  assert.match(readFileSync(`${next}.done`, "utf8"), /fresh=scope%20changed%20after%20review/);
+  const rounds = run("rounds", repo, "-w", root);
+  assert.equal(rounds.status, 0, rounds.stderr);
+  assert.match(rounds.stdout, /fresh=scope changed after review/);
+});
+
 test("rounds: a review answer has a verdict (findings or an explicit approval), bare [tag] lines count", () => {
   // A reviewer that stopped before reviewing (rc=0): no verdict.
   assert.equal(hasVerdict("I'll start by exploring the repo..."), false);
@@ -5410,27 +5441,29 @@ test("orq agent -R: a follow-up is marked escalated only when its effort actuall
   mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
   writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
     run: `'${process.execPath}' '${fake}' [-e {effort}]`, resume: `'${process.execPath}' '${fake}' [-e {effort}] [-R {session}]`, mem_max: "off" } } }));
-  mkdirSync(join(root, "w"));
+  const api = join(root, "api"), worker = join(root, "worker");
+  mkdirSync(api);
+  mkdirSync(worker);
   writeFileSync(join(root, "p.md"), "hello\n");
   const dir = join(root, ".orquestra", "ABC-1");
   mkdirSync(dir, { recursive: true });
   const O = join(dir, "impl-api");
-  const go = (o: string, ...args: string[]) => {
-    const r = run("agent", "-a", "fake", "-d", join(root, "w"), "-o", o, ...args, "--", join(root, "p.md"));
+  const go = (worktree: string, o: string, ...args: string[]) => {
+    const r = run("agent", "-a", "fake", "-d", worktree, "-o", o, ...args, "--", join(root, "p.md"));
     assert.equal(r.status, 0, r.stderr);
     assert.equal(run("wait", "--timeout", "60", o).status, 0);
   };
-  go(O, "-t", "impl", "-e", "low"); // the initial implementation
-  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
-  go(O, "-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
+  go(api, O, "-t", "impl", "-e", "low"); // the initial implementation
+  go(api, O, "-t", "fix", "-e", "medium", "-R", "S1"); // a fix round after a rejected review that bumps effort: escalated
+  go(api, O, "-t", "fix", "-e", "medium", "-R", "S1"); // another, at the same effort (already where the last round left it): not escalated
   const log = readFileSync(join(dir, ".rounds-S1.log"), "utf8").trim().split("\n");
   assert.equal(log.length, 2);
   assert.match(log[0], / review impl-api escalated$/);
   assert.doesNotMatch(log[1], /escalated/);
   // A verify follow-up at a higher effort is not the escalation the metric is about: it's not a rejected review.
   const O2 = join(dir, "impl-worker");
-  go(O2, "-t", "impl", "-e", "low");
-  go(O2, "-t", "worker", "-e", "high", "-R", "S2", "--reason", "verify");
+  go(worker, O2, "-t", "impl", "-e", "low");
+  go(worker, O2, "-t", "worker", "-e", "high", "-R", "S2", "--reason", "verify");
   assert.doesNotMatch(readFileSync(join(dir, ".rounds-S2.log"), "utf8"), /escalated/);
 });
 
