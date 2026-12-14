@@ -14,6 +14,9 @@
   um nível acima), corrige só os blockers listados, com um teste para cada, e o review seguinte, do mesmo reviewer,
   confere esses blockers e o diff do próprio fix em vez de recomeçar. O implementador termina com uma seção
   `## Decisions`, para que uma escolha proposital não volte como blocker.
+- **Uma sessão por worktree.** Uma sessão de escrita concluída bloqueia um novo prefixo de escrita; continue com
+  `-R <sessão>`. Só inicie outra frente quando o escopo mudar, usando `--fresh "<motivo>"` para que `orq rounds`
+  mostre por que ela começou.
 - **Ninguém escolhe agente no feeling.** O `orq-pick` decide com base em dados: o que cada agente entregou no
   histórico, quantos tokens gastou, quanto tempo levou, a quota atual e um rodízio para nenhum agente ficar com todo o
   trabalho.

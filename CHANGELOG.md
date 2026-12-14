@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq agent` now counts write sessions per real worktree across `.orquestra` output folders and refuses a new prefix when a finished write session exists; resume with `-R <session>`. `--fresh "<reason>"` records a deliberate new front in the job, `.done` and `orq rounds`. `orq rounds <worktree-path>` lists the matching output folders, including ad hoc ones.
+
 ## [0.26.0] — 2026-12-11
 
 ## [0.25.0] — 2026-12-11

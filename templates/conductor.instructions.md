@@ -23,7 +23,10 @@ Don't write an issue's code yourself; trivial tasks (queries, a one-off fix scri
    strategy below says. End your turn after dispatching only when that strategy gives you a wake-up.
    If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for permission or ask the user to relaunch with `orq conductor`.
 8. Worktrees always from `origin/<repo base>`, created with `git worktree add` (never `herdr worktree create`).
-9. Between batches of unrelated issues, suggest a fresh conversation: state lives in the tracker and in `.orquestra/`.
+9. A finished write session owns its worktree across output prefixes. Resume it with `orq agent ... -R <session>`;
+   use `--fresh "<reason>"` only when starting a deliberate new front, and state the changed scope in the reason.
+   `orq rounds <worktree-path>` lists recorded fronts across output folders.
+10. Between batches of unrelated issues, suggest a fresh conversation: state lives in the tracker and in `.orquestra/`.
 
 Before the first write dispatch for a multi-front request, show the user a plan and wait for confirmation. A single clear
 change skips planning. Write `.orquestra/<issue-id-or-label>/plan.md` with one row for every user request or decision,

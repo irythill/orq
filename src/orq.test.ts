@@ -3888,6 +3888,37 @@ test("agent: --reason is validated and only applies to -R", async () => {
   assert.equal(await agent(["-a", "codex", "-t", "x", "-d", ".", "-o", "x", "--reason", "verify", "--", "p.md"]), 2);
 });
 
+test("agent: finished write sessions guard the worktree across output folders; --fresh records a new front", async () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "worktree"), old = join(root, ".orquestra", "new-issues", "impl-retry"), next = join(root, ".orquestra", "GH-266", "impl-final");
+  mkdirSync(repo); mkdirSync(join(old, ".."), { recursive: true }); writeFileSync(join(root, "p.md"), "work\n");
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => { console.log("session id: fresh-session"); console.log("done"); });\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", stdin: true, session: { from_log: "session id: (\\S+)" }, mem_max: "off",
+  } } }));
+  writeFileSync(`${old}.id`, "session-old\n");
+  writeFileSync(`${old}.job.json`, JSON.stringify({ dir: repo, prefix: old, ro: false }));
+  writeFileSync(`${old}.done`, "status=ok rc=0\n");
+  const args = ["agent", "-a", "fake", "-t", "work", "-d", repo, "-o", next, "--", join(root, "p.md")];
+  const refused = run(...args);
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /resume it with -R session-old/);
+  assert.equal(existsSync(`${next}.job.json`), false);
+  assert.equal(run("agent", "-a", "fake", "-t", "review", "-d", repo, "-o", join(root, ".orquestra", "GH-266", "review"), "-r", "--", join(root, "p.md")).status, 0);
+  const fresh = run("agent", "-a", "fake", "-t", "work", "-d", repo, "-o", next, "--fresh", "scope changed after review", "--", join(root, "p.md"));
+  assert.equal(fresh.status, 0, fresh.stderr);
+  assert.equal(run("wait", "--timeout", "60", next).status, 0);
+  assert.equal(JSON.parse(readFileSync(`${next}.job.json`, "utf8")).fresh, "scope changed after review");
+  assert.match(readFileSync(`${next}.done`, "utf8"), /fresh=scope%20changed%20after%20review/);
+  assert.equal(run("rounds", repo, "-w", root).status, 0);
+  const rounds = run("rounds", repo, "-w", root);
+  assert.match(rounds.stdout, /fresh=scope changed after review/);
+});
+
 test("rounds: a review answer has a verdict (findings or an explicit approval), bare [tag] lines count", () => {
   // A reviewer that stopped before reviewing (rc=0): no verdict.
   assert.equal(hasVerdict("I'll start by exploring the repo..."), false);
