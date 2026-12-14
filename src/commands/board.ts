@@ -16,6 +16,7 @@ import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../pa
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
 import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
+import { collectReviews, type ReviewHeads } from "../reviewed.js";
 import { kfmt } from "../run-guard.js";
 import { collectRuns, type Row, rows } from "../stats.js";
 import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
@@ -40,10 +41,13 @@ export interface Agent {
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
 export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
 export interface BoardPlan { workspace: string; name: string; plan: Plan }
+/** The review status of a front's current worktree HEAD. */
+export interface BoardFront extends ReviewHeads { workspace: string; name: string; worktree: string; head: string; unreviewed: boolean }
 export interface Quota { name: string; five: string; week: string; reset5h?: number; resetWeek?: number; note?: string; off?: boolean }
 export interface Snapshot {
   at: string; mem: { used: number; total: number }; workspaces: string[];
   queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[]; plans: BoardPlan[];
+  fronts: BoardFront[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
@@ -52,18 +56,33 @@ export interface Snapshot {
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
 const models = new Map<string, string | undefined>();
 
-function plans(wss: string[]): BoardPlan[] {
-  const out: BoardPlan[] = [];
-  for (const ws of wss) {
-    const root = join(ws, ".orquestra");
-    let dirs: string[] = [];
-    try { dirs = readdirSync(root, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name); } catch { /* no orchestration directory */ }
-    for (const name of dirs) {
-      const file = join(root, name, "plan.md");
-      if (existsSync(file)) out.push({ workspace: ws, name, plan: parsePlan(read(file)) });
-    }
-  }
-  return out;
+function frontFolders(wss: string[]): { workspace: string; name: string }[] {
+  return [...new Set(wss)].flatMap((workspace) => {
+    try {
+      return readdirSync(join(workspace, ".orquestra"), { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith(".")).map((e) => e.name).sort().map((name) => ({ workspace, name }));
+    } catch { return []; }
+  });
+}
+
+async function frontReviews(folders: ReturnType<typeof frontFolders>): Promise<BoardFront[]> {
+  const heads = new Map<string, Promise<string>>();
+  const headOf = (worktree: string): Promise<string> => {
+    const cached = heads.get(worktree);
+    if (cached) return cached;
+    const head = new Promise<string>((res) => {
+      if (!existsSync(join(worktree, ".git"))) { res(""); return; }
+      execFile("git", ["-C", worktree, "rev-parse", "--verify", "HEAD"], { timeout: 5000, windowsHide: true }, (err, stdout) => res(err ? "" : stdout.trim()));
+    });
+    heads.set(worktree, head);
+    return head;
+  };
+  const rows = await Promise.all(folders.flatMap(({ workspace, name }) =>
+    [...collectReviews(join(workspace, ".orquestra", name))].map(async ([worktree, reviews]) => {
+      const head = await headOf(worktree);
+      return head ? { workspace, name, worktree, head, ...reviews, unreviewed: head !== reviews.lastApproved } : undefined;
+    })));
+  return rows.filter((row) => row !== undefined);
 }
 
 /** The model of a run recorded before its state file had one, from its job file; a rerun on the same prefix
@@ -391,12 +410,18 @@ function scoreboard(ws: string, now: number): Row[] {
 
 export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> {
   const now = Date.now(), q = lockStatus("verify");
+  const folders = frontFolders(wss);
+  const plans = folders.flatMap(({ workspace, name }) => {
+    const file = join(workspace, ".orquestra", name, "plan.md");
+    return existsSync(file) ? [{ workspace, name, plan: parsePlan(read(file)) }] : [];
+  });
+  const [owners, fronts] = await Promise.all([conductors(wss), frontReviews(folders)]);
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now),
-    conductors: await conductors(wss), plans: plans(wss), quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
 
@@ -511,6 +536,11 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     out.push(`   ${pending.length ? c.wrn : c.mut}${m(`${pending.length} pending decision(s)`, `${pending.length} decisão(ões) pendente(s)`)}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
   }
   if (!(s.plans ?? []).length) out.push(` ${c.mut}${m("no plans", "nenhum plano")}${c.r}`);
+  for (const f of s.fronts ?? []) {
+    if (!f.unreviewed) continue;
+    const label = `${f.name} · ${basename(f.worktree)}`;
+    out.push(` ${c.wrn}${m("unreviewed", "sem revisão aprovada")}${c.r} ${c.ink}${fit(label, Math.max(20, W - 24)).trimEnd()}${c.r}`);
+  }
 
   section("MONITOR", m("CI/CD", "CI/CD"));
   const ciMark: Record<CiEntry["state"], string> = { passed: `${c.ok}✓`, failed: `${c.err}✗`, running: `${c.acc}●`, queued: `${c.mut}‖`, none: `${c.mut}·` };
@@ -591,7 +621,9 @@ export async function board(argv: string[]): Promise<number> {
       const cachedQuota = quota(now, true);
       const quotaLine = cachedQuota.lines.filter((q) => !q.off && (q.five !== "-" || q.week !== "-"))
         .map((q) => `${q.name} ${q.five}/${q.week}`).join(" ") || "-";
-      console.log(`q ${waiters} · run ${running} · ${quotaLine}`);
+      const unreviewed = (await frontReviews(frontFolders(scope()))).filter((f) => f.unreviewed).length;
+      const reviewLine = unreviewed ? ` · ${m(`unreviewed ${unreviewed}`, `sem revisão aprovada ${unreviewed}`)}` : "";
+      console.log(`q ${waiters} · run ${running} · ${quotaLine}${reviewLine}`);
     } catch { console.log("q - · run - · quota -"); }
     return 0;
   }
