@@ -114,7 +114,6 @@ export function parseFindings(text: string, round: number): Finding[] {
   return out;
 }
 
-/** Same finding? Same file (when both name one) and enough shared words; without a file, a stricter overlap. */
 // An explicit "nothing to fix" verdict, PT or EN, on a line of its own or as a heading/label.
 const APPROVED = /^\s*(?:[#>*_`-]+\s*)*(?:verdict|veredito|status|resultado)?\s*[:—-]?\s*\**\s*(approved|approve|lgtm|aprovad[oa]|no (?:blocking )?(?:findings|issues|blockers)|no new (?:findings|blockers?(?:\s+or\s+suggestions?)?)|nenhum (?:achado|problema|blocker|bloqueante)|sem (?:achados|bloqueantes|blockers))\b/im;
 
@@ -124,6 +123,12 @@ export function hasVerdict(text: string): boolean {
     || text.split("\n").some((line) => RESOLUTION.test(LIST_ITEM.exec(line)?.[1] ?? line.trimStart()));
 }
 
+/** Did the reviewer explicitly approve, with no blocking finding? */
+export function reviewApproved(text: string): boolean {
+  return APPROVED.test(text) && !parseFindings(text, 0).some((f) => f.severity === "blocker");
+}
+
+/** Same finding? Same file (when both name one) and enough shared words; without a file, a stricter overlap. */
 export function similar(a: Pick<Finding, "file" | "title">, b: Pick<Finding, "file" | "title">): boolean {
   const wa = words(a.title), wb = words(b.title);
   if (!wa.size || !wb.size) return false;

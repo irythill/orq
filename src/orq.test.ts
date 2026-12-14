@@ -1,6 +1,7 @@
 import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
@@ -369,6 +370,56 @@ test("board render: plan fronts and pending decisions appear only when present",
 - [x] decided: keep compatibility → front-a`) }] } as never, "gunmetal", 100, "none").join("\n");
   assert.match(withPlan, /GH-41.*○ front-a.*✓ GH-41/);
   assert.match(withPlan, /1 pending decision\(s\): choose a date/);
+});
+
+test("board reports unreviewed HEADs for ad-hoc and issue worktrees", async (t) => {
+  const { root, env, run } = sandbox();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { render } = await import("./commands/board.js");
+  const ws = join(root, "ws"), worktree = join(ws, ".worktrees", "api"), state = join(env.XDG_STATE_HOME, "orq", "board");
+  mkdirSync(worktree, { recursive: true });
+  mkdirSync(state, { recursive: true });
+  writeFileSync(join(state, "quota.txt"), "");
+  const wsKey = createHash("sha1").update(ws).digest("hex").slice(0, 16);
+  writeAtomic(join(state, "ci", `${wsKey}.at`), String(Date.now()));
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", worktree, ...args], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  const commit = (message: string) => {
+    git("-c", "user.name=test", "-c", "user.email=t@t", "commit", "-qm", message, "--allow-empty");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  const first = commit("initial"), adHoc = join(ws, ".orquestra", "api-cleanup");
+  writeAtomic(join(adHoc, "impl-api.job.json"), JSON.stringify({ dir: worktree, ro: false }));
+  writeAtomic(join(ws, ".orquestra", "DEMO-1", "verify-api.job.json"), JSON.stringify({ cmd: "verify", wt: worktree }));
+  writeAtomic(join(ws, ".orquestra", "DEMO-2", "impl-old.job.json"), JSON.stringify({ dir: join(ws, "removed") }));
+  writeAtomic(join(ws, ".orquestra", "future", "plan.md"), "# Plan: Later\n");
+  const snapshot = () => {
+    const r = run("board", "--json", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  const front = (name: string) => ({ name, workspace: ws, worktree: realpathSync(worktree), head: first, unreviewed: true });
+  assert.deepEqual(snapshot().fronts, [front("DEMO-1"), front("api-cleanup")]);
+  const prefix = join(adHoc, "review-api");
+  writeFileSync(`${prefix}.job.json`, JSON.stringify({ ro: true, repo: worktree, dir: `${worktree}.review-deleted` }));
+  writeFileSync(`${prefix}.refs`, `head=${first} checked=0 missing=\n`);
+  writeFileSync(`${prefix}.out.md`, "## Verdict: APPROVED\n");
+  writeFileSync(`${prefix}.done`, "status=ok rc=0\n");
+  const approved = { lastApproved: first, lastReviewed: first };
+  const reviewed = snapshot();
+  assert.deepEqual(reviewed.fronts, [front("DEMO-1"), { ...front("api-cleanup"), ...approved, unreviewed: false }]);
+  assert.doesNotMatch(render(reviewed, "terminal", 100, "none").join("\n"), /unreviewed api-cleanup/);
+  const head = commit("next");
+  const moved = snapshot();
+  assert.deepEqual(moved.fronts[1], { ...front("api-cleanup"), head, ...approved });
+  assert.match(render(moved, "terminal", 100, "none").join("\n"), /^ unreviewed api-cleanup · api$/m);
+  const line = run("board", "--line", "-w", ws);
+  assert.equal(line.status, 0, line.stderr);
+  assert.match(line.stdout.trim(), / · unreviewed 2$/);
 });
 
 test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
@@ -1361,11 +1412,21 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   (env as Record<string, string>).ORQ_TERMINAL = "plain";
   const repo = join(root, "r");
   mkdirSync(repo);
-  for (const a of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]])
-    spawnSync("git", ["-C", repo, ...a]);
+  const git = (...args: string[]) => {
+    const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return r.stdout.trim();
+  };
+  git("init", "-q");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base");
+  git("update-ref", "refs/remotes/origin/dev", "HEAD");
+  writeFileSync(join(repo, "reviewed.txt"), "diff for review\n");
+  git("add", "reviewed.txt");
+  git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "change");
+  const head = git("rev-parse", "HEAD");
   const say = (name: string, text: string) => writeFileSync(join(root, `${name}.mjs`), `console.log(${JSON.stringify(text)});\n`);
   say("flaky", ""); say("steady", "APPROVED");
-  const tool = (name: string, vendor: string) => ({ run: `'${process.execPath}' '${join(root, `${name}.mjs`)}' {prompt}`, write: false, mem_max: "off", vendor });
+  const tool = (name: string, vendor: string) => ({ run: `'${process.execPath}' '${join(root, `${name}.mjs`)}' {prompt}`, write: false, throwaway: true, mem_max: "off", vendor });
   const config = (policy: object) => writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
     agents: { flaky: tool("flaky", "a"), steady: tool("steady", "b") }, roles: { reviewer: { pool: ["flaky", "steady"] } }, policy }));
   mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
@@ -1375,7 +1436,7 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   assert.match(run("pick", "review", "--impl-vendor", "x", "--level", "heavy", "--no-record").stdout, / --impl-vendor x --level heavy$/m);
   writeFileSync(join(root, "p.md"), "review\n");
   const go = (O: string) => {
-    const r = run("agent", "-a", "flaky", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", repo, "-o", O, "-r", "--", join(root, "p.md"));
+    const r = run("agent", "-a", "flaky", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", repo, "-o", O, "-r", "-b", "dev", "--", join(root, "p.md"));
     assert.equal(r.status, 0, r.stderr);
     return run("wait", "--timeout", "60", O);
   };
@@ -1385,7 +1446,11 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   assert.match(w.stdout, /status=ok rc=0/);
   assert.match(readFileSync(`${O}.out.md`, "utf8"), /APPROVED/);
   assert.match(readFileSync(`${O}.try1.done`, "utf8"), /status=fail .*reason=empty .*agent=flaky/);
-  assert.equal(JSON.parse(readFileSync(`${O}.job.json`, "utf8")).agent, "steady");
+  const job = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+  assert.equal(job.agent, "steady");
+  assert.equal(job.throwaway, true);
+  assert.match(readFileSync(`${O}.diff`, "utf8"), /\+diff for review/);
+  assert.equal(readFileSync(`${O}.refs`, "utf8"), `head=${head} checked=0 missing=\n`);
   // Both fail: one retry, then the failure is reported as usual; with review_retry = 0 there is no retry at all.
   say("steady", "");
   const both = join(root, "out", "review-both");
@@ -3041,7 +3106,7 @@ test("board --collect-ci: a failing non-herdr owner's notice lands in ci.log, ne
 test("board: render colors only when asked, activity from the log tail", async () => {
   const { render, activity, dur } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], plans: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
   assert.ok(!render(s, "gunmetal", 80, "none").join("\n").includes("\x1b"));
   assert.ok(render(s, "gunmetal", 80, "true").join("\n").includes("\x1b[48;2;25;27;29m"));
   assert.ok(render(s, "gunmetal", 80, "basic").join("\n").includes("\x1b[36m"));
@@ -3637,7 +3702,7 @@ test("notice: ack records an acknowledgement and clears the pane title, only for
 test("board: red line lists failures whose notice was not delivered or acknowledged", async () => {
   const { render } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], plans: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
+    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
     notices: [{ id: "a", issue: "ABC-1", line: "[HERDR-AGENT DONE] verify demo status=fail new=2 answer: /x", at: Date.now() - 120_000, why: "undelivered" as const }] };
   const text = render(s, "gunmetal", 100, "none").join("\n");
   assert.match(text, /1 failure\(s\) the conductor may not know about/);
@@ -3954,6 +4019,36 @@ No new blocker or suggestion found in the fix diff.
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
+});
+
+test("review heads use completed verdicts in time order and keep each worktree's last approval", async (t) => {
+  const { root } = sandbox();
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { collectReviews } = await import("./reviewed.js");
+  const dir = join(root, ".orquestra", "free-label"), api = join(root, "api"), web = join(root, "web");
+  mkdirSync(api);
+  mkdirSync(web);
+  writeAtomic(join(dir, "impl-web.job.json"), JSON.stringify({ dir: web }));
+  const first = "a".repeat(40), second = "b".repeat(40), third = "c".repeat(40);
+  const review = (name: string, at: number, head: string, answer: string, status = "ok", repo = api) => {
+    const prefix = join(dir, name);
+    writeFileSync(`${prefix}.job.json`, JSON.stringify({ repo, dir: `${repo}.review-123`, ro: true }));
+    if (head) writeFileSync(`${prefix}.refs`, `head=${head} checked=0 missing=\n`);
+    writeFileSync(`${prefix}.out.md`, answer);
+    if (status) writeFileSync(`${prefix}.done`, `status=${status} rc=0 at=${new Date(at).toISOString()}\n`);
+  };
+  review("review-z", 1000, first, "APPROVED\n- [suggestion] Rename this variable.");
+  review("review2-a", 2000, second, "No new blockers.\n1. **NOT RESOLVED** — src/a.ts:10 still broken");
+  review("review-failed", 3000, third, "APPROVED", "fail");
+  review("review-running", 4000, third, "APPROVED", "");
+  review("review-no-verdict", 5000, third, "I am still reading");
+  review("review-no-refs", 6000, "", "APPROVED");
+  const apiPath = realpathSync(api), webPath = realpathSync(web);
+  assert.deepEqual(collectReviews(dir).get(apiPath), { lastReviewed: second, lastApproved: first });
+  assert.deepEqual(collectReviews(dir).get(webPath), { lastReviewed: undefined, lastApproved: undefined });
+  review("review-a", 7000, third, "Veredito: aprovado");
+  assert.deepEqual(collectReviews(dir).get(apiPath), { lastReviewed: third, lastApproved: third });
+  assert.deepEqual(collectReviews(dir).get(webPath), { lastReviewed: undefined, lastApproved: undefined });
 });
 
 test("rounds: an all-resolved review is a verdict with no findings (#247)", () => {

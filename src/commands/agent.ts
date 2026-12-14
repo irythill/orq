@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
 import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
+import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
 import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
@@ -39,7 +40,7 @@ interface Job {
   env: Record<string, string>; unset: string[]; stdin: boolean; format: string; answer: string;
   session?: string; fromLog?: string; parent: string; host: Host; unit: string; cap?: number; swap?: number;
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
-  okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean;
+  okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean; reviewHead?: string;
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
@@ -284,6 +285,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   // -b <base>: attaches `git diff origin/<base>...HEAD` (review without running git; required for Antigravity).
   // A base with no origin/<base> but naming a commit (a fix round's round-<n>.sha) attaches `<base>..HEAD`: only that round's delta.
   // An agent that can't review a commit base (agents.<name>.base_commit) gets the branch base instead: the whole branch.
+  const reviewRun = ro && /^review/i.test(basename(O));
+  const reviewHead = reviewRun ? git(repo, "rev-parse", "HEAD") : undefined;
   let scopeNote = "";
   if (base && !baseCommit(def) && isCommitBase(repo, base)) {
     const branch = baseBranch?.replace(/^origin\//, "") || git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")?.replace(/^origin\//, "");
@@ -298,7 +301,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     base = branch;
   }
   if (base) {
-    const range = isCommitBase(repo, base) ?`${base}..HEAD` : `origin/${base}...HEAD`;
+    const head = reviewHead ?? "HEAD";
+    const range = isCommitBase(repo, base) ? `${base}..${head}` : `origin/${base}...${head}`;
     const r = spawnSync("git", ["-C", repo, "diff", range], { encoding: "utf8", maxBuffer: 1 << 30 });
     if (r.status !== 0) { console.error(m(`could not build the diff ${range}`, `não consegui gerar o diff ${range}`)); return 2; }
     writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
@@ -314,6 +318,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
+    if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
@@ -322,6 +327,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     return 0;
   }
   for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
+  if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
   if (resume) writeFileSync(`${O}.id`, `${resume}\n`);
@@ -413,7 +419,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0, tui,
     okExit: def.ok_exit, filter: def.filter, noReview: def.no_review, ro, orqCommits: steps.commit, orqFetches: steps.fetch, scopeNote,
     // A review (-r, prefix review*) must end with a verdict; policy.review_verdict = false turns the check off.
-    review: ro && /^review/i.test(basename(O)) && getPath(cfg, "policy.review_verdict") !== false,
+    review: reviewRun && getPath(cfg, "policy.review_verdict") !== false, reviewHead,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
@@ -609,6 +615,18 @@ export default {
 `;
 }
 
+function recordReviewHead(prefix: string, head: string | undefined): void {
+  if (head) writeAtomic(`${prefix}.refs`, refsLine({ head, checked: 0, missing: [] }));
+  else rmSync(`${prefix}.refs`, { force: true });
+}
+
+/** A review that saw a different checkout cannot attest to the commit pinned at dispatch. */
+function discardMovedReview(j: Job): void {
+  if (!j.ro || !/^review/i.test(basename(j.prefix))) return;
+  const head = readReviewHead(j.prefix);
+  if (head && head !== git(j.dir, "rev-parse", "HEAD")) rmSync(`${j.prefix}.refs`, { force: true });
+}
+
 /** <prefix>.refs for a write run (the worktree is still there to check against); never fails the run. */
 function writeRefs(j: Job, answer: string, start?: string): number {
   if (j.ro || j.throwaway || j.review || !existsSync(j.dir)) return 0;
@@ -668,6 +686,7 @@ function turn(file: string, kind: string, rest: string[]): number {
     const why = outcome === "failed" ? " reason=agent-error" : outcome === "interrupted" ? " reason=interrupted"
       : !/\S/.test(answer) ? " reason=empty" : noReview ? " reason=no-review" : noVerdict ? " reason=no-verdict" : "";
     const st = why ? "fail" : "ok";
+    discardMovedReview(j);
     const flags = guardFlags(j, writeRefs(j, answer));
     writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`);
@@ -1055,12 +1074,13 @@ async function runJob(file: string): Promise<number> {
   const headBefore = j.throwaway ? undefined : git(j.dir, "rev-parse", "HEAD"), statusBefore = j.throwaway ? undefined : git(j.dir, "status", "--porcelain");
   const pre = (): boolean => {
     if (j.throwaway) {
-      // Throwaway worktree: detached copy of HEAD with the repo's node_modules linked; removed at the end.
-      if (spawnSync("git", ["-C", j.repo, "worktree", "add", "-q", "--detach", j.dir, "HEAD"], { stdio: "inherit" }).status !== 0) return false;
+      // A detached review checks out the same commit used to build its diff.
+      if (spawnSync("git", ["-C", j.repo, "worktree", "add", "-q", "--detach", j.dir, j.reviewHead ?? "HEAD"], { stdio: "inherit" }).status !== 0) return false;
       try { symlinkSync(realpathSync(join(j.repo, "node_modules")), join(j.dir, "node_modules"), process.platform === "win32" ? "junction" : "dir"); } catch { /* none */ }
     }
     if (j.orqFetches && spawnSync("git", ["-C", j.dir, "fetch", "-q", "origin"], { stdio: "inherit" }).status !== 0)
       console.error(m("[orq agent] git fetch origin failed; the agent sees the local origin/* refs", "[orq agent] git fetch origin falhou; o agente vê as refs origin/* locais"));
+    discardMovedReview(j);
     if (j.promptInDir) {
       copyFileSync(j.prompt, join(j.dir, PF));
       const ex = git(j.dir, "rev-parse", "--git-path", "info/exclude");
@@ -1074,6 +1094,7 @@ async function runJob(file: string): Promise<number> {
   };
   let committed = "";
   const post = (answer = "") => {
+    if (!j.tui) discardMovedReview(j);
     if (j.promptInDir) rmSync(join(j.dir, PF), { force: true });
     if (j.throwaway) dropWorktree(j.repo, j.dir);
     else if (j.orqCommits && existsSync(j.dir) && git(j.dir, "status", "--porcelain")) committed = orqCommit(j.dir, commitMessage(answer, j.title));
