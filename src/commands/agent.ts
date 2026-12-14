@@ -75,14 +75,15 @@ const git = (dir: string, ...a: string[]) => {
   return r.status === 0 ? r.stdout.trim() : undefined;
 };
 
-/** Finds a completed write job for the same real worktree across issue and ad hoc output folders. */
+/** Finds the most recently finished write job for the same real worktree across issue and ad hoc output folders. */
 function finishedWriteForWorktree(workspace: string | undefined, repo: string, current: string): string | undefined {
   let target: string;
   try { target = realpathSync(repo); } catch { return undefined; }
   const root = join(workspace || process.cwd(), ".orquestra");
-  const visit = (dir: string): string | undefined => {
+  let best: { session: string; at: number } | undefined;
+  const visit = (dir: string): void => {
     let entries;
-    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return undefined; }
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     const names = new Set(entries.filter((e) => e.isFile()).map((e) => e.name));
     for (const name of names) {
       if (!name.endsWith(".id")) continue;
@@ -91,16 +92,15 @@ function finishedWriteForWorktree(workspace: string | undefined, repo: string, c
       try {
         const job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8")) as Job;
         if (job.ro || !job.dir || realpathSync(job.dir) !== target) continue;
-        return readFileSync(`${prefix}.id`, "utf8").trim() || job.session || undefined;
+        const session = readFileSync(`${prefix}.id`, "utf8").trim() || job.session;
+        const at = statSync(`${prefix}.done`).mtimeMs;
+        if (session && (!best || at > best.at)) best = { session, at };
       } catch { /* incomplete or stale output files */ }
     }
-    for (const entry of entries) if (entry.isDirectory()) {
-      const found = visit(join(dir, entry.name));
-      if (found) return found;
-    }
-    return undefined;
+    for (const entry of entries) if (entry.isDirectory()) visit(join(dir, entry.name));
   };
-  return visit(root);
+  visit(root);
+  return best?.session;
 }
 
 /** Adds the explicit fresh-front reason to the run's completion record. */
