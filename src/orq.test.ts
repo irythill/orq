@@ -1461,6 +1461,18 @@ test("agent: a review that ends without a verdict is redone by another reviewer 
   const off = join(root, "out", "review-off");
   assert.equal(go(off).status, 1);
   assert.ok(!existsSync(`${off}.try1.done`));
+  // A commit landing in the worktree during the review discards the recorded head: the approval is stale.
+  writeFileSync(join(root, "mover.mjs"), `import { execFileSync } from "node:child_process";
+execFileSync("git", ["-C", ${JSON.stringify(repo)}, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "late"]);
+console.log("APPROVED");\n`);
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { mover: { run: `'${process.execPath}' '${join(root, "mover.mjs")}' {prompt}`, write: false, mem_max: "off", vendor: "m" } } }));
+  const moved = join(root, "out", "review-moved");
+  const r = run("agent", "-a", "mover", "-t", "T", "-d", repo, "-o", moved, "-r", "-b", "dev", "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(run("wait", "--timeout", "60", moved).stdout, /status=ok/);
+  assert.notEqual(git("rev-parse", "HEAD"), head);
+  assert.ok(!existsSync(`${moved}.refs`));
 });
 
 test("classifier: documented pick commands include the required role", () => {
