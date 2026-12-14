@@ -8,11 +8,13 @@ O `orq setup` mostra o que encontrou (git, terminal, como a memória é limitada
 do orq em `~/.claude/skills/` e em cada pasta de conta do `claude-accounts` (uma junction no Windows; nunca por cima
 de uma pasta sua), pergunta sobre seus agentes e planos, escreve o `~/.config/orq/config.toml`
 (`%APPDATA%\orq\config.toml` no Windows) e prepara a pasta que agrupa seus repos para o conductor: `.orquestra/`, o
-mapa `ORQ.md` e o playbook do `/issue` no formato do conductor. Partes avulsas: `orq setup --install` (sem
-perguntas), `orq setup --workspace <pasta> --conductor <agente>`. Dentro do Claude, o **`/orq-setup`** faz o mesmo
-como conversa e ainda preenche a tabela de repos. Ainda sem tracker de issues? O `orq issue` (sem MCP, sem conta)
-cobre todo o fluxo do `/issue` por conta própria, e é o que o `orq setup` oferece por padrão quando não encontra um
-MCP de tracker. Exemplos de trackers, incluindo o tracker em arquivo: [docs/pt-BR/trackers.md](trackers.md); configuração do Plane: [docs/pt-BR/plane.md](plane.md).
+mapa `ORQ.md` e o playbook do `/issue` no formato do conductor. Ele procura repos Git nas pastas filhas diretas,
+preenche a tabela com a branch base e os scripts do pacote, e configura o tracker em arquivo (`orq issue`) por
+padrão. Nas próximas execuções, preserva o `ORQ.md` e só acrescenta repos que faltam na tabela. Partes avulsas:
+`orq setup --install` (sem perguntas), `orq setup --workspace <pasta> --conductor <agente>`. Dentro do Claude,
+o **`/orq-setup`** faz o mesmo como conversa. Para chegar à primeira issue, rode `orq issue new "Primeira tarefa"`,
+depois `orq conductor` e digite `/issue <ID>` com o ID exibido. Exemplos de trackers, incluindo o tracker em
+arquivo: [docs/pt-BR/trackers.md](trackers.md); configuração do Plane: [docs/pt-BR/plane.md](plane.md).
 
 ## Limite de memória e chaveiro
 

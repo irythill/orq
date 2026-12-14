@@ -8,10 +8,12 @@
 `~/.claude/skills/` and each account folder in `claude-accounts` (a junction on Windows; never over a folder of
 yours), asks about your agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml` on Windows)
 and prepares the folder that groups your repos for the conductor: `.orquestra/`, the map `ORQ.md` and the
-`/issue` playbook in the conductor's format. Pieces on their own: `orq setup --install` (no questions),
-`orq setup --workspace <folder> --conductor <agent>`. Inside Claude, **`/orq-setup`** does the same as a
-conversation and also fills in the repo table. No issue tracker yet? `orq issue` (no MCP, no account) covers the
-whole `/issue` flow on its own and is what `orq setup` offers by default when it finds no tracker MCP. Tracker
+`/issue` playbook in the conductor's format. It scans direct child folders for Git repos, fills the repo table with
+their branch and package scripts, and configures the file tracker (`orq issue`) by default. On later runs it keeps
+`ORQ.md` intact and appends rows for repos that are missing from the table. Pieces on their own: `orq setup --install`
+(no questions), `orq setup --workspace <folder> --conductor <agent>`. Inside Claude, **`/orq-setup`** does the same
+as a conversation. To reach the first issue, run `orq issue new "First task"`, then `orq conductor`, then enter
+`/issue <ID>` with the printed ID. Tracker
 examples, including the file tracker: [docs/trackers.md](trackers.md); Plane setup: [docs/plane.md](plane.md).
 
 ## Memory cap and keyring

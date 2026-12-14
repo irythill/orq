@@ -18,6 +18,7 @@ import { m } from "./i18n.js";
 import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
 import { detectHost } from "./terminal.js";
+import { appendMissingRepos, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
 
 export const PKG = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = join(PKG, "skills");
@@ -66,13 +67,19 @@ export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = b
   const ws = resolve(dir), out: string[] = [];
   for (const d of [".orquestra", ".worktrees"]) mkdirSync(join(ws, d), { recursive: true });
   const map = join(ws, "ORQ.md"), legacy = join(ws, "CLAUDE.md");
+  const repos = detectWorkspaceRepos(ws);
   if (!existsSync(map)) {
     const t = existsSync(legacy) ? readFileSync(legacy, "utf8") :
-      readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8").split("{{WORKSPACE}}").join(ws).split("{{NAME}}").join(name);
+      fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
     writeAtomic(map, t);
-    out.push(m(`  created ${map} — fill in repos, group, base branch, tracker and issue standard`,
-      `  criado ${map} — preencha repos, grupo, branch base, tracker e padrão de issue`));
-  } else out.push(m(`  ok      ${map} (kept)`, `  ok      ${map} (mantido)`));
+    out.push(m(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`,
+      `  criado ${map}${repos.length ? ` — detectei ${repos.length} repos` : ""}`));
+  } else {
+    const current = readFileSync(map, "utf8"), result = appendMissingRepos(current, repos);
+    if (result.added.length) writeAtomic(map, result.contents);
+    out.push(m(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`,
+      `  ok      ${map} (mantido${result.added.length ? `; repos adicionados: ${result.added.join(", ")}` : ""})`));
+  }
   if (!existsSync(legacy)) writeAtomic(legacy, "# orq workspace\n\nRead `ORQ.md` for the workspace map and orchestration settings.\n");
   // The conductor's instructions (what `orq conductor` looks for): regenerated on every run.
   const ci = join(ws, ".orquestra-conductor.md");
