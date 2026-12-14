@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.28.0] — 2026-12-14
+
 ### Added
 - `orq models [<agent>...] [--json]` checks each agent's configured models against its `list_models`: models gone from the listing (with the `<role>.<level>` slots naming them, exit 1) and listed models no level uses yet (e.g. a cheaper tier worth trying).
 - `orq setup --workspace <dir>` detects direct child Git repos and fills the workspace repo table, configures the file tracker by default, and adds missing repo rows on re-run without replacing `ORQ.md` (#278).
