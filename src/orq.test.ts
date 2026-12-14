@@ -2610,6 +2610,29 @@ test("agent: -m is checked against the agent's list_models (cached, asked again 
   assert.equal(go("whatever").status, 0);
 });
 
+test("models: configured models vs the agent's list_models (gone, unused, unchecked)", () => {
+  const { root, env, run } = sandbox();
+  const list = join(root, "models.txt");
+  writeFileSync(list, "lite-1\tLite One\nprov/big-2\tBig Two\nnew-3\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    mtool: { run: "true", list_models: `cat '${list}'`,
+      models: { impl: { simple: "lite-1@low", heavy: ["big-2@high", "gone-9"] }, review: { default: "lite-1" } } },
+    other: { run: "true", models: { review: { default: "x-1" } } } } }));
+  const r = run("models", "--json");
+  assert.equal(r.status, 1);
+  const [mt, ot] = JSON.parse(r.stdout);
+  assert.deepEqual(mt.missing, [{ model: "gone-9", where: ["impl.heavy"] }]);
+  assert.deepEqual(mt.unused, ["new-3"]);
+  assert.deepEqual(mt.configured[0], { model: "lite-1", where: ["impl.simple", "review.default"] });
+  assert.equal(ot.listed, undefined);
+  const txt = run("models", "mtool");
+  assert.match(txt.stdout, /2\/3 .*\n.*✗ gone-9 \(impl\.heavy\)/);
+  assert.match(txt.stdout, /new-3/);
+  writeFileSync(list, "lite-1\nbig-2\ngone-9\n");
+  assert.equal(run("models", "mtool").status, 0);
+});
+
 test("agent --net: an agent without network gets its net args (in {net} or at the end); one that can't is refused", () => {
   const { root, env, run } = sandbox();
   const tool = join(root, "args.mjs");

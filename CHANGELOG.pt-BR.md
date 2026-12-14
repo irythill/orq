@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq models [<agente>...] [--json]` confere os modelos configurados de cada agente com o `list_models` dele: modelos que sumiram da listagem (com os `<papel>.<nível>` que os usam, saída 1) e modelos listados que nenhum nível usa ainda (ex.: um modelo mais barato que vale testar).
+
 ## [0.27.0] — 2026-12-14
 
 ### Adicionado

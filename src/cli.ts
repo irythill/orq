@@ -21,6 +21,7 @@ import { issue, USAGE as ISSUE } from "./commands/issue.js";
 import { lang, USAGE as LANG } from "./commands/lang.js";
 import { lock, USAGE as LOCK } from "./commands/lock.js";
 import { noticeCmd, USAGE as NOTICE } from "./notice.js";
+import { models, USAGE as MODELS } from "./commands/models.js";
 import { pick, USAGE as PICK } from "./commands/pick.js";
 import { quota, USAGE as QUOTA } from "./commands/quota.js";
 import { rounds, USAGE as ROUNDS } from "./commands/rounds.js";
@@ -31,7 +32,7 @@ import { stats, USAGE as STATS } from "./commands/stats.js";
 import { verify, USAGE as VERIFY } from "./commands/verify.js";
 import { wait, USAGE as WAIT } from "./commands/wait.js";
 
-const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, lang, block, quota, pick, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, instructions, issue, verify, baseline, notice: noticeCmd,
+const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, lang, block, quota, pick, models, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, instructions, issue, verify, baseline, notice: noticeCmd,
   completion: (a) => completion(a, Object.keys(COMMANDS)) };
 
 const usage = () => `orq <command> [args]
@@ -42,6 +43,7 @@ ${SET}
 ${LANG}
 ${QUOTA}
 ${PICK}
+${MODELS}
 ${STATS}
 ${ROUNDS}
 ${BOARD}
