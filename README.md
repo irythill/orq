@@ -56,7 +56,10 @@ orq setup
 ```
 
 `orq setup` checks your machine, asks about your agents and plans, writes `~/.config/orq/config.toml` and prepares your
-workspace (the folder that groups your repos). Inside Claude Code, **`/orq-setup`** does the same as a conversation.
+workspace (the folder that groups your repos). It detects direct child Git repos, fills their map in `ORQ.md`, and
+uses the built-in file tracker by default. To start its first issue, run `orq issue new "First task"`, then
+`orq conductor`, then enter `/issue <ID>` with the printed ID. Re-running setup keeps your map and only adds newly
+detected repos. Inside Claude Code, **`/orq-setup`** does the same as a conversation.
 Shell completion, memory caps and Linux extras: [docs/install.md](docs/install.md).
 
 ## Quick start

@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq setup --workspace <pasta>` detecta repos Git filhos diretos e preenche a tabela do workspace, configura o tracker em arquivo por padrão e acrescenta linhas faltantes ao repetir o setup, sem substituir o `ORQ.md` (#278).
+
 ## [0.27.0] — 2026-12-14
 
 ### Adicionado

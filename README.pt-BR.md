@@ -56,8 +56,11 @@ orq setup
 ```
 
 O `orq setup` confere sua máquina, pergunta sobre seus agentes e planos, escreve o `~/.config/orq/config.toml` e
-prepara seu workspace (a pasta que agrupa seus repos). Dentro do Claude Code, o **`/orq-setup`** faz o mesmo como
-conversa. Autocompletar, limite de memória e extras do Linux: [docs/pt-BR/install.md](docs/pt-BR/install.md).
+prepara seu workspace (a pasta que agrupa seus repos). Ele detecta repos Git filhos diretos, preenche o mapa no
+`ORQ.md` e usa o tracker em arquivo integrado por padrão. Para abrir a primeira issue, rode
+`orq issue new "Primeira tarefa"`, depois `orq conductor` e digite `/issue <ID>` com o ID exibido. Ao repetir o
+setup, o mapa existente é preservado e só recebe repos novos. Dentro do Claude Code, o **`/orq-setup`** faz o mesmo
+como conversa. Autocompletar, limite de memória e extras do Linux: [docs/pt-BR/install.md](docs/pt-BR/install.md).
 
 ## Começo rápido
 
