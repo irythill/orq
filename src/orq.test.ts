@@ -3279,6 +3279,14 @@ test("setup repos: detects direct Git children and fills and safely extends the 
   const noOp = appendMissingRepos(preserved, repos);
   assert.equal(noOp.contents, preserved);
   assert.deepEqual(noOp.added, []);
+  // A CRLF checkout (Windows) fills and extends the same way, keeping CRLF.
+  const crlf = fillWorkspaceTemplate(template.replace(/\r?\n/g, "\r\n"), root, "test", repos);
+  assert.match(crlf, /\| `api` \|/);
+  assert.equal(crlf.includes("\r\n"), true);
+  assert.equal(/[^\r]\n/.test(crlf), false);
+  const crlfAdded = appendMissingRepos(crlf, [...repos, { ...repos[0], folder: "web" }]);
+  assert.deepEqual(crlfAdded.added, ["web"]);
+  assert.equal(/[^\r]\n/.test(crlfAdded.contents), false);
   rmSync(root, { recursive: true, force: true });
 });
 

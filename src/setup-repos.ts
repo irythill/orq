@@ -52,8 +52,20 @@ export function repoRow(repo: WorkspaceRepo): string {
   return `| \`${cell(repo.folder)}\` | — | ${cell(repo.stack)} | \`${cell(repo.folder)}\` | \`${cell(repo.base)}\` | ${cell(repo.lint)}, ${cell(repo.typecheck)}, ${cell(repo.test)} | — |`;
 }
 
+/** Run `edit` on LF text and give the result back in the input's line endings (Windows checkouts use CRLF). */
+const withLf = (text: string, edit: (lf: string) => string): string => {
+  const crlf = text.includes("\r\n"), out = edit(crlf ? text.replace(/\r\n/g, "\n") : text);
+  return crlf ? out.replace(/\n/g, "\r\n") : out;
+};
+
 /** Append detected repos absent from ORQ.md's repository table without changing existing content. */
 export function appendMissingRepos(contents: string, repos: WorkspaceRepo[]): { contents: string; added: string[] } {
+  let added: string[] = [];
+  const out = withLf(contents, (lf) => { const r = appendLf(lf, repos); added = r.added; return r.contents; });
+  return { contents: added.length ? out : contents, added };
+}
+
+function appendLf(contents: string, repos: WorkspaceRepo[]): { contents: string; added: string[] } {
   const header = /^\| Folder \| What it is \| Stack \/ PM \| Group \| Base \| Verification \| Checklist \|\s*$/m;
   const match = header.exec(contents);
   if (!match) return { contents, added: [] };
@@ -70,6 +82,10 @@ export function appendMissingRepos(contents: string, repos: WorkspaceRepo[]): { 
 
 /** Fill generated workspace-only fields for the built-in file tracker. */
 export function fillWorkspaceTemplate(template: string, workspace: string, name: string, repos: WorkspaceRepo[]): string {
+  return withLf(template, (lf) => fillLf(lf, workspace, name, repos));
+}
+
+function fillLf(template: string, workspace: string, name: string, repos: WorkspaceRepo[]): string {
   let contents = template.split("{{WORKSPACE}}").join(workspace).split("{{NAME}}").join(name);
   contents = contents.replace("| `{{repo}}` | {{description}} | {{stack}} | `{{group}}` | `dev` | `{{lint}}`, `{{typecheck}}`, `{{test}}` | {{what every implementer must remember in this repo, or —}} |", "");
   const tableHead = "| Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |\n|---|---|---|---|---|---|---|";
