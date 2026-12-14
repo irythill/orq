@@ -3279,6 +3279,40 @@ test("testrun: the repo's test command from config or package.json, templates, J
   assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
 });
 
+test("setup repos: detects direct Git children and fills and safely extends the workspace map", async () => {
+  const { detectWorkspaceRepos, fillWorkspaceTemplate, appendMissingRepos } = await import("./setup-repos.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-setup-repos-"));
+  const repo = join(root, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-b", "main", repo]);
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { lint: "eslint .", typecheck: "tsc --noEmit", test: "vitest run" } }));
+  writeFileSync(join(repo, "tsconfig.json"), "{}");
+  const repos = detectWorkspaceRepos(root);
+  assert.deepEqual(repos, [{ folder: "api", stack: "Node/TypeScript", base: "main", lint: "eslint .", typecheck: "tsc --noEmit", test: "vitest run" }]);
+
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  const generated = fillWorkspaceTemplate(template, root, "test", repos);
+  assert.match(generated, /\| `api` \| — \| Node\/TypeScript \| `api` \| `main` \| eslint \.\, tsc --noEmit\, vitest run \| — \|/);
+  assert.match(generated, /\*\*Tracker:\*\* none/);
+  const changed = appendMissingRepos(generated, [...repos, { ...repos[0], folder: "web" }]);
+  assert.deepEqual(changed.added, ["web"]);
+  assert.match(changed.contents, /\| `web` \|/);
+  assert.equal(appendMissingRepos(changed.contents, repos).contents, changed.contents);
+  const preserved = generated.replace("# ORQ.md", "# ORQ.md\n\ncustom note");
+  const noOp = appendMissingRepos(preserved, repos);
+  assert.equal(noOp.contents, preserved);
+  assert.deepEqual(noOp.added, []);
+  // A CRLF checkout (Windows) fills and extends the same way, keeping CRLF.
+  const crlf = fillWorkspaceTemplate(template.replace(/\r?\n/g, "\r\n"), root, "test", repos);
+  assert.match(crlf, /\| `api` \|/);
+  assert.equal(crlf.includes("\r\n"), true);
+  assert.equal(/[^\r]\n/.test(crlf), false);
+  const crlfAdded = appendMissingRepos(crlf, [...repos, { ...repos[0], folder: "web" }]);
+  assert.deepEqual(crlfAdded.added, ["web"]);
+  assert.equal(/[^\r]\n/.test(crlfAdded.contents), false);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
   Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });

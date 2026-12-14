@@ -32,10 +32,9 @@ rules — read the repo's own before touching it. This file only holds the map a
 
 | Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |
 |---|---|---|---|---|---|---|
-| `{{repo}}` | {{description}} | {{stack}} | `{{group}}` | `dev` | `{{lint}}`, `{{typecheck}}`, `{{test}}` | {{what every implementer must remember in this repo, or —}} |
 
 ## How they connect
-- {{who consumes whom; what changes first when a contract changes}}
+- —
 
 ## Branches
 - Work starts from an **updated `origin/<Base>`** (Base column) and comes back through a PR to the same base.
@@ -47,31 +46,32 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Never** merge, push to the base/`main` or deploy unless the user asks.
 
 ## Tracker
-- **Tracker:** {{name and workspace or account, or "none" for the file tracker}}
-- **MCP:** {{MCP server name, or `orq issue` for the file tracker — no MCP, no account; see docs/trackers.md}}
-- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format (including the file tracker); map each verb used by the playbook.
-  | Playbook verb | MCP tool/call or file operation |
+- **Tracker:** none
+- **MCP:** `orq issue` — no MCP, no account; see [docs/trackers.md](https://github.com/irythill/orq/blob/main/docs/trackers.md).
+- **Switching trackers:** replace this section's verb map and states with the mapping for your tracker.
+- **Verb map:** `orq issue`
+  | Playbook verb | `orq issue` call |
   |---|---|
-  | read issue (including comments) | {{tool/call}} |
-  | comment | {{tool/call}} |
-  | set state | {{tool/call}} |
-  | create issue / sub-issue | {{tool/call}} |
-  | link / relate | {{tool/call, or — when unsupported/unneeded}} |
-- **States:** Backlog (ideas), Todo, In Progress, In Review and Done map to {{tracker state names or transition IDs}}.
+  | read issue (including comments) | `orq issue show <ID>` |
+  | comment | `orq issue comment <ID> "<text>"` |
+  | set state | `orq issue state <ID> "<state>"` |
+  | create issue / sub-issue | `orq issue new "<title>" [--parent <ID>]` |
+  | link / relate | `orq issue relate <ID> <other-ID>` |
+- **States:** Backlog (ideas), Todo, In Progress, In Review and Done map to the same names in the file tracker. New issues start in Backlog; move ready issues to Todo.
 
 ### Projects
 | Project | Identifier | Project ID | Repos |
 |---|---|---|---|
-| {{name}} | `{{ID}}` | `{{project_id}}` | {{repos}} |
+| — | — | — | — |
 
 ### Issue standard (when creating or triaging)
 - **State**: `Todo` if ready, `Backlog` if still an idea.
-- **Assignee**: `{{user}}` → `{{user_id}}`.
-- **Created by**: {{automatic, or required creator identity}}
+- **Assignee**: —.
+- **Created by**: automatic
 - **Priority**: `urgent` / `high` / `medium` (default) / `low`.
-- **Labels**: {{convention — e.g. 1 type + at least 1 area}}.
-- **Component/module/custom fields**: {{workspace convention, or —}}
+- **Labels**: —.
+- **Component/module/custom fields**: —
 - **Parent/relation** to the originating issue, when there is one.
 
 ### MCP limitations
-- {{tracker-specific constraints; use `—` when none}}
+- —
