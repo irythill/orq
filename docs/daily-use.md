@@ -13,6 +13,8 @@
   one level up), fixes only the listed blockers with a test each, and the next review, by the same reviewer, checks
   those blockers and the fix's own diff instead of starting over. The implementer ends with a `## Decisions` section, so
   a deliberate choice doesn't come back as a blocker.
+- **Keep one session per worktree.** A finished write session blocks a new write prefix; continue it with `-R <session>`.
+  Start another front only when the scope changes, using `--fresh "<reason>"` so `orq rounds` can show why it began.
 - **Nobody picks an agent by gut feeling.** `orq pick` decides from data: what each agent delivered in the history,
   how many tokens it spent, how long it took, the current quota, and a rotation so no agent gets all the work.
 - **The machine stays up.** Each agent runs under its own memory cap; tests wait in a queue.
@@ -111,6 +113,12 @@ its exit code doesn't; quota of an account no agent uses shows as off, and per-m
 into their agent's unless one is at 70% or more. `--once` prints it once (collecting CI first for a workspace never
 collected), `--json` for scripts. Without `-w`, the board also scans workspaces of running agents for conductors; the
 header lists every scanned workspace, and the scoreboard uses the first one. Explicit `-w` limits the scan to those workspaces.
+
+Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
+ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
+before pushing or opening a PR. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
+commits when available, and the `unreviewed` flag. `--line` reports the count when any fronts are unreviewed.
+
 A `-T` agent on herdr whose end-of-turn hook never fires is signalled after its screen stays quiet (idle in herdr, no
 subagent or background task on its status line, screen and worktree unchanged) for `agents.<name>.no_hook_grace`
 seconds (default 90), as a tentative `status=unconfirmed reason=no-hook` with the screen's tail as the answer; a late

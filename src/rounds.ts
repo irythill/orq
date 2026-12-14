@@ -1,6 +1,6 @@
 /** Collects review findings and follow-up rounds from `.orquestra/<ID>/` for the rounds command and its limit gate. */
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { gh } from "./ci.js";
 
@@ -20,7 +20,7 @@ export type FrontState = "open" | "merged" | "superseded";
  *  impl-<name>.md or a logged follow-up. */
 /** `escalated`: a review follow-up (`orq pick fix --same`) whose effort actually went up from the round it followed
  *  (src/commands/agent.ts, #272) — not just any follow-up; a fix at the same effort, or already at the cap, does not. */
-export interface Front { name: string; rounds: number; followups: Record<string, number>; escalated: boolean; state: FrontState; start?: number; last: number }
+export interface Front { name: string; rounds: number; followups: Record<string, number>; escalated: boolean; state: FrontState; start?: number; last: number; fresh?: string }
 /** Why the level is not ok: a code plus numbers, translated where it is shown (orq rounds), kept as is in --json. */
 export interface Reason { code: "over_max" | "at_max" | "same_finding" | "repeated" | "fresh" | "slow"; n: number; max?: number; rounds?: number[] }
 export interface Facts { rounds: number; max: number; perRound: RoundTime[]; findings: Finding[]; secs: number; invalid?: number }
@@ -114,7 +114,6 @@ export function parseFindings(text: string, round: number): Finding[] {
   return out;
 }
 
-/** Same finding? Same file (when both name one) and enough shared words; without a file, a stricter overlap. */
 // An explicit "nothing to fix" verdict, PT or EN, on a line of its own or as a heading/label.
 const APPROVED = /^\s*(?:[#>*_`-]+\s*)*(?:verdict|veredito|status|resultado)?\s*[:—-]?\s*\**\s*(approved|approve|lgtm|aprovad[oa]|no (?:blocking )?(?:findings|issues|blockers)|no new (?:findings|blockers?(?:\s+or\s+suggestions?)?)|nenhum (?:achado|problema|blocker|bloqueante)|sem (?:achados|bloqueantes|blockers))\b/im;
 
@@ -124,6 +123,12 @@ export function hasVerdict(text: string): boolean {
     || text.split("\n").some((line) => RESOLUTION.test(LIST_ITEM.exec(line)?.[1] ?? line.trimStart()));
 }
 
+/** Did the reviewer explicitly approve, with no blocking finding? */
+export function reviewApproved(text: string): boolean {
+  return APPROVED.test(text) && !parseFindings(text, 0).some((f) => f.severity === "blocker");
+}
+
+/** Same finding? Same file (when both name one) and enough shared words; without a file, a stricter overlap. */
 export function similar(a: Pick<Finding, "file" | "title">, b: Pick<Finding, "file" | "title">): boolean {
   const wa = words(a.title), wb = words(b.title);
   if (!wa.size || !wb.size) return false;
@@ -291,6 +296,18 @@ export function fronts(dir: string, names: string[], merged?: (front: string) =>
     f.last = Math.max(f.last, mt(`.rounds-${s}`), mt(`.rounds-${s}.log`), ...ts);
     by.set(name, f);
   }
+  for (const n of names.filter((name) => name.endsWith(".job.json"))) {
+    const prefix = n.slice(0, -9), idFile = `${prefix}.id`;
+    let job: { fresh?: string };
+    try { job = JSON.parse(read(join(dir, n))) as { fresh?: string }; } catch { continue; }
+    if (!job.fresh) continue;
+    const name = prefix.replace(/^impl-/, "");
+    const f = by.get(name) ?? { name, rounds: 0, followups: {}, escalated: false, state: "open" as FrontState, last: 0 };
+    f.fresh = job.fresh;
+    f.start = Math.min(f.start ?? Infinity, mt(idFile) || mt(n));
+    f.last = Math.max(f.last, mt(`${prefix}.done`), mt(`${prefix}.job.json`));
+    by.set(name, f);
+  }
   const known = new Set(by.keys());
   for (const n of names) {
     const own = [...known].find((f) => n.startsWith(`impl-${f}.`) || n.startsWith(`verify-${f}.`)) ?? frontOfReview(n, known);
@@ -350,8 +367,8 @@ export function roundReasons(dir: string, names: string[]): Record<string, numbe
 
 /** The impure part: read .orquestra/<issue>/. undefined when the issue has no fix or review files at all.
  *  gitMerged: also retire fronts whose work landed (frontMerged, runs git and maybe gh); without it only superseded ones. */
-export function collectRounds(ws: string, issue: string, max: number, gitMerged = false): Metrics | undefined {
-  const dir = join(ws, ".orquestra", issue);
+export function collectRounds(ws: string, issue: string, max: number, gitMerged = false, outputDir?: string): Metrics | undefined {
+  const dir = outputDir ?? join(ws, ".orquestra", issue);
   let names: string[];
   try { names = readdirSync(dir); } catch { return undefined; }
   const mt = (n: string) => statSync(join(dir, n)).mtimeMs;
@@ -365,12 +382,12 @@ export function collectRounds(ws: string, issue: string, max: number, gitMerged 
     const rv = /^review2?-(.+?)(?:-(\d+))?\.out\.md$/.exec(n), k = rv && rv[2] !== undefined && fixes.has(Number(rv[2])) ? Number(rv[2]) : 0;
     if (rv) reviews.set(k, [...(reviews.get(k) ?? []), n]);
   }
-  if (!reviews.size && !fixes.size) return undefined;
+  if (!reviews.size && !fixes.size && !names.some((n) => n.endsWith(".job.json"))) return undefined;
   const fs = fronts(dir, names, gitMerged ? (f) => frontMerged(ws, dir, f) : undefined);
   const closed = new Set(fs.filter((f) => f.state !== "open").map((f) => f.name)), known = new Set(fs.map((f) => f.name));
   for (const [k, rs] of reviews) reviews.set(k, rs.filter((n) => !closed.has(frontOfReview(n, known) ?? "")));
   const rounds = fs.length ? Math.max(0, ...fs.filter((f) => f.state === "open").map((f) => f.rounds)) : countRounds(dir, names);
-  const all = names.filter((n) => !n.startsWith(".") && !/^(diagnosis|watchdog)-/.test(n)).map(mt), t0 = Math.min(...all), t1 = Math.max(...all);
+  const all = names.filter((n) => !n.startsWith(".") && !/^(diagnosis|watchdog)-/.test(n)).map(mt), t0 = all.length ? Math.min(...all) : 0, t1 = all.length ? Math.max(...all) : 0;
   // Round k runs from fix-k.md (round 0: the oldest file) to the next fix, the last one to the newest file.
   const starts = [t0, ...Array.from({ length: rounds }, (_, i) => fixes.get(i + 1) ?? NaN)];
   const perRound: RoundTime[] = starts.map((s, k) => {
@@ -394,6 +411,26 @@ export function collectRounds(ws: string, issue: string, max: number, gitMerged 
   const design = summarizeDesignReviews(designReviewRecords(dir, names).filter((r) => r.enabled && activeReviews.has(`${r.review}.out.md`)));
   const fu = roundReasons(dir, names);
   return { ...x, ...(design.length ? { design } : {}), ...(Object.keys(fu).length ? { followups: fu } : {}), ...(fs.length ? { fronts: fs } : {}) };
+}
+
+/** Output folders with job metadata for the given real worktree, including ad hoc folders under .orquestra. */
+export function roundFoldersForWorktree(ws: string, worktree: string): string[] {
+  let target: string;
+  try { target = realpathSync(worktree); } catch { return []; }
+  const root = join(ws, ".orquestra"), found = new Set<string>();
+  const visit = (dir: string) => {
+    let entries;
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) if (entry.isFile() && entry.name.endsWith(".job.json")) {
+      try {
+        const job = JSON.parse(read(join(dir, entry.name))) as { dir?: string };
+        if (job.dir && realpathSync(job.dir) === target) found.add(dir);
+      } catch { /* stale or malformed job metadata */ }
+    }
+    for (const entry of entries) if (entry.isDirectory()) visit(join(dir, entry.name));
+  };
+  visit(root);
+  return [...found].sort();
 }
 
 export const INVALID_LOG = ".invalid.log";

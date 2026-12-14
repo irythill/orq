@@ -307,8 +307,8 @@ implementer disagree about a blocker. It never becomes a round by itself: you we
 fails, don't review yet: send a fix "rebase on origin/<BASE> and repeat the checks".
 Always **in the same worktree `$WT`**, with the prompt in `$WS/.orquestra/<ID>/review-<repo>.md` = acceptance
 criteria + "review only the attached diff; answer APPROVED or a numbered list of problems, each tagged `[blocker]` or
-`[suggestion]`. When a problem is an instance of a pattern, list every occurrence in the diff in the same item, not only the
-first. A blocker has `file:line` and a concrete failure (input or state → wrong result, crash, data loss,
+`[suggestion]`. Include an explicit APPROVED verdict when there are only suggestions. When a problem is an instance of
+a pattern, list every occurrence in the diff in the same item, not only the first. A blocker has `file:line` and a concrete failure (input or state → wrong result, crash, data loss,
 security hole, broken acceptance criterion); style, naming, refactors and 'could be cleaner' are suggestions".
 The implementer's answer (`impl-<repo>.out.md`) is attached for its `## Decisions` section only: the diff is the source
 of truth. The prompt says "a choice listed under Decisions is not a blocker unless it breaks an acceptance criterion or
@@ -332,7 +332,10 @@ Blocking problems → write the list (blockers only) to `$O/fix-<n>.md` (always 
 `orq agent $(orq pick fix --same $O/impl-<repo>.pick) -g <group> -t "<ID> fix<n> <repo>" -d $WT -o $O/impl-<repo> -R $(cat $O/impl-<repo>.id) -- $O/fix-<n>.md`.
 A fix is a continuation: same agent, model, account and session, effort one level up (`--same` reads the implementer's
 pick; never a new `orq pick`, never `-a` alone — without `-m` the session resumes on the CLI's default model, which
-loses the prompt cache and hands the work to a weaker model). `fix-<n>.md` = the numbered blockers + these rules: "fix these
+loses the prompt cache and hands the work to a weaker model). `orq agent` enforces this across prefixes: if it says a
+finished write session already owns `$WT`, resume the named session with `-R`; do not evade the guard with a new prefix.
+If the user changes the scope enough to start a deliberate new front, pass `--fresh "<reason>"` and name the changed scope.
+`orq rounds $WT` lists output folders and fronts recorded for that worktree. `fix-<n>.md` = the numbered blockers + these rules: "fix these
 items at their cause, not only the line quoted: `git grep` the branch for the same pattern and fix every occurrence, listing
 them in your answer; don't refactor, rename or reformat code unrelated to the items; for
 each blocker add or adjust a test that fails without the fix, when the code is testable (say so when it isn't); if an
@@ -379,10 +382,12 @@ rules live) commits and writes the PR. Find and cite in the prompt, by path, wha
 `.github/pull_request_template.md`, `commitlint.config.*`. None of those → plain Conventional Commits.
 - Commits: from step 4 on, the prompt says "follow <commit conventions path>". If the review flags a deviation, ask the
   implementer for `git commit --amend`/`rebase -i` before the PR.
-- PR: when the user asks, or on your own when `orq config get policy.auto_pr` is `draft` or `ready` and the **PR gate**
-  passes: the last round's verify has `new=0` and nothing red, every reviewer of the last round approved (no blocker
-  left), the branch contains `origin/$BASE`, and no deferred security or personal-data finding is waiting on the user.
-  Gate failed → don't open it: say which check failed. `draft` adds `--draft`. You, in `$WT`: `git -C $WT push -u origin <branch>` and `gh pr create` with a body
+- **Push/PR gate for every front**, including one with a free label and no tracker issue. Before pushing or opening a PR,
+  verify that every reviewer in the last cross-review round approved the worktree's current `HEAD`. Run cross review
+  again if `HEAD` has changed since approval. The last round's verify must have `new=0` and nothing red, the branch
+  must contain `origin/$BASE`, and no deferred security or personal-data finding may be waiting on the user.
+  Once the gate passes, push or open a PR when the user asks or when `orq config get policy.auto_pr` is `draft` or `ready`.
+  If a check fails, say which one. `draft` adds `--draft`. You, in `$WT`: `git -C $WT push -u origin <branch>` and `gh pr create` with a body
   built **from the repo's `.github/pull_request_template.md`** (every section; `<ID>` where the template asks for the
   issue) and the answer in `$O/impl-<repo>.out.md`. Check the opened PR against the template.
 - **Comment** (tracker verb *comment*): summary, repo(s), branch, agents and models used (`orq pick` output),

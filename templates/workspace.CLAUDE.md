@@ -25,6 +25,8 @@ rules — read the repo's own before touching it. This file only holds the map a
   stop and split the remainder instead of forcing more rounds. `orq rounds <ID> --diagnose` asks an independent agent why
   (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word);
   with `policy.on_max_rounds = "diagnose"` its `continue`, `refix` or `change-reviewer` lets the conductor go on up to `policy.max_rounds_hard`.
+- A finished write session owns its worktree across prefixes: continue it with `-R <session>`. Use
+  `--fresh "<reason>"` only for a deliberate new front with changed scope; `orq rounds <worktree-path>` shows its reason.
 
 ## Repositories
 

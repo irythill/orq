@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-14
+
+### Adicionado
+- `orq board` marca frentes cujo `HEAD` ainda não tem revisão cruzada aprovada, inclusive frentes avulsas. As revisões registram o commit analisado. O playbook exige aprovação do `HEAD` de cada frente antes de push ou PR.
+- `orq agent` agora conta sessões de escrita por worktree real em todas as pastas de saída de `.orquestra` e recusa um novo prefixo quando há uma sessão de escrita concluída; continue com `-R <sessão>`. `--fresh "<motivo>"` registra uma nova frente deliberada no job, no `.done` e em `orq rounds`. `orq rounds <caminho-da-worktree>` lista as pastas de saída correspondentes, inclusive as avulsas.
+
 ## [0.26.0] — 2026-12-11
 
 ## [0.25.0] — 2026-12-11

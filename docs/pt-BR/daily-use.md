@@ -14,6 +14,9 @@
   um nível acima), corrige só os blockers listados, com um teste para cada, e o review seguinte, do mesmo reviewer,
   confere esses blockers e o diff do próprio fix em vez de recomeçar. O implementador termina com uma seção
   `## Decisions`, para que uma escolha proposital não volte como blocker.
+- **Uma sessão por worktree.** Uma sessão de escrita concluída bloqueia um novo prefixo de escrita; continue com
+  `-R <sessão>`. Só inicie outra frente quando o escopo mudar, usando `--fresh "<motivo>"` para que `orq rounds`
+  mostre por que ela começou.
 - **Ninguém escolhe agente no feeling.** O `orq-pick` decide com base em dados: o que cada agente entregou no
   histórico, quantos tokens gastou, quanto tempo levou, a quota atual e um rodízio para nenhum agente ficar com todo o
   trabalho.
@@ -115,6 +118,12 @@ como desligada, e as linhas por modelo e por grupo (`antigravity/<grupo>`) se ju
 mais. `--once` imprime uma vez (coletando antes o CI de uma workspace nunca coletada), `--json` para scripts. Sem `-w`,
 o painel também procura conductors nas workspaces dos agentes em execução; o cabeçalho lista todas as workspaces e o placar
 usa a primeira. Com `-w` explícito, a busca fica limitada às workspaces indicadas.
+
+Em **PLANS**, `sem revisão aprovada` marca uma frente cujo `HEAD` não tem revisão cruzada aprovada registrada, inclusive
+frentes avulsas. O painel usa o commit registrado pela execução da revisão. Um novo commit ou um rebase exige outra
+aprovação antes de fazer push ou abrir PR. `--json` inclui `fronts` com o `head` atual, os commits `lastReviewed` e
+`lastApproved` quando disponíveis e o indicador `unreviewed`. `--line` mostra a contagem quando há frentes sem aprovação.
+
 Um agente `-T` no herdr cujo hook de fim de turno nunca dispara é sinalizado depois que a tela fica quieta (ociosa no
 herdr, nenhum subagente ou tarefa em background na linha de status, tela e worktree sem mudança) por
 `agents.<nome>.no_hook_grace` segundos (padrão 90), como um `status=unconfirmed reason=no-hook` provisório com o fim da

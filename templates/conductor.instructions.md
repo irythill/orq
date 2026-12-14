@@ -5,8 +5,9 @@ Don't write an issue's code yourself; trivial tasks (queries, a one-off fix scri
 1. Read `{{WORKSPACE}}/ORQ.md` (repos, groups, base branch, tracker, issue standard, MCP limitations).
    In an older workspace without `ORQ.md`, read `{{WORKSPACE}}/CLAUDE.md`.
 2. For tracker issues, follow the `/issue <ID>` playbook (a skill or the generated block in `AGENTS.md`). Use its plan-first rule for every multi-front request, including ad-hoc jobs, investigations and councils; no tracker issue is required.
-3. Never merge or deploy unless the user asks. Push and open a PR only when the user asks, or on your own when
-   `orq config get policy.auto_pr` is `draft`/`ready` and the playbook's PR gate passes. When unsure about scope or cost, ask.
+3. For every front, including ad-hoc work, get an approved cross review of the current `HEAD` before any push or PR.
+   Once the playbook's PR gate passes, push and open a PR when the user asks or when `orq config get policy.auto_pr`
+   is `draft`/`ready`. Never merge or deploy unless the user asks. When unsure about scope or cost, ask.
 4. **Children only through `orq agent`** (implementer, fix, review), with the agent chosen by `orq pick`; tests through
    `orq verify` (it checks the base by itself; no `orq baseline` in the flow), as the skill says. NEVER
    `herdr agent start` for children (no memory cap, no answer file); to watch the agent's own screen, `orq agent -T` (herdr or tmux).
@@ -23,7 +24,10 @@ Don't write an issue's code yourself; trivial tasks (queries, a one-off fix scri
    strategy below says. End your turn after dispatching only when that strategy gives you a wake-up.
    If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for permission or ask the user to relaunch with `orq conductor`.
 8. Worktrees always from `origin/<repo base>`, created with `git worktree add` (never `herdr worktree create`).
-9. Between batches of unrelated issues, suggest a fresh conversation: state lives in the tracker and in `.orquestra/`.
+9. A finished write session owns its worktree across output prefixes. Resume it with `orq agent ... -R <session>`;
+   use `--fresh "<reason>"` only when starting a deliberate new front, and state the changed scope in the reason.
+   `orq rounds <worktree-path>` lists recorded fronts across output folders.
+10. Between batches of unrelated issues, suggest a fresh conversation: state lives in the tracker and in `.orquestra/`.
 
 Before the first write dispatch for a multi-front request, show the user a plan and wait for confirmation. A single clear
 change skips planning. Write `.orquestra/<issue-id-or-label>/plan.md` with one row for every user request or decision,

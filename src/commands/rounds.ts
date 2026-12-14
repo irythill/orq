@@ -7,18 +7,18 @@
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPath, loadConfig } from "../config.js";
 import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagnose.js";
 import { m } from "../i18n.js";
 import { expand } from "../paths.js";
-import { collectRounds, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
+import { collectRounds, roundFoldersForWorktree, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
 import { findArchivedIssue } from "../stats.js";
 import { alive } from "../lock.js";
 import { wait } from "./wait.js";
 
-export const USAGE = `orq rounds <ID> [-w <workspace>] [--json]   rounds vs max_rounds, time per round, repeated findings, alert level
+export const USAGE = `orq rounds <ID|worktree-path> [-w <workspace>] [--json]   rounds vs max_rounds, time per round, repeated findings, alert level
 orq rounds <ID> --diagnose [-w <workspace>]   on warn/stop: an independent cheap agent diagnoses why rounds don't converge (advisory; needed for orq agent -R -F)
 orq rounds <ID> --invalid <review> [<n>...] [--why <text>] [-w <workspace>]   mark a review's findings wrong (counts against the reviewer); no <n>: list them
 orq rounds <ID> --severity <review> <n> <severity> [--why <text>] [-w <workspace>]   override one finding's severity; no <n>: list findings`;
@@ -60,7 +60,22 @@ export async function rounds(argv: string[]): Promise<number> {
   if (invalid) return invalidate(join(ws, ".orquestra", id), invalid, nums, note);
   if (severityReview) return setSeverity(join(ws, ".orquestra", id), severityReview, severityNumber, severityValue, note);
   const { cfg } = loadConfig(ws); // the workspace's own policy.max_rounds
-  const x = collectRounds(ws, id, Number(getPath(cfg, "policy.max_rounds") ?? 2), true);
+  const max = Number(getPath(cfg, "policy.max_rounds") ?? 2);
+  const inputPath = existsSync(resolve(id)) ? resolve(id) : undefined;
+  const folders = inputPath ? roundFoldersForWorktree(ws, inputPath) : [];
+  if (inputPath && folders.length) {
+    if (diagnose) { console.error(m("--diagnose needs an issue ID", "--diagnose precisa do ID da issue")); return 2; }
+    const runs = folders.map((dir) => ({ folder: dir.slice(join(ws, ".orquestra").length + 1), metrics: collectRounds(ws, id, max, true, dir) })).filter((x) => x.metrics);
+    if (json) { console.log(JSON.stringify({ worktree: inputPath, outputs: runs }, null, 2)); return 0; }
+    for (const run of runs) {
+      const x = run.metrics!;
+      console.log(`${run.folder}  ${mark(x)}  ${m("alert", "alerta")}: ${x.level}`);
+      console.log(m(`rounds ${x.rounds} of max ${x.max}`, `rodadas ${x.rounds} de no máx. ${x.max}`));
+      for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${f.fresh ? `  fresh=${f.fresh}` : ""}`);
+    }
+    return 0;
+  }
+  const x = collectRounds(ws, id, max, true);
   if (!x) {
     const archived = findArchivedIssue(ws, id);
     console.error(archived
@@ -84,7 +99,7 @@ export async function rounds(argv: string[]): Promise<number> {
       + `${m("extra rounds", "rodadas extras")} ${d.extraRounds}`);
   }
   if (x.fronts?.length) console.log(m("fronts (only open ones count):", "frentes (só as abertas contam):"));
-  for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
+  for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${f.fresh ? `  fresh=${f.fresh}` : ""}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
   for (const r of x.perRound) console.log(`  ${r.round === 0 ? m("impl + review", "impl + revisão") : m(`fix ${r.round} + review`, `fix ${r.round} + revisão`)}: ${dur(r.secs)}`);
   if (x.repeats.length) console.log(m("repeated findings:", "achados repetidos:"));
   for (const r of x.repeats) console.log(`  [${m("rounds", "rodadas")} ${r.rounds.join(",")}] ${r.title.slice(0, 100)}`);
