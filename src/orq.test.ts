@@ -2610,6 +2610,29 @@ test("agent: -m is checked against the agent's list_models (cached, asked again 
   assert.equal(go("whatever").status, 0);
 });
 
+test("models: configured models vs the agent's list_models (gone, unused, unchecked)", () => {
+  const { root, env, run } = sandbox();
+  const list = join(root, "models.txt");
+  writeFileSync(list, "lite-1\tLite One\nprov/big-2\tBig Two\nnew-3\n");
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    mtool: { run: "true", list_models: `cat '${list}'`,
+      models: { impl: { simple: "lite-1@low", heavy: ["big-2@high", "gone-9"] }, review: { default: "lite-1" } } },
+    other: { run: "true", models: { review: { default: "x-1" } } } } }));
+  const r = run("models", "--json");
+  assert.equal(r.status, 1);
+  const [mt, ot] = JSON.parse(r.stdout);
+  assert.deepEqual(mt.missing, [{ model: "gone-9", where: ["impl.heavy"] }]);
+  assert.deepEqual(mt.unused, ["new-3"]);
+  assert.deepEqual(mt.configured[0], { model: "lite-1", where: ["impl.simple", "review.default"] });
+  assert.equal(ot.listed, undefined);
+  const txt = run("models", "mtool");
+  assert.match(txt.stdout, /2\/3 .*\n.*✗ gone-9 \(impl\.heavy\)/);
+  assert.match(txt.stdout, /new-3/);
+  writeFileSync(list, "lite-1\nbig-2\ngone-9\n");
+  assert.equal(run("models", "mtool").status, 0);
+});
+
 test("agent --net: an agent without network gets its net args (in {net} or at the end); one that can't is refused", () => {
   const { root, env, run } = sandbox();
   const tool = join(root, "args.mjs");
@@ -3254,6 +3277,40 @@ test("testrun: the repo's test command from config or package.json, templates, J
   assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
   const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
   assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
+});
+
+test("setup repos: detects direct Git children and fills and safely extends the workspace map", async () => {
+  const { detectWorkspaceRepos, fillWorkspaceTemplate, appendMissingRepos } = await import("./setup-repos.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-setup-repos-"));
+  const repo = join(root, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-b", "main", repo]);
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: { lint: "eslint .", typecheck: "tsc --noEmit", test: "vitest run" } }));
+  writeFileSync(join(repo, "tsconfig.json"), "{}");
+  const repos = detectWorkspaceRepos(root);
+  assert.deepEqual(repos, [{ folder: "api", stack: "Node/TypeScript", base: "main", lint: "eslint .", typecheck: "tsc --noEmit", test: "vitest run" }]);
+
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  const generated = fillWorkspaceTemplate(template, root, "test", repos);
+  assert.match(generated, /\| `api` \| — \| Node\/TypeScript \| `api` \| `main` \| eslint \.\, tsc --noEmit\, vitest run \| — \|/);
+  assert.match(generated, /\*\*Tracker:\*\* none/);
+  const changed = appendMissingRepos(generated, [...repos, { ...repos[0], folder: "web" }]);
+  assert.deepEqual(changed.added, ["web"]);
+  assert.match(changed.contents, /\| `web` \|/);
+  assert.equal(appendMissingRepos(changed.contents, repos).contents, changed.contents);
+  const preserved = generated.replace("# ORQ.md", "# ORQ.md\n\ncustom note");
+  const noOp = appendMissingRepos(preserved, repos);
+  assert.equal(noOp.contents, preserved);
+  assert.deepEqual(noOp.added, []);
+  // A CRLF checkout (Windows) fills and extends the same way, keeping CRLF.
+  const crlf = fillWorkspaceTemplate(template.replace(/\r?\n/g, "\r\n"), root, "test", repos);
+  assert.match(crlf, /\| `api` \|/);
+  assert.equal(crlf.includes("\r\n"), true);
+  assert.equal(/[^\r]\n/.test(crlf), false);
+  const crlfAdded = appendMissingRepos(crlf, [...repos, { ...repos[0], folder: "web" }]);
+  assert.deepEqual(crlfAdded.added, ["web"]);
+  assert.equal(/[^\r]\n/.test(crlfAdded.contents), false);
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
