@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-15
+
 ### Mudado
 - `orq dash` ganha um passe visual: cabeçalho com estilo pixelado, um mascote de status e um resumo rápido (agentes rodando, tamanho da fila, CI vermelho, cota mais apertada), agentes como cartões agrupados por conductor, barras de cota em blocos com horário de reset, placar visual, temas claro/escuro e um destaque de mudança.
 
