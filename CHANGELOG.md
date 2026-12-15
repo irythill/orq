@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-15
+
 ### Added
 - `orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]` serves a read-only local dashboard for the queue, agents, quota, CI and scoreboard.
 
