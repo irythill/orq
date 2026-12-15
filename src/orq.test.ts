@@ -23,7 +23,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, dur as dashDur, posture, quotaLevel, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 
@@ -95,6 +95,27 @@ test("dash: only live agents get cards, recent ended ones are listed, old ones d
   assert.deepEqual(live.map((a) => a.id), ["run", "idle"]);
   assert.deepEqual(ended.map((a) => a.id), ["soon", "late"]);
   assert.deepEqual([shortWorkspace("/srv/code/repo/"), shortWorkspace("C:\\ws\\proj"), shortWorkspace(undefined)], ["repo", "proj", "Workspace"]);
+});
+
+test("dash: quota meter labels come first so an unknown reading never reads as a stray dash", () => {
+  assert.equal(quotaMetric("5h", "82%"), "5h 82%");
+  assert.equal(quotaMetric("week", "-"), "week —");
+  assert.equal(quotaMetric("week", "?"), "week —");
+});
+
+test("dash: a running agent's duration ticks locally between polls, frozen once offline or for non-running states", () => {
+  const at = Date.parse("2026-01-01T00:00:00.000Z"), now = at + 5000;
+  assert.equal(liveSecs(10, "running", at, now, true), 15);
+  assert.equal(liveSecs(10, "running", at, now, false), 10);
+  assert.equal(liveSecs(10, "idle", at, now, true), 10);
+  assert.equal(liveSecs(10, "running", NaN, now, true), 10);
+});
+
+test("dash: scoreboard shows Rounds only for fix/review rows and Approved only for impl rows", () => {
+  assert.deepEqual(scoreCols("impl"), { rounds: false, approved: true });
+  assert.deepEqual(scoreCols("fix"), { rounds: true, approved: false });
+  assert.deepEqual(scoreCols("review"), { rounds: true, approved: false });
+  assert.deepEqual(scoreCols("watchdog"), { rounds: false, approved: false });
 });
 
 test("dash: mascot svgs are a fixed 10x12 grid per pose and the favicon crops the head", () => {

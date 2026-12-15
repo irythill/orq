@@ -49,6 +49,27 @@ export function dur(s: number): string {
   return `${Math.floor(s / 86400)}d${p((s % 86400) / 3600)}h`;
 }
 
+/** Formats one quota meter's label+reading ("5h 82%", "week —"): the label always comes first so an unknown
+ *  reading never reads as a stray "-" before the label. Also embedded in the page via `${quotaMetric}`. */
+export function quotaMetric(label: string, value: string): string {
+  const pct = /^(\d+)%?$/.exec(value)?.[1];
+  return `${label} ${pct === undefined ? "—" : `${pct}%`}`;
+}
+
+/** A running agent's duration ticks locally between polls so cards don't look frozen; everything else (and the
+ *  whole page once the connection drops) keeps the last reading verbatim. Also embedded via `${liveSecs}`. */
+export function liveSecs(secs: number, state: string, atMs: number, nowMs: number, online: boolean): number {
+  if (!online || state !== "running" || !Number.isFinite(atMs)) return secs;
+  return secs + Math.max(0, Math.floor((nowMs - atMs) / 1000));
+}
+
+/** Which scoreboard columns apply to a role: fix/review rows are iterations of the same front (Rounds), impl rows
+ *  are what a review approves or not (Approved) — showing both on every row would misstate rows where it's moot.
+ *  Also embedded in the page via `${scoreCols}`. */
+export function scoreCols(role: string): { rounds: boolean; approved: boolean } {
+  return { rounds: role === "fix" || role === "review", approved: role === "impl" };
+}
+
 const CSS = `
 :root{color-scheme:dark light;
   --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#9089a0;--line:#3e3c4c;--line2:#68647c;
@@ -59,15 +80,22 @@ const CSS = `
   --accent:#3f6e26;--accent-dim:#2f5420;--accent-bright:#5c8f2a;--ok:#1c8d74;--warn:#8a6315;--err:#b62a20;--wood:#7a4a26;
   --shadow:rgba(24,22,30,.16)}}
 *{box-sizing:border-box}
+html,body{max-width:100%;overflow-x:hidden}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 .pixel{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800;letter-spacing:.5px;text-shadow:2px 2px 0 var(--shadow)}
-.pixel-box{clip-path:polygon(0 var(--step),var(--step) var(--step),var(--step) 0,calc(100% - var(--step)) 0,calc(100% - var(--step)) var(--step),100% var(--step),
+.trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+/* Stepped pixel frame: an outer box (clipped, colored as the border) holds an inner .frame (clipped the same way,
+   inset by the outer's padding) so the "border" is an actual filled ring that follows every step, corner included —
+   a plain CSS border drawn on a clipped box only covers the straight edges and leaves the notches unbordered. */
+.pixel-box{background:var(--line);padding:2px;min-width:0}
+.pixel-box,.pixel-box>.frame{clip-path:polygon(0 var(--step),var(--step) var(--step),var(--step) 0,calc(100% - var(--step)) 0,calc(100% - var(--step)) var(--step),100% var(--step),
   100% calc(100% - var(--step)),calc(100% - var(--step)) calc(100% - var(--step)),calc(100% - var(--step)) 100%,
   var(--step) 100%,var(--step) calc(100% - var(--step)),0 calc(100% - var(--step)))}
+.pixel-box>.frame{background:var(--panel);padding:16px;height:100%;min-width:0}
 header{position:sticky;top:0;background:var(--panel);border-bottom:2px solid var(--line);padding:12px max(20px,calc((100vw - 1320px)/2));z-index:2;
-  display:flex;align-items:center;gap:14px;flex-wrap:wrap}
-.brand{display:flex;align-items:center;gap:10px}
-#mascot{width:40px;height:48px;flex:none}
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap;max-width:100%}
+.brand{display:flex;align-items:center;gap:10px;min-width:0}
+#mascot{width:80px;height:96px;flex:none}
 #mascot svg{width:100%;height:100%;display:none}
 #mascot[data-pose=running] .pose-running,#mascot[data-pose=idle] .pose-idle,#mascot[data-pose=alert] .pose-alert,#mascot[data-pose=offline] .pose-offline{display:block}
 h1{margin:0;font-size:19px}
@@ -80,7 +108,6 @@ h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;
 .chip .lbl{display:block;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
 main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
-section{background:var(--panel);border:2px solid var(--line);padding:16px;min-width:0}
 .wide{grid-column:1/-1}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
@@ -89,8 +116,10 @@ section{background:var(--panel);border:2px solid var(--line);padding:16px;min-wi
 .group-head{font-size:12px;color:var(--ink2);margin-bottom:8px;display:flex;gap:8px;align-items:baseline}
 .group-head .n{color:var(--mut)}
 .agent-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
-.agent{background:var(--panel2);border:1px solid var(--line);padding:8px 10px;position:relative}
-.agent .top{display:flex;align-items:center;gap:6px;font-weight:600}
+.agent{background:var(--panel2);border:1px solid var(--line);padding:8px 10px;position:relative;min-width:0}
+.agent .top{display:flex;align-items:center;gap:6px;font-weight:600;min-width:0}
+.agent .top b{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent .top .model{flex:1}
 .dot{width:9px;height:9px;flex:none;border-radius:1px;background:var(--mut)}
 .st-run .dot{background:var(--accent-bright);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent-bright) 25%,transparent)}
 .st-idle .dot{background:var(--warn)}
@@ -102,24 +131,32 @@ section{background:var(--panel);border:2px solid var(--line);padding:16px;min-wi
 .pill.unreviewed{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
 .row{padding:8px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
-.quota-row{display:grid;grid-template-columns:minmax(80px,1fr) 2fr auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+#queue.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
+#queue.compact h2{display:inline;margin:0;font-size:12px}
+#queue.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
+.quota-row{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
 .quota-row:first-child{border-top:0}
-.qbars{display:grid;gap:3px}
+.qname{display:block}
+.qbars{display:grid;gap:3px;min-width:0}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
 .qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
 .qfill.lv-ok{--c:var(--ok)}.qfill.lv-warn{--c:var(--warn)}.qfill.lv-over{--c:var(--err)}.qfill.lv-unknown{--c:var(--line2)}
 .qmeta{font-size:11px;color:var(--mut);white-space:nowrap;text-align:right}
-table{width:100%;border-collapse:collapse;font-size:13px}
+table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
 th,td{text-align:left;border-top:1px solid var(--line);padding:7px 6px;vertical-align:middle}
 th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
-.apprcell{display:flex;align-items:center;gap:6px}
+th:nth-child(1),td:nth-child(1){width:9%}th:nth-child(2),td:nth-child(2){width:14%}th:nth-child(3),td:nth-child(3){width:19%}
+th:nth-child(4),td:nth-child(4){width:8%}th:nth-child(5),td:nth-child(5){width:9%}th:nth-child(6),td:nth-child(6){width:8%}
+th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:14%}
+.apprcell{display:flex;align-items:center;gap:6px;min-width:0}
 .apprbar{width:64px;height:8px;background:var(--panel2);border:1px solid var(--line);flex:none}
 .apprfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
 .scroll{overflow:auto}
 .flash{animation:pulse .9s ease-out}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
-@media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}}
+@media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
+@media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}.chip{min-width:72px;padding:6px 9px}}
 `;
 
 export const DASH_HTML = `<!doctype html>
@@ -137,11 +174,11 @@ export const DASH_HTML = `<!doctype html>
 <div class="status"><span id="offline">Offline · reconnecting</span><span id="updated">Waiting for data…</span></div>
 </header>
 <main>
-<section id="queue" class="pixel-box"><h2>Test queue</h2><div class="cards"></div></section>
-<section id="agents" class="pixel-box"><h2>Agents</h2><div class="cards"></div></section>
-<section id="quota" class="pixel-box"><h2>Quota</h2><div class="cards"></div></section>
-<section id="ci" class="pixel-box"><h2>CI</h2><div class="cards"></div></section>
-<section id="scoreboard" class="wide pixel-box"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></section>
+<section id="queue" class="wide pixel-box"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
+<section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
+<section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
+<section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
+<section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
 </main>
 <script>
 ${dur}
@@ -149,8 +186,11 @@ ${quotaLevel}
 ${posture}
 ${splitAgents}
 ${shortWorkspace}
-let endedOpen=false;
-const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n};
+${quotaMetric}
+${liveSecs}
+${scoreCols}
+let endedOpen=false,online=true,lastSnapshot=null;
+const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
 const prevState=new Map(), prevLevel=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
@@ -159,12 +199,14 @@ function box(id){return document.querySelector('#'+id+' .cards')||document.query
 function qbar(pct,level){const track=el('div','qbar'),fill=el('div','qfill lv-'+level);fill.style.width=Math.max(0,Math.min(100,pct??0))+'%';track.append(fill);return track}
 
 function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue||{holders:[],waiters:[]};
+  const empty=!(q.holders||[]).length&&!(q.waiters||[]).length;
+  document.getElementById('queue').classList.toggle('compact',empty);
+  if(empty){c.append(el('span','muted','No tests in queue'));return}
   for(const [label,items] of [['Running',q.holders||[]],['Waiting',q.waiters||[]]]){
     if(!items.length)continue;
     c.append(el('div','muted',label+' · '+items.length));
     for(const x of items){const r=el('div','row');r.append(el('b','',x.label),el('span','muted',' · '+dur(x.secs)));c.append(r)}
-  }
-  if(!(q.holders||[]).length&&!(q.waiters||[]).length)c.append(el('div','muted','No tests in queue'))}
+  }}
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
 const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
@@ -175,10 +217,10 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
-      top.append(el('span','dot'),el('b','',a.agent||'?'),el('span','muted',a.model||''));
+      top.append(el('span','dot'),el('b','',a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
-      const foot=el('div','foot');
-      foot.append(el('span','',a.state+' · '+dur(a.secs||0)));
+      const foot=el('div','foot'),secs=el('span','',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
+      foot.append(secs);
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -198,11 +240,11 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
 
 function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
   for(const q of lines){
-    const row=el('div','quota-row'),name=el('span','',q.name+(q.off?' (off)':'')),bars=el('div','qbars');
+    const row=el('div','quota-row'),label=q.name+(q.off?' (off)':''),name=el('span','qname trunc',label,label),bars=el('div','qbars');
     const fiveLv=quotaLevel(String(q.five)),weekLv=quotaLevel(String(q.week));
     bars.append(qbar(pctOf(q.five),fiveLv),qbar(pctOf(q.week),weekLv));
     const resetAt=q.reset5h??q.resetWeek,resetTxt=resetAt?new Date(resetAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
-    const meta=el('div','qmeta',q.five+' 5h · '+q.week+' wk'+(resetTxt?' · resets '+resetTxt:''));
+    const meta=el('div','qmeta',quotaMetric('5h',String(q.five))+' · '+quotaMetric('week',String(q.week))+(resetTxt?' · resets '+resetTxt:''));
     row.append(name,bars,meta);
     const worst=fiveLv==='over'||weekLv==='over'?'over':fiveLv==='warn'||weekLv==='warn'?'warn':fiveLv;
     if(prevLevel.get(q.name)!==undefined&&prevLevel.get(q.name)!==worst)flash(row);
@@ -216,15 +258,17 @@ function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&
     r.append(el('b','',e.issue+' · '+(e.repo||'')),el('span',state==='failed'?'text-err':'muted',' · '+state));c.append(r)}
   if(!entries.length)c.append(el('div','muted',s.ci&&s.ci.age===undefined?'Collecting…':'No CI data'))}
 
+const COL_TITLE={Rounds:'Fix/review iterations on the same front; blank for impl rows',Approved:"Review's verdict rate; blank for fix/review rows"};
 function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceChildren();
   const table=el('table'),head=el('tr');
-  for(const h of ['Role','Agent','Model','Runs','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h));
+  for(const h of ['Role','Agent','Model','Runs','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h,COL_TITLE[h]));
   table.append(head);
   for(const x of rows){
-    const r=el('tr');
-    r.append(el('td','',x.role),el('td','',x.agent),el('td','',x.model),el('td','',String(x.n)),el('td','',x.rounds==null?'—':String(x.rounds)),el('td','',x.ok+'%'));
+    const r=el('tr'),cols=scoreCols(x.role);
+    r.append(el('td','',x.role),el('td','trunc',x.agent,x.agent),el('td','trunc',x.model,x.model),el('td','',String(x.n)),
+      el('td','',!cols.rounds||x.rounds==null?'—':String(x.rounds)),el('td','',x.ok+'%'));
     const apprCell=el('td');
-    if(x.approved==null)apprCell.append(el('span','muted','—'));
+    if(!cols.approved||x.approved==null)apprCell.append(el('span','muted','—'));
     else{const wrap=el('div','apprcell'),track=el('div','apprbar'),fill=el('div','apprfill');
       fill.style.width=Math.max(0,Math.min(100,x.approved))+'%';track.append(fill);wrap.append(track,el('span','',x.approved+'%'));apprCell.append(wrap)}
     r.append(apprCell,el('td','',x.min==null?'—':String(x.min)));
@@ -233,6 +277,7 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
   if(!rows.length)scoreboard.append(el('div','muted','No runs yet'));else scoreboard.append(table)}
 
 function update(s){
+  lastSnapshot=s;
   renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
@@ -255,10 +300,11 @@ function update(s){
   document.getElementById('updated').textContent='Last updated · '+new Date(s.at).toLocaleTimeString();
   document.getElementById('offline').style.display='none';
 }
-async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();update(await r.json())}
-  catch{document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
+async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();online=true;update(await r.json())}
+  catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
   setTimeout(poll,3000)}
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
+setInterval(()=>{if(online&&lastSnapshot)renderAgents(lastSnapshot)},1000);
 poll();pollStats();
 </script></body></html>`;
 

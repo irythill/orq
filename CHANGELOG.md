@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq dash` layout: no more horizontal overflow on narrow screens, a bigger (64–96px) mascot so its pose actually reads, an offline notice that keeps the header and summary and freezes running agents' elapsed time instead of drifting, quota rows with a fixed label column so every bar starts at the same x (long names truncate with a tooltip, both meters are labeled, an unknown reading reads as "5h —" instead of "- 5h"), a one-line empty test queue with agents taking the full width, model names that never wrap mid-name, a coherent pixel border on every panel, and a scoreboard that only shows Rounds for fix/review rows and Approved for impl rows (column headers explain why via tooltip).
+
 ## [0.30.0] — 2026-12-15
 
 ### Fixed
