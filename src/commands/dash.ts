@@ -26,6 +26,20 @@ export function posture(x: { runningAgents: number; redCi: number; failedAgents:
   return x.runningAgents > 0 ? "running" : "idle";
 }
 
+/** Splits board agents into live ones (running/idle) and those that ended within `recentSecs`; older ended runs are
+ *  dropped. Also embedded in the page via `${splitAgents}` — keep it self-contained. */
+export function splitAgents<T extends { state: string; age?: number }>(list: T[], recentSecs = 86400): { live: T[]; ended: T[] } {
+  const live = list.filter((a) => a.state === "running" || a.state === "idle");
+  const ended = list.filter((a) => a.state !== "running" && a.state !== "idle" && (a.age ?? Infinity) <= recentSecs)
+    .sort((x, y) => (x.age ?? 0) - (y.age ?? 0));
+  return { live, ended };
+}
+
+/** Last path segment of a workspace path, for group headings. Also embedded in the page via `${shortWorkspace}`. */
+export function shortWorkspace(ws: string | undefined): string {
+  return (ws ?? "").replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "Workspace";
+}
+
 /** Compact duration ("45s", "3m07s", "2h05m", "1d03h"). Also embedded in the page via `${dur}`. */
 export function dur(s: number): string {
   const p = (n: number) => String(Math.floor(n)).padStart(2, "0");
@@ -71,6 +85,7 @@ section{background:var(--panel);border:2px solid var(--line);padding:16px;min-wi
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
 .group+.group{margin-top:16px}
+.ended{margin-top:12px;font-size:12px}.ended summary{cursor:pointer}
 .group-head{font-size:12px;color:var(--ink2);margin-bottom:8px;display:flex;gap:8px;align-items:baseline}
 .group-head .n{color:var(--mut)}
 .agent-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
@@ -132,6 +147,9 @@ export const DASH_HTML = `<!doctype html>
 ${dur}
 ${quotaLevel}
 ${posture}
+${splitAgents}
+${shortWorkspace}
+let endedOpen=false;
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n};
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
 const prevState=new Map(), prevLevel=new Map();
@@ -149,8 +167,9 @@ function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue
   if(!(q.holders||[]).length&&!(q.waiters||[]).length)c.append(el('div','muted','No tests in queue'))}
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
-function renderAgents(s){const c=box('agents');c.replaceChildren();const list=s.agents||[],groups=new Map();
-  for(const a of list){const k=(a.workspace||'Workspace')+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
+const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
+function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
+  for(const a of live){const k=shortWorkspace(a.workspace)+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
   for(const [name,items] of groups){
     const head=el('div','group-head');head.append(el('span','',name),el('span','n','· '+items.length));
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
@@ -158,8 +177,8 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const list=s.
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
       top.append(el('span','dot'),el('b','',a.agent||'?'),el('span','muted',a.model||''));
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
-      const foot=el('div','foot'),elapsed=el('span','',a.state==='died'?'?':dur(a.secs||0));
-      foot.append(elapsed);
+      const foot=el('div','foot');
+      foot.append(el('span','',a.state+' · '+dur(a.secs||0)));
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -168,7 +187,14 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const list=s.
     }
     c.append(g);
   }
-  if(!list.length)c.append(el('div','muted','No agents'))}
+  if(!live.length)c.append(el('div','muted','No live agents'));
+  if(ended.length){
+    const d=el('details','ended');d.open=endedOpen;d.addEventListener('toggle',()=>{endedOpen=d.open});
+    d.append(el('summary','muted',ended.length+' ended in the last 24h'));
+    for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
+      r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+shortWorkspace(a.workspace)+' · '+(a.agent||'?')+' · '),
+        el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
+    c.append(d)}}
 
 function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
   for(const q of lines){
@@ -209,7 +235,7 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
 function update(s){
   renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
-  const failedAgents=(s.agents||[]).filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
+  const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
   const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;
   const redCi=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
   let tightest,tightestName;

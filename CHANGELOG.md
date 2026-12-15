@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- `orq dash` shows cards only for live agents (running/idle), each with its state in text; agents that ended in the last 24h collapse into one expandable line with their end state and how long ago, and older ones are hidden. Group headings use the short workspace name.
+
 ## [0.30.0] — 2026-12-15
 
 ### Changed

@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- O `orq dash` mostra cartões só para agentes vivos (rodando/ociosos), cada um com o estado em texto; os que terminaram nas últimas 24h ficam numa linha expansível com o estado final e há quanto tempo, e os mais antigos não aparecem. Os títulos dos grupos usam o nome curto do workspace.
+
 ## [0.30.0] — 2026-12-15
 
 ### Mudado
