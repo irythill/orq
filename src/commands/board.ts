@@ -33,7 +33,7 @@ type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
 export interface Agent {
-  unit: string; title: string; agent: string; model?: string; host?: string; pid: number; issue: string; label: string;
+  unit: string; title: string; agent: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
   meter?: { turns: number; tokens?: number; context?: number }; warning?: string;
@@ -225,7 +225,7 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
       }
     }
     const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)),
-      host: s.host as string | undefined, pid, issue: basename(dirname(prefix)), label: basename(prefix), state: st,
+      host: s.host as string | undefined, workspace: workspaceOfPrefix(prefix), pid, issue: basename(dirname(prefix)), label: basename(prefix), state: st,
       secs: Math.max(0, Math.round(((end ?? now) - at) / 1000)), age: Math.max(0, Math.round((now - (end ?? at)) / 1000)), cap: typeof s.cap === "number" ? s.cap : undefined };
     if (s.rc !== undefined) a.rc = Number(s.rc);
     const mt = s.meter as Record<string, unknown> | undefined;
@@ -590,6 +590,15 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
 }
 
 // --- command ----------------------------------------------------------------------------------------------------
+/** Resolves the same workspace scope used by the live board. */
+export function boardScope(workspaces: string[], implicit = workspaces.length === 0): string[] {
+  const out = [...workspaces];
+  if (!out.length) out.push(resolve((getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd()));
+  if (implicit) for (const a of agentStateWorkspaces())
+    if (!["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid) && !out.includes(a.workspace)) out.push(a.workspace);
+  return out;
+}
+
 export async function board(argv: string[]): Promise<number> {
   const wss: string[] = [];
   let once = false, json = false, line = false, interval = 3;
@@ -606,14 +615,7 @@ export async function board(argv: string[]): Promise<number> {
   const cfg = () => loadConfig().cfg;
   const implicit = !wss.length;
   if (implicit) wss.push(resolve((getPath(cfg(), "_workspace") as string | null) ?? process.cwd()));
-  // Without -w, the workspaces of running agents join the scope on every refresh, so a conductor started later shows up.
-  const scope = () => {
-    if (!implicit) return wss;
-    const out = [...wss];
-    for (const a of agentStateWorkspaces())
-      if (!["ok", "fail", "killed"].includes(a.status ?? "") && alive(a.pid) && !out.includes(a.workspace)) out.push(a.workspace);
-    return out;
-  };
+  const scope = () => boardScope(wss, implicit);
   if (line) {
     try {
       const now = Date.now(), waiters = lockStatus("verify").waiters.length;
