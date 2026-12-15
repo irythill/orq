@@ -6,10 +6,10 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-15
+
 ### Fixed
 - `orq dash` shows cards only for live agents (running/idle), each with its state in text; agents that ended in the last 24h collapse into one expandable line with their end state and how long ago, and older ones are hidden. Group headings use the short workspace name.
-
-## [0.30.0] — 2026-12-15
 
 ### Changed
 - `orq dash` gets a visual pass: a pixel-styled header with a status mascot and at-a-glance summary (agents running, queue size, red CI, tightest quota), agents as cards grouped by conductor, blocky quota bars with reset time, a visual scoreboard, dark/light themes and a change highlight.
