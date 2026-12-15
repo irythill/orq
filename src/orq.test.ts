@@ -23,7 +23,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, dur as dashDur, posture, quotaLevel } from "./commands/dash.js";
+import { createDashServer, dur as dashDur, posture, quotaLevel, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 
@@ -84,6 +84,17 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
   assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash: only live agents get cards, recent ended ones are listed, old ones dropped", () => {
+  const list = [
+    { id: "run", state: "running", age: 0 }, { id: "idle", state: "idle", age: 0 },
+    { id: "old", state: "died", age: 40 * 86400 }, { id: "late", state: "fail", age: 7200 }, { id: "soon", state: "ok", age: 60 },
+  ];
+  const { live, ended } = splitAgents(list);
+  assert.deepEqual(live.map((a) => a.id), ["run", "idle"]);
+  assert.deepEqual(ended.map((a) => a.id), ["soon", "late"]);
+  assert.deepEqual([shortWorkspace("/srv/code/repo/"), shortWorkspace("C:\\ws\\proj"), shortWorkspace(undefined)], ["repo", "proj", "Workspace"]);
 });
 
 test("dash: mascot svgs are a fixed 10x12 grid per pose and the favicon crops the head", () => {
