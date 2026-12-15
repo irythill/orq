@@ -8,11 +8,6 @@ import { boardScope, snapshot } from "./board.js";
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]   read-only local web dashboard";
 const DEFAULT_PORT = 4747;
 
-/** Escapes text inserted into HTML markup. */
-export function escapeHtml(value: unknown): string {
-  return String(value).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
-}
-
 export const DASH_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>orq dashboard</title>
 <style>
@@ -35,7 +30,6 @@ async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store
 </script></body></html>`;
 
 export interface DashServerOptions {
-  port: number;
   getBoard: () => Promise<Snapshot>;
   getStats?: () => Promise<unknown>;
 }
@@ -103,9 +97,9 @@ export async function dash(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   const loopback = ["localhost", "127.0.0.1", "::1"].includes(host.toLowerCase().replace(/^\[|\]$/g, ""));
-  if (!loopback) console.warn(`orq dash: warning: binding to non-loopback host ${host}`);
+  if (!loopback) console.warn(`orq dash: warning: binding to non-loopback host ${host}; the Host guard still only answers requests addressed to localhost`);
   let latest: Snapshot | undefined;
-  const server = createDashServer({ port, getBoard: async () => latest = await snapshot(boardScope(workspaces, !workspaces.length)),
+  const server = createDashServer({ getBoard: async () => latest = await snapshot(boardScope(workspaces, !workspaces.length)),
     getStats: async () => latest?.scoreboard ?? (await snapshot(boardScope(workspaces, !workspaces.length))).scoreboard });
   return await new Promise<number>((resolveExit) => {
     const stop = () => server.close(() => resolveExit(0));
