@@ -4,29 +4,236 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import type { Snapshot } from "./board.js";
 import { boardScope, snapshot } from "./board.js";
+import { faviconDataUri, mascotSvgs } from "./dash-art.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]   read-only local web dashboard";
 const DEFAULT_PORT = 4747;
 
+/**
+ * Quota level from a reading string ("82%", "-", "?"): same thresholds as the TUI board's meter.
+ * Shared verbatim with the page's inline script via `${quotaLevel}` — keep it self-contained (no outer references).
+ */
+export function quotaLevel(pct: string): "ok" | "warn" | "over" | "unknown" {
+  const n = /^(\d+)%?$/.exec(pct)?.[1];
+  if (n === undefined) return "unknown";
+  const v = Number(n);
+  return v >= 90 ? "over" : v >= 70 ? "warn" : "ok";
+}
+
+/** Mascot pose from the header's headline numbers. Also embedded in the page via `${posture}`. */
+export function posture(x: { runningAgents: number; redCi: number; failedAgents: number; tightest: ReturnType<typeof quotaLevel> }): "running" | "idle" | "alert" {
+  if (x.redCi > 0 || x.failedAgents > 0 || x.tightest === "over") return "alert";
+  return x.runningAgents > 0 ? "running" : "idle";
+}
+
+/** Compact duration ("45s", "3m07s", "2h05m", "1d03h"). Also embedded in the page via `${dur}`. */
+export function dur(s: number): string {
+  const p = (n: number) => String(Math.floor(n)).padStart(2, "0");
+  if (s < 60) return `${Math.floor(s)}s`;
+  if (s < 3600) return `${Math.floor(s / 60)}m${p(s % 60)}s`;
+  if (s < 86400) return `${Math.floor(s / 3600)}h${p((s % 3600) / 60)}m`;
+  return `${Math.floor(s / 86400)}d${p((s % 86400) / 3600)}h`;
+}
+
+const CSS = `
+:root{color-scheme:dark light;
+  --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#9089a0;--line:#3e3c4c;--line2:#68647c;
+  --accent:#6aa531;--accent-dim:#3f6e26;--accent-bright:#9bd14a;--ok:#3fc9a3;--warn:#e2b246;--err:#e14a3c;--wood:#b57b4f;
+  --shadow:rgba(0,0,0,.6);--step:4px}
+@media(prefers-color-scheme:light){:root{
+  --bg:#f0ece0;--panel:#fbfaf4;--panel2:#f3efe2;--ink:#18161e;--ink2:#3e3c4c;--mut:#6b6578;--line:#dcd5c2;--line2:#968f9c;
+  --accent:#3f6e26;--accent-dim:#2f5420;--accent-bright:#5c8f2a;--ok:#1c8d74;--warn:#8a6315;--err:#b62a20;--wood:#7a4a26;
+  --shadow:rgba(24,22,30,.16)}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.pixel{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800;letter-spacing:.5px;text-shadow:2px 2px 0 var(--shadow)}
+.pixel-box{clip-path:polygon(0 var(--step),var(--step) var(--step),var(--step) 0,calc(100% - var(--step)) 0,calc(100% - var(--step)) var(--step),100% var(--step),
+  100% calc(100% - var(--step)),calc(100% - var(--step)) calc(100% - var(--step)),calc(100% - var(--step)) 100%,
+  var(--step) 100%,var(--step) calc(100% - var(--step)),0 calc(100% - var(--step)))}
+header{position:sticky;top:0;background:var(--panel);border-bottom:2px solid var(--line);padding:12px max(20px,calc((100vw - 1320px)/2));z-index:2;
+  display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px}
+#mascot{width:40px;height:48px;flex:none}
+#mascot svg{width:100%;height:100%;display:none}
+#mascot[data-pose=running] .pose-running,#mascot[data-pose=idle] .pose-idle,#mascot[data-pose=alert] .pose-alert,#mascot[data-pose=offline] .pose-offline{display:block}
+h1{margin:0;font-size:19px}
+h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink2)}
+.status{font-size:12px;color:var(--mut);margin-left:auto;text-align:right}
+#offline{display:none;color:var(--err);font-weight:700}
+.summary{display:flex;gap:10px;flex-wrap:wrap}
+.chip{background:var(--panel2);border:1px solid var(--line);padding:6px 12px;min-width:84px}
+.chip .n{display:block;font-size:20px;line-height:1.1}
+.chip .lbl{display:block;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
+main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
+section{background:var(--panel);border:2px solid var(--line);padding:16px;min-width:0}
+.wide{grid-column:1/-1}
+.muted{color:var(--mut)}
+.text-err{color:var(--err)}
+.group+.group{margin-top:16px}
+.group-head{font-size:12px;color:var(--ink2);margin-bottom:8px;display:flex;gap:8px;align-items:baseline}
+.group-head .n{color:var(--mut)}
+.agent-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.agent{background:var(--panel2);border:1px solid var(--line);padding:8px 10px;position:relative}
+.agent .top{display:flex;align-items:center;gap:6px;font-weight:600}
+.dot{width:9px;height:9px;flex:none;border-radius:1px;background:var(--mut)}
+.st-run .dot{background:var(--accent-bright);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent-bright) 25%,transparent)}
+.st-idle .dot{background:var(--warn)}
+.st-fail .dot{background:var(--err)}
+.st-done .dot{background:var(--ok)}
+.agent .sub{font-size:12px;color:var(--mut);margin-top:3px}
+.agent .foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px}
+.pill{display:inline-block;padding:1px 7px;font-size:11px;border:1px solid currentColor}
+.pill.unreviewed{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
+.row{padding:8px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.quota-row{display:grid;grid-template-columns:minmax(80px,1fr) 2fr auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
+.quota-row:first-child{border-top:0}
+.qbars{display:grid;gap:3px}
+.qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
+.qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
+.qfill.lv-ok{--c:var(--ok)}.qfill.lv-warn{--c:var(--warn)}.qfill.lv-over{--c:var(--err)}.qfill.lv-unknown{--c:var(--line2)}
+.qmeta{font-size:11px;color:var(--mut);white-space:nowrap;text-align:right}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;border-top:1px solid var(--line);padding:7px 6px;vertical-align:middle}
+th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
+.apprcell{display:flex;align-items:center;gap:6px}
+.apprbar{width:64px;height:8px;background:var(--panel2);border:1px solid var(--line);flex:none}
+.apprfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
+.scroll{overflow:auto}
+.flash{animation:pulse .9s ease-out}
+@keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
+@media(prefers-reduced-motion:reduce){.flash{animation:none}}
+@media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}}
+`;
+
 export const DASH_HTML = `<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>orq dashboard</title>
-<style>
-:root{color-scheme:light dark;--bg:#f4f6f8;--panel:#fff;--ink:#18212b;--muted:#687583;--line:#dce2e8;--accent:#3869a8;--good:#22835a;--warn:#b87918;--bad:#c04444} @media(prefers-color-scheme:dark){:root{--bg:#11161b;--panel:#1a222a;--ink:#e7edf2;--muted:#9aa7b3;--line:#303c47;--accent:#8bb8f0;--good:#66c99b;--warn:#edbd66;--bad:#f08080}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif}header{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:14px max(20px,calc((100vw - 1280px)/2));display:flex;justify-content:space-between;align-items:center;z-index:2}h1{margin:0;font-size:20px}h2{font-size:17px;margin:0 0 12px}main{max-width:1280px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}section{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;min-width:0}.wide{grid-column:1/-1}.muted,.sub{color:var(--muted)}.status{font-size:13px;color:var(--muted)}#offline{display:none;color:var(--bad);font-weight:650}.cards{display:grid;gap:8px}.row{padding:10px 0;border-top:1px solid var(--line)}.row:first-child{border-top:0}.pill{display:inline-block;padding:2px 8px;border-radius:99px;background:var(--bg);font-size:12px;margin-right:5px}.ok{color:var(--good)}.warn{color:var(--warn)}.bad{color:var(--bad)}.bar{height:8px;background:var(--bg);border-radius:10px;overflow:hidden;min-width:70px}.bar i{display:block;height:100%;background:var(--accent)}.meter{display:grid;grid-template-columns:minmax(100px,1fr) 3fr auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;border-top:1px solid var(--line);padding:8px 6px;vertical-align:top}th{color:var(--muted);font-weight:600} .scroll{overflow:auto}@media(max-width:760px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.meter{grid-template-columns:1fr 2fr auto}}
-</style></head><body><header><h1>orq dashboard</h1><div class="status"><span id="offline">Offline · reconnecting</span><span id="updated">Waiting for data…</span></div></header><main>
-<section id="queue"><h2>Test queue</h2><div class="cards"></div></section><section id="agents"><h2>Agents</h2><div class="cards"></div></section><section id="quota"><h2>Quota</h2><div class="cards"></div></section><section id="ci"><h2>CI</h2><div class="cards"></div></section><section id="scoreboard" class="wide"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></section>
-</main><script>
-const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n}, cell=(row,v)=>row.append(el('td','',v??'—'));
-function replace(id,build){const box=document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll');box.replaceChildren();build(box)}
-function update(s){replace('queue',box=>{const q=s.queue||{};for(const [name,items] of [['Running',q.holders||[]],['Waiting',q.waiters||[]]]){box.append(el('div','sub',name+' · '+items.length));for(const x of items){const r=el('div','row');r.append(el('b','',x.label),el('span','muted',' · '+x.secs+'s'));box.append(r)}}if(!(q.holders||[]).length&&!(q.waiters||[]).length)box.append(el('div','muted','No tests in queue'))});
-replace('agents',box=>{const list=s.agents||[], groups=new Map();for(const a of list){const k=(a.workspace||'Workspace')+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}for(const [name,items] of groups){box.append(el('div','sub',name));for(const a of items){const r=el('div','row');r.append(el('b','',a.agent||'?'),el('span','muted',' '+(a.model||'')+' · '+a.state+' · '+a.age+'s'));r.append(el('div','muted',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')));if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))r.append(el('span','pill warn','Unreviewed'));box.append(r)}}if(!list.length)box.append(el('div','muted','No agents'))});
-replace('quota',box=>{for(const q of (s.quota?.lines||[])){const r=el('div','meter'),name=el('span','',q.name),bar=el('div','bar'),fill=el('i'),pct=parseInt(q.five,10);fill.style.width=Math.max(0,Math.min(100,Number.isFinite(pct)?pct:0))+'%';bar.append(fill);r.append(name,bar,el('span','muted',(q.off?'off · ':'')+q.five+' / '+q.week));box.append(r)}if(!(s.quota?.lines||[]).length)box.append(el('div','muted','No quota data'))});
-replace('ci',box=>{const entries=s.ci?.entries||[];for(const c of entries){const r=el('div','row'),state=c.state?.conclusion||c.state?.status||c.state||'unknown';r.append(el('b','',c.issue+' · '+(c.repo||'')),el('span',String(state).toLowerCase().includes('fail')?'bad':'muted',' · '+String(state)));box.append(r)}if(!entries.length)box.append(el('div','muted','No CI data'))});
-drawStats(s.scoreboard||[]);
-document.querySelector('#updated').textContent='Last updated · '+new Date(s.at).toLocaleTimeString();document.querySelector('#offline').style.display='none'}
-function drawStats(rows){const score=document.querySelector('#scoreboard .scroll');score.replaceChildren();const table=el('table'),head=el('tr');for(const h of ['Role','Agent','Model','Runs','OK %','Approved %','Minutes'])head.append(el('th','',h));table.append(head);for(const x of rows){const r=el('tr');for(const v of [x.role,x.agent,x.model,x.n,x.ok,x.approved==null?'—':x.approved,x.min??'—'])cell(r,v);table.append(r)}if(!rows.length)score.append(el('div','muted','No runs yet'));else score.append(table)}
-async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();update(await r.json())}catch{document.querySelector('#offline').style.display='inline';document.querySelector('#updated').textContent='';setTimeout(poll,3000);return}setTimeout(poll,3000)}
-async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}poll();pollStats();
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>orq dashboard</title><link rel="icon" href="${faviconDataUri()}">
+<style>${CSS}</style></head><body>
+<header>
+<div class="brand"><div id="mascot" data-pose="idle">${mascotSvgs()}</div><h1 class="pixel">orq dashboard</h1></div>
+<div class="summary">
+<div class="chip" id="chip-agents"><span class="n" id="n-agents">0</span><span class="lbl">Running</span></div>
+<div class="chip" id="chip-queue"><span class="n" id="n-queue">0</span><span class="lbl">Queued</span></div>
+<div class="chip" id="chip-ci"><span class="n" id="n-ci">0</span><span class="lbl">CI red</span></div>
+<div class="chip" id="chip-quota"><span class="n" id="n-quota">—</span><span class="lbl" id="l-quota">Tightest quota</span></div>
+</div>
+<div class="status"><span id="offline">Offline · reconnecting</span><span id="updated">Waiting for data…</span></div>
+</header>
+<main>
+<section id="queue" class="pixel-box"><h2>Test queue</h2><div class="cards"></div></section>
+<section id="agents" class="pixel-box"><h2>Agents</h2><div class="cards"></div></section>
+<section id="quota" class="pixel-box"><h2>Quota</h2><div class="cards"></div></section>
+<section id="ci" class="pixel-box"><h2>CI</h2><div class="cards"></div></section>
+<section id="scoreboard" class="wide pixel-box"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></section>
+</main>
+<script>
+${dur}
+${quotaLevel}
+${posture}
+const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n};
+const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
+const prevState=new Map(), prevLevel=new Map();
+function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
+function setText(id,value){const node=document.getElementById(id);if(!node)return;const v=String(value);if(node.dataset.v!==undefined&&node.dataset.v!==v)flash(node.parentElement||node);node.dataset.v=v;node.textContent=v}
+function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
+function qbar(pct,level){const track=el('div','qbar'),fill=el('div','qfill lv-'+level);fill.style.width=Math.max(0,Math.min(100,pct??0))+'%';track.append(fill);return track}
+
+function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue||{holders:[],waiters:[]};
+  for(const [label,items] of [['Running',q.holders||[]],['Waiting',q.waiters||[]]]){
+    if(!items.length)continue;
+    c.append(el('div','muted',label+' · '+items.length));
+    for(const x of items){const r=el('div','row');r.append(el('b','',x.label),el('span','muted',' · '+dur(x.secs)));c.append(r)}
+  }
+  if(!(q.holders||[]).length&&!(q.waiters||[]).length)c.append(el('div','muted','No tests in queue'))}
+
+function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
+function renderAgents(s){const c=box('agents');c.replaceChildren();const list=s.agents||[],groups=new Map();
+  for(const a of list){const k=(a.workspace||'Workspace')+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
+  for(const [name,items] of groups){
+    const head=el('div','group-head');head.append(el('span','',name),el('span','n','· '+items.length));
+    const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
+    for(const a of items){
+      const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
+      top.append(el('span','dot'),el('b','',a.agent||'?'),el('span','muted',a.model||''));
+      const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
+      const foot=el('div','foot'),elapsed=el('span','',a.state==='died'?'?':dur(a.secs||0));
+      foot.append(elapsed);
+      if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
+      card.append(top,sub,foot);
+      if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
+      prevState.set(a.unit,a.state);
+      grid.append(card);
+    }
+    c.append(g);
+  }
+  if(!list.length)c.append(el('div','muted','No agents'))}
+
+function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
+  for(const q of lines){
+    const row=el('div','quota-row'),name=el('span','',q.name+(q.off?' (off)':'')),bars=el('div','qbars');
+    const fiveLv=quotaLevel(String(q.five)),weekLv=quotaLevel(String(q.week));
+    bars.append(qbar(pctOf(q.five),fiveLv),qbar(pctOf(q.week),weekLv));
+    const resetAt=q.reset5h??q.resetWeek,resetTxt=resetAt?new Date(resetAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+    const meta=el('div','qmeta',q.five+' 5h · '+q.week+' wk'+(resetTxt?' · resets '+resetTxt:''));
+    row.append(name,bars,meta);
+    const worst=fiveLv==='over'||weekLv==='over'?'over':fiveLv==='warn'||weekLv==='warn'?'warn':fiveLv;
+    if(prevLevel.get(q.name)!==undefined&&prevLevel.get(q.name)!==worst)flash(row);
+    prevLevel.set(q.name,worst);
+    c.append(row);
+  }
+  if(!lines.length)c.append(el('div','muted','No quota data'))}
+
+function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
+  for(const e of entries){const r=el('div','row'),state=String(e.state||'unknown');
+    r.append(el('b','',e.issue+' · '+(e.repo||'')),el('span',state==='failed'?'text-err':'muted',' · '+state));c.append(r)}
+  if(!entries.length)c.append(el('div','muted',s.ci&&s.ci.age===undefined?'Collecting…':'No CI data'))}
+
+function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceChildren();
+  const table=el('table'),head=el('tr');
+  for(const h of ['Role','Agent','Model','Runs','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h));
+  table.append(head);
+  for(const x of rows){
+    const r=el('tr');
+    r.append(el('td','',x.role),el('td','',x.agent),el('td','',x.model),el('td','',String(x.n)),el('td','',x.rounds==null?'—':String(x.rounds)),el('td','',x.ok+'%'));
+    const apprCell=el('td');
+    if(x.approved==null)apprCell.append(el('span','muted','—'));
+    else{const wrap=el('div','apprcell'),track=el('div','apprbar'),fill=el('div','apprfill');
+      fill.style.width=Math.max(0,Math.min(100,x.approved))+'%';track.append(fill);wrap.append(track,el('span','',x.approved+'%'));apprCell.append(wrap)}
+    r.append(apprCell,el('td','',x.min==null?'—':String(x.min)));
+    table.append(r);
+  }
+  if(!rows.length)scoreboard.append(el('div','muted','No runs yet'));else scoreboard.append(table)}
+
+function update(s){
+  renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);drawStats(s.scoreboard||[]);
+  const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
+  const failedAgents=(s.agents||[]).filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
+  const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;
+  const redCi=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
+  let tightest,tightestName;
+  for(const q of (s.quota&&s.quota.lines)||[]){if(q.off)continue;
+    for(const [pct,lv] of [[pctOf(q.five),quotaLevel(String(q.five))],[pctOf(q.week),quotaLevel(String(q.week))]]){
+      if(pct===undefined)continue;
+      if(tightest===undefined||pct>tightest){tightest=pct;tightestName=q.name}
+    }
+  }
+  const tightestLv=tightest===undefined?'unknown':quotaLevel(String(tightest));
+  setText('n-agents',runningAgents);setText('n-queue',queueSize);setText('n-ci',redCi);
+  setText('n-quota',tightest===undefined?'—':tightest+'%'+(tightestName?' · '+tightestName:''));
+  for(const [id,lv] of [['chip-agents',runningAgents>0?'ok':'unknown'],['chip-queue','unknown'],['chip-ci',redCi>0?'over':'unknown'],['chip-quota',tightestLv]]){
+    const chip=document.getElementById(id);chip.className='chip'+(lv&&lv!=='unknown'?' lv-'+lv:'')
+  }
+  document.getElementById('mascot').dataset.pose=posture({runningAgents,redCi,failedAgents,tightest:tightestLv});
+  document.getElementById('updated').textContent='Last updated · '+new Date(s.at).toLocaleTimeString();
+  document.getElementById('offline').style.display='none';
+}
+async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();update(await r.json())}
+  catch{document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
+  setTimeout(poll,3000)}
+async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
+poll();pollStats();
 </script></body></html>`;
 
 export interface DashServerOptions {

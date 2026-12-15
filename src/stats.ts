@@ -12,7 +12,7 @@ import { argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
 import { collectRounds, designReviewRecords, fronts, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
-  summarizeDesignReviews, type DesignMetrics, type DesignReview } from "./rounds.js";
+  summarizeDesignReviews, type DesignMetrics, type DesignReview, type Metrics } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
 
 export interface Run {
@@ -21,12 +21,14 @@ export interface Run {
   start: number; // <prefix>.run.sh mtime, ms; orq gc's archive summary cutoff is applied against this
   split?: TokenSplit;
   loop?: boolean; halluc?: boolean; // undefined = nothing to judge it by
+  rounds?: number; // the round count of the front this run belongs to (src/rounds.ts fronts()), when one is on disk
   design?: DesignReview;
 }
 export interface Row {
   role: string; agent: string; model: string; n: number; ok: number; approved: number | null; n_appr: number;
   min: number | null; new: number | null; tot: number | null; wtok: number | null;
   loop?: number | null; n_loop?: number; halluc?: number | null; n_halluc?: number; // % of the runs that could be judged
+  rounds?: number | null; // median of the runs' front round count (absent/null: no front data on disk)
   design?: DesignMetrics;
 }
 
@@ -343,10 +345,15 @@ function attachDesignRecords(ws: string, runs: Run[]): void {
  *  conductor marked invalid. */
 function judge(ws: string, runs: Run[], maxRounds: number): void {
   const base = join(ws, ".orquestra");
-  const loops = new Map<string, boolean | undefined>(), invalid = new Map<string, Map<string, Set<number>>>();
+  const metricsCache = new Map<string, Metrics | undefined>(), loops = new Map<string, boolean | undefined>();
+  const invalid = new Map<string, Map<string, Set<number>>>();
+  const metricsOf = (issue: string) => {
+    if (!metricsCache.has(issue)) metricsCache.set(issue, collectRounds(ws, issue, maxRounds));
+    return metricsCache.get(issue);
+  };
   const loopOf = (issue: string) => {
     if (!loops.has(issue)) {
-      const x = collectRounds(ws, issue, maxRounds);
+      const x = metricsOf(issue);
       let diag = false;
       try { diag = readdirSync(join(base, issue)).some((n) => /^diagnosis-\d+\.md$/.test(n)); } catch { /* gone */ }
       loops.set(issue, x ? diag || x.reasons.some((r) => LOOPING.has(r.code)) : undefined);
@@ -355,6 +362,7 @@ function judge(ws: string, runs: Run[], maxRounds: number): void {
   };
   for (const r of runs) {
     const dir = join(base, r.issue), pre = join(dir, r.name);
+    r.rounds = metricsOf(r.issue)?.fronts?.find((f) => f.name === r.repo)?.rounds;
     if (r.name.startsWith("impl-") && (r.role === "impl" || r.role === "fix")) {
       r.loop = loopOf(r.issue);
       const refs = parseRefs(read(`${pre}.refs`)), vdone = read(join(dir, `verify-${r.repo}.done`));
@@ -394,6 +402,7 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
     const withTok = rs.filter((r) => r.tot), appr = rs.filter((r) => r.approved !== undefined).map((r) => r.approved!);
     const pct = (xs: boolean[]) => (xs.length ? Math.round(100 * xs.filter(Boolean).length / xs.length) : null);
     const lp = rs.filter((r) => r.loop !== undefined).map((r) => r.loop!), hl = rs.filter((r) => r.halluc !== undefined).map((r) => r.halluc!);
+    const rnd = rs.filter((r) => r.rounds !== undefined).map((r) => r.rounds!);
     const designRows = rs.filter((r) => r.role === "review" && r.design).map((r) => ({ ...r.design!, agent, model }));
     const design = summarizeDesignReviews(designRows)[0];
     return { role, agent, model, n: rs.length, ok: Math.round(100 * rs.filter((r) => r.ok).length / rs.length),
@@ -401,6 +410,7 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
       min: rs.some((r) => r.timed) ? Math.round(median(rs.filter((r) => r.timed).map((r) => r.secs)) / 6) / 10 : null,
       new: withTok.length ? Math.floor(median(withTok.map((r) => r.new))) : null,
       tot: withTok.length ? Math.floor(median(withTok.map((r) => r.tot))) : null,
+      rounds: rnd.length ? Math.round(median(rnd) * 10) / 10 : null,
       wtok: rs.some((r) => r.split) ? Math.floor(median(rs.filter((r) => r.split).map((r) => weightedTokens(r.split!, cfg, r.agent)))) : null,
       loop: pct(lp), n_loop: lp.length, halluc: pct(hl), n_halluc: hl.length, ...(design ? { design } : {}) };
   });

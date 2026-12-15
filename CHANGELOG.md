@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- `orq dash` gets a visual pass: a pixel-styled header with a status mascot and at-a-glance summary (agents running, queue size, red CI, tightest quota), agents as cards grouped by conductor, blocky quota bars with reset time, a visual scoreboard, dark/light themes and a change highlight.
+
 ## [0.29.0] — 2026-12-15
 
 ### Added
