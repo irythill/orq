@@ -192,11 +192,11 @@ function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&
 
 function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceChildren();
   const table=el('table'),head=el('tr');
-  for(const h of ['Role','Agent','Model','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h));
+  for(const h of ['Role','Agent','Model','Runs','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h));
   table.append(head);
   for(const x of rows){
     const r=el('tr');
-    r.append(el('td','',x.role),el('td','',x.agent),el('td','',x.model),el('td','',String(x.n)),el('td','',x.ok+'%'));
+    r.append(el('td','',x.role),el('td','',x.agent),el('td','',x.model),el('td','',String(x.n)),el('td','',x.rounds==null?'—':String(x.rounds)),el('td','',x.ok+'%'));
     const apprCell=el('td');
     if(x.approved==null)apprCell.append(el('span','muted','—'));
     else{const wrap=el('div','apprcell'),track=el('div','apprbar'),fill=el('div','apprfill');

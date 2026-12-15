@@ -5458,6 +5458,33 @@ test("stats: agent and model always named; screen runs time to the first turn (#
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test("stats: scoreboard rows carry the front's round count, not the run count (#300)", async () => {
+  const { collectRuns, rows } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-rounds-")), d = join(ws, ".orquestra", "X-7");
+  mkdirSync(d, { recursive: true });
+  const run = (name: string) => {
+    writeFileSync(join(d, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+    writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "codex", argv: ["codex", "-m", "gpt-6-sol"] }));
+    writeFileSync(join(d, `${name}.out.md`), "ok");
+    writeFileSync(join(d, `${name}.done`), "status=ok rc=0 mode=tui\n");
+  };
+  writeFileSync(join(d, "impl-api.id"), "S1\n");
+  run("impl-api");
+  run("fix1-api"); // one follow-up round on the same front
+  writeFileSync(join(d, ".rounds-S1"), "3");
+  writeFileSync(join(d, ".rounds-S1.log"),
+    ["2026-11-01T10:00:00.000Z review impl-api", "2026-11-01T11:00:00.000Z review impl-api", "2026-11-01T12:00:00.000Z review impl-api"].join("\n") + "\n");
+  try {
+    const rs = collectRuns(ws, 30);
+    const impl = rs.find((r) => r.name === "impl-api")!, fix = rs.find((r) => r.name === "fix1-api")!;
+    assert.deepEqual([impl.rounds, fix.rounds], [3, 3]); // the front's round count, the same for every run under it
+    const implRow = rows(rs).find((r) => r.role === "impl")!, fixRow = rows(rs).find((r) => r.role === "fix")!;
+    // one run each, but three review rounds: rounds must not collapse to the run count
+    assert.deepEqual([implRow.n, implRow.rounds], [1, 3]);
+    assert.deepEqual([fixRow.n, fixRow.rounds], [1, 3]);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
 test("stats: Claude screen runs count the transcript's tokens; resumed runs time from their own start (#197)", async () => {
   const { collectRuns, rows, transcriptTokens } = await import("./stats.js");
   const { utimesSync } = await import("node:fs");
