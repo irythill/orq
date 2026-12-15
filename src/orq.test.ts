@@ -666,6 +666,10 @@ test("gc: prunes only stale ended agent state and CPU baselines using the config
   put("old-dead", { pid: dead, at: iso(now - 20 * day) });
   put("old-live", { pid: process.pid, at: iso(now - 20 * day) });
   put("recent-ok", { pid: dead, status: "ok", at: iso(now - day / 2), end: iso(now - day / 2) });
+  const lateDone = join(ws, ".orquestra", "A-2", "impl");
+  mkdirSync(dirname(lateDone), { recursive: true });
+  writeFileSync(`${lateDone}.done`, `status=ok rc=0 at=${iso(now - day / 4)}\n`);
+  put("died-late-done", { pid: dead, prefix: lateDone, at: iso(now - 20 * day) }); // board ends it at its .done: still retained
   put("elsewhere", { pid: dead, status: "ok", prefix: join(root, "other", "x"), at: iso(now - 20 * day), end: iso(now - 20 * day) });
   const cpu = join(root, "state", "orq", "board", "cpu.json");
   mkdirSync(dirname(cpu), { recursive: true });
@@ -677,7 +681,7 @@ test("gc: prunes only stale ended agent state and CPU baselines using the config
   const removed = run("gc", "-w", ws, "--json", "--yes");
   assert.equal(removed.status, 0, removed.stderr);
   assert.deepEqual(JSON.parse(removed.stdout).agentStates.map((r: { unit: string; removed: boolean }) => [r.unit, r.removed]).sort(), [["old-dead", true], ["old-ok", true]]);
-  assert.deepEqual(readdirSync(st).sort(), ["elsewhere.json", "old-live.json", "recent-ok.json"]);
+  assert.deepEqual(readdirSync(st).sort(), ["died-late-done.json", "elsewhere.json", "old-live.json", "recent-ok.json"]);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(cpu, "utf8"))).sort(), ["old-live", "recent-ok"]);
 });
 

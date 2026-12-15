@@ -229,7 +229,7 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
     const parsedEnd = s.end ? Date.parse(String(s.end)) : undefined;
     let end = parsedEnd !== undefined && Number.isFinite(parsedEnd) ? parsedEnd : undefined;
     let st: Agent["state"] = s.status === "ok" && killedRc(Number(s.rc)) ? "killed"
-      : s.status === "ok" || s.status === "fail" || s.status === "killed" || s.status === "died" || s.status === "idle" ? s.status
+      : s.status === "ok" || s.status === "fail" || s.status === "killed" ? s.status
         : alive(pid) ? "running" : "died";
     if (st === "running" || st === "died") {
       const ended = endedRun(prefix, at, Math.min(...(starts.get(prefix) ?? []).filter((t) => t > at)), st === "died", notices ??= readLog());

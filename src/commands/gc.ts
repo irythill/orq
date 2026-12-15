@@ -6,10 +6,13 @@ import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { issueFromName, issuePattern, issuesWithLiveAgent } from "../issue.js";
 import { alive } from "../lock.js";
+import { type Ev, readLog } from "../notice.js";
+import { killedRc } from "../process.js";
 import { stateDir } from "../paths.js";
 import { ARCHIVE_DIR, buildArchiveSummary, findArchivedIssue } from "../stats.js";
 import { describe, stopWorktreeProcesses, worktreeProcesses } from "../worktree-processes.js";
 import { aliveOwner } from "./claim.js";
+import { endedAgentRetained, endedRun } from "./board.js";
 
 export const USAGE = `orq gc [-w <workspace>] [--yes] [--days N] [--json]   remove merged issue worktrees, stale agent state and idle issue folders
 orq gc --restore <ID> [-w <workspace>]   unpack .orquestra/.archive/<ID>.tar.gz back into .orquestra/<ID> and drop the archive`;
@@ -34,24 +37,35 @@ const gh = (cwd: string, args: string[]) => {
 };
 const output = (cwd: string, ...args: string[]) => { const r = git(cwd, ...args); return r.status === 0 ? r.stdout.trim() : undefined; };
 
-/** Per-agent registry rows eligible for removal, with their effective ended state and age. */
+/** Per-agent registry rows eligible for removal, with the ended state and age the board shows for them (a run with no
+ *  status and a dead pid takes its real end from endedRun, as on the board). */
 function staleAgentStates(ws: string, hours: number, now: number): { file: string; unit: string; state: string; ageHours: number }[] {
   const dir = join(stateDir(), "agents"), out: { file: string; unit: string; state: string; ageHours: number }[] = [];
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
+  const runs: [string, Record<string, unknown>][] = [], starts = new Map<string, number[]>();
   for (const f of files) {
     try {
-      const s = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, unknown>;
-      if (!inside(real(ws), real(String(s.prefix ?? "")))) continue;
-      const live = alive(Number(s.pid));
-      const state = s.status === "ok" || s.status === "fail" || s.status === "killed" || s.status === "died"
-        ? String(s.status) : s.status === "idle" ? "idle" : live ? "running" : "died";
-      if (["running", "idle"].includes(state)) continue;
-      const end = s.end ? Date.parse(String(s.end)) : Number.NaN;
-      const since = Number.isFinite(end) ? end : Date.parse(String(s.at));
-      if (!Number.isFinite(since) || now - since <= hours * 3_600_000) continue;
-      out.push({ file: join(dir, f), unit: f.slice(0, -5), state, ageHours: Math.floor((now - since) / 3_600_000) });
+      const s = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, unknown>, prefix = String(s.prefix ?? "");
+      if (!inside(real(ws), real(prefix))) continue;
+      runs.push([f, s]);
+      starts.set(prefix, [...(starts.get(prefix) ?? []), Date.parse(String(s.at))]);
     } catch { /* unreadable state: leave it */ }
+  }
+  let notices: Ev[] | undefined;
+  for (const [f, s] of runs) {
+    const prefix = String(s.prefix ?? ""), at = Date.parse(String(s.at)), parsedEnd = s.end ? Date.parse(String(s.end)) : Number.NaN;
+    let end: number | undefined = Number.isFinite(parsedEnd) ? parsedEnd : undefined;
+    let state: string;
+    if (s.status === "ok" || s.status === "fail" || s.status === "killed") state = s.status === "ok" && killedRc(Number(s.rc)) ? "killed" : s.status;
+    else if (alive(Number(s.pid))) continue;
+    else {
+      state = "died";
+      const ended = endedRun(prefix, at, Math.min(...(starts.get(prefix) ?? []).filter((t) => t > at)), true, notices ??= readLog());
+      if (ended) { state = ended.status; end = ended.end; }
+    }
+    if (!Number.isFinite(at) || endedAgentRetained(at, end, now, hours)) continue;
+    out.push({ file: join(dir, f), unit: f.slice(0, -5), state, ageHours: Math.floor((now - (end ?? at)) / 3_600_000) });
   }
   return out;
 }
