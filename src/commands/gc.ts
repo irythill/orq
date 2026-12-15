@@ -34,19 +34,23 @@ const gh = (cwd: string, args: string[]) => {
 };
 const output = (cwd: string, ...args: string[]) => { const r = git(cwd, ...args); return r.status === 0 ? r.stdout.trim() : undefined; };
 
-/** Per-agent state files (<state>/agents/<unit>.json) of runs under `ws` that are finished or dead and older than `days`. */
-function staleAgentStates(ws: string, days: number, now: number): string[] {
-  const dir = join(stateDir(), "agents"), out: string[] = [];
+/** Per-agent registry rows eligible for removal, with their effective ended state and age. */
+function staleAgentStates(ws: string, hours: number, now: number): { file: string; unit: string; state: string; ageHours: number }[] {
+  const dir = join(stateDir(), "agents"), out: { file: string; unit: string; state: string; ageHours: number }[] = [];
   let files: string[] = [];
   try { files = readdirSync(dir).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
   for (const f of files) {
     try {
       const s = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record<string, unknown>;
       if (!inside(real(ws), real(String(s.prefix ?? "")))) continue;
-      const finished = s.status === "ok" || s.status === "fail" || s.status === "killed";
-      if (!finished && alive(Number(s.pid))) continue;
-      const since = Date.parse(String(s.end ?? s.at));
-      if (now - since > days * 86400_000) out.push(join(dir, f));
+      const live = alive(Number(s.pid));
+      const state = s.status === "ok" || s.status === "fail" || s.status === "killed" || s.status === "died"
+        ? String(s.status) : s.status === "idle" ? "idle" : live ? "running" : "died";
+      if (["running", "idle"].includes(state)) continue;
+      const end = s.end ? Date.parse(String(s.end)) : Number.NaN;
+      const since = Number.isFinite(end) ? end : Date.parse(String(s.at));
+      if (!Number.isFinite(since) || now - since <= hours * 3_600_000) continue;
+      out.push({ file: join(dir, f), unit: f.slice(0, -5), state, ageHours: Math.floor((now - since) / 3_600_000) });
     } catch { /* unreadable state: leave it */ }
   }
   return out;
@@ -102,7 +106,7 @@ function restoreIssue(ws: string, rawId: string): number {
 }
 
 export async function gc(argv: string[], clock: () => number = Date.now): Promise<number> {
-  let ws = process.cwd(), yes = false, json = false, days = 14, restore: string | undefined;
+  let ws = process.cwd(), yes = false, json = false, days: number | undefined, restore: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     if (argv[i] === "-w" && argv[i + 1]) ws = resolve(argv[++i]);
     else if (argv[i] === "--yes") yes = true;
@@ -199,8 +203,18 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     if (git(join(ws, row.repo), "branch", "-D", row.branch).status !== 0) { failed = true; row.reason += `; ${m("branch deletion failed", "falha ao excluir branch")}`; }
     git(join(ws, row.repo), "worktree", "prune");
   }
-  const stale = staleAgentStates(ws, days, clock());
-  if (yes) for (const f of stale) rmSync(f, { force: true });
+  const configuredHours = Number(getPath(cfg, "ui.board_retention_hours") ?? 24);
+  const retentionHours = days === undefined ? (Number.isFinite(configuredHours) && configuredHours > 0 ? configuredHours : 24) : days * 24;
+  const stale = staleAgentStates(ws, retentionHours, clock());
+  if (yes && stale.length) {
+    for (const row of stale) rmSync(row.file, { force: true });
+    const cpuFile = join(stateDir(), "board", "cpu.json");
+    try {
+      const cpu = JSON.parse(readFileSync(cpuFile, "utf8")) as Record<string, unknown>;
+      for (const row of stale) delete cpu[row.unit];
+      writeFileSync(cpuFile, JSON.stringify(cpu));
+    } catch { /* no valid CPU baseline file */ }
+  }
 
   const retentionDays = Number(getPath(cfg, "gc.retention_days") ?? 60), maxRounds = Number(getPath(cfg, "policy.max_rounds") ?? 2);
   const archiveRows: ArchiveRow[] = [];
@@ -231,7 +245,8 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     else { archiveFailed = true; row.reason += `; ${m("archiving failed; kept", "falha ao arquivar; mantida")}`; }
   }
 
-  if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows }));
+  const agentStates = stale.map(({ unit, state, ageHours }) => ({ unit, state, ageHours, removed: yes }));
+  if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows, agentStates }));
   else {
     const table = [["REPO", "WORKTREE", "BRANCH", "VERDICT", "REASON"], ...rows.map((r) => [r.repo, r.worktree, r.branch, r.verdict, r.reason])];
     const w = table[0].map((_, i) => Math.max(...table.map((t) => t[i].length)));
@@ -243,7 +258,10 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
       console.log(at.map((t) => t.map((c, i) => i < t.length - 1 ? c.padEnd(aw[i]) : c).join("  ")).join("\n"));
     }
   }
-  if (stale.length && !json) console.log(yes ? m(`pruned ${stale.length} stale agent state file(s)`, `${stale.length} arquivo(s) de estado de agente antigo(s) removido(s)`)
-    : m(`${stale.length} stale agent state file(s) (finished/dead, older than ${days} days): --yes removes them`, `${stale.length} arquivo(s) de estado de agente antigo(s) (terminados/mortos, mais de ${days} dias): --yes remove`));
+  if (stale.length && !json) {
+    console.log(`\n${m("Agent state", "Estado dos agentes")}`);
+    for (const row of stale) console.log(`${yes ? "REMOVED" : "STALE"}  ${row.unit}  ${row.state}  ${row.ageHours}h`);
+    if (!yes) console.log(m(`--yes removes these registry rows (retention ${retentionHours}h)`, `--yes remove estes registros (retenção ${retentionHours}h)`));
+  }
   return failed || archiveFailed ? 1 : 0;
 }
