@@ -6,6 +6,11 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.29.0] — 2026-12-15
+
+### Adicionado
+- `orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]` serve um painel local somente leitura para fila, agentes, cota, CI e placar.
+
 ## [0.28.0] — 2026-12-14
 
 ### Adicionado
