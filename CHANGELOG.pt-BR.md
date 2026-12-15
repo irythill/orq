@@ -6,6 +6,15 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.30.0] — 2026-12-15
+
+### Corrigido
+- Layout do `orq dash`: sem mais estouro horizontal em telas estreitas, mascote maior (64–96px) para a pose dar pra ver de verdade, aviso de offline que mantém o cabeçalho e o resumo e congela o tempo decorrido dos agentes rodando em vez de ficar andando sozinho, linhas de cota com coluna de rótulo fixa para as barras começarem sempre no mesmo x (nomes longos truncam com dica ao passar o mouse, os dois medidores ficam rotulados, uma leitura desconhecida aparece como "5h —" em vez de "- 5h"), fila de testes vazia numa linha só e agentes ocupando a largura toda, nomes de modelo que nunca quebram no meio, uma borda pixelada coerente em todo painel, e um placar que só mostra Rounds para linhas de fix/review e Approved para linhas de impl (os cabeçalhos das colunas explicam o porquê ao passar o mouse).
+- O `orq dash` mostra cartões só para agentes vivos (rodando/ociosos), cada um com o estado em texto; os que terminaram nas últimas 24h ficam numa linha expansível com o estado final e há quanto tempo, e os mais antigos não aparecem. Os títulos dos grupos usam o nome curto do workspace.
+
+### Mudado
+- `orq dash` ganha um passe visual: cabeçalho com estilo pixelado, um mascote de status e um resumo rápido (agentes rodando, tamanho da fila, CI vermelho, cota mais apertada), agentes como cartões agrupados por conductor, barras de cota em blocos com horário de reset, placar visual, temas claro/escuro e um destaque de mudança.
+
 ## [0.29.0] — 2026-12-15
 
 ### Adicionado

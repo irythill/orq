@@ -111,7 +111,7 @@ No conductor: **`/issue DEMO-123`**. Ele responde numa linha e segue sozinho a c
 quando ele pede uma decisão ou avisa que terminou.
 
 Para ver tudo de uma vez, deixe o **`orq board`** aberto numa aba ou janela (qualquer terminal, qualquer SO; o
-`herdr-board` o chama), ou execute **`orq dash --open`** para um painel web local somente leitura (padrão `http://127.0.0.1:4747`): fila de testes, agentes rodando (modelo, memória contra o limite, última ação), conductors e
+`herdr-board` o chama), ou execute **`orq dash --open`** para um painel web local somente leitura (padrão `http://127.0.0.1:4747`). O cabeçalho resume o que precisa de atenção já de cara (agentes rodando, tamanho da fila, CI vermelho, cota mais apertada) e os agentes vivos aparecem como cartões agrupados por conductor (os que terminaram nas últimas 24h ficam numa linha expansível, os mais antigos não aparecem); fora isso cobre o mesmo que o board: fila de testes, agentes rodando (modelo, memória contra o limite, última ação), conductors e
 suas issues, memória, quota, CI/CD de cada issue reivindicada, bloqueios e o placar de 7 dias. Um run que falhou mostra
 o motivo (`no-verdict`, `empty`...) quando o código de saída não diz; a quota de uma conta que nenhum agente usa aparece
 como desligada, e as linhas por modelo e por grupo (`antigravity/<grupo>`) se juntam à do agente, a não ser que uma esteja em 70% ou

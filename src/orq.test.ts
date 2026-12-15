@@ -23,7 +23,8 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer } from "./commands/dash.js";
+import { createDashServer, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
@@ -73,6 +74,57 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.equal(await withHost(`localhost:${address.port + 1}`), 403);
     assert.equal(await withHost(`localhost:${address.port}`), 200);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash: quota level thresholds, mascot posture and duration formatting", () => {
+  assert.deepEqual([quotaLevel("10%"), quotaLevel("70%"), quotaLevel("90%"), quotaLevel("-"), quotaLevel("?")], ["ok", "warn", "over", "unknown", "unknown"]);
+  assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 0, tightest: "ok" }), "idle");
+  assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "ok" }), "running");
+  assert.equal(posture({ runningAgents: 2, redCi: 1, failedAgents: 0, tightest: "ok" }), "alert");
+  assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
+  assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
+  assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash: only live agents get cards, recent ended ones are listed, old ones dropped", () => {
+  const list = [
+    { id: "run", state: "running", age: 0 }, { id: "idle", state: "idle", age: 0 },
+    { id: "old", state: "died", age: 40 * 86400 }, { id: "late", state: "fail", age: 7200 }, { id: "soon", state: "ok", age: 60 },
+  ];
+  const { live, ended } = splitAgents(list);
+  assert.deepEqual(live.map((a) => a.id), ["run", "idle"]);
+  assert.deepEqual(ended.map((a) => a.id), ["soon", "late"]);
+  assert.deepEqual([shortWorkspace("/srv/code/repo/"), shortWorkspace("C:\\ws\\proj"), shortWorkspace(undefined)], ["repo", "proj", "Workspace"]);
+});
+
+test("dash: quota meter labels come first so an unknown reading never reads as a stray dash", () => {
+  assert.equal(quotaMetric("5h", "82%"), "5h 82%");
+  assert.equal(quotaMetric("week", "-"), "week —");
+  assert.equal(quotaMetric("week", "?"), "week —");
+});
+
+test("dash: a running agent's duration ticks locally between polls, frozen once offline or for non-running states", () => {
+  const at = Date.parse("2026-01-01T00:00:00.000Z"), now = at + 5000;
+  assert.equal(liveSecs(10, "running", at, now, true), 15);
+  assert.equal(liveSecs(10, "running", at, now, false), 10);
+  assert.equal(liveSecs(10, "idle", at, now, true), 10);
+  assert.equal(liveSecs(10, "running", NaN, now, true), 10);
+});
+
+test("dash: scoreboard shows Rounds only for fix/review rows and Approved only for impl rows", () => {
+  assert.deepEqual(scoreCols("impl"), { rounds: false, approved: true });
+  assert.deepEqual(scoreCols("fix"), { rounds: true, approved: false });
+  assert.deepEqual(scoreCols("review"), { rounds: true, approved: false });
+  assert.deepEqual(scoreCols("watchdog"), { rounds: false, approved: false });
+});
+
+test("dash: mascot svgs are a fixed 10x12 grid per pose and the favicon crops the head", () => {
+  const svg = mascotSvgs();
+  for (const pose of ["running", "idle", "alert", "offline"]) assert.match(svg, new RegExp(`class="pose pose-${pose}" viewBox="0 0 10 12"`));
+  assert.equal((svg.match(/<svg/g) ?? []).length, 4);
+  const favicon = faviconDataUri();
+  assert.match(favicon, /^data:image\/svg\+xml,/);
+  assert.match(decodeURIComponent(favicon), /viewBox="0 0 10 7"/);
 });
 
 test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {
@@ -5435,6 +5487,33 @@ test("stats: agent and model always named; screen runs time to the first turn (#
     const a = rs.find((r) => r.name === "impl-a")!;
     assert.ok(a.secs >= 110 && a.secs <= 130, `${a.secs}`); // the first turn, not the next day's
     assert.equal(rows(rs)[0].min, 2);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("stats: scoreboard rows carry the front's round count, not the run count (#300)", async () => {
+  const { collectRuns, rows } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-rounds-")), d = join(ws, ".orquestra", "X-7");
+  mkdirSync(d, { recursive: true });
+  const run = (name: string) => {
+    writeFileSync(join(d, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+    writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "codex", argv: ["codex", "-m", "gpt-6-sol"] }));
+    writeFileSync(join(d, `${name}.out.md`), "ok");
+    writeFileSync(join(d, `${name}.done`), "status=ok rc=0 mode=tui\n");
+  };
+  writeFileSync(join(d, "impl-api.id"), "S1\n");
+  run("impl-api");
+  run("fix1-api"); // one follow-up round on the same front
+  writeFileSync(join(d, ".rounds-S1"), "3");
+  writeFileSync(join(d, ".rounds-S1.log"),
+    ["2026-11-01T10:00:00.000Z review impl-api", "2026-11-01T11:00:00.000Z review impl-api", "2026-11-01T12:00:00.000Z review impl-api"].join("\n") + "\n");
+  try {
+    const rs = collectRuns(ws, 30);
+    const impl = rs.find((r) => r.name === "impl-api")!, fix = rs.find((r) => r.name === "fix1-api")!;
+    assert.deepEqual([impl.rounds, fix.rounds], [3, 3]); // the front's round count, the same for every run under it
+    const implRow = rows(rs).find((r) => r.role === "impl")!, fixRow = rows(rs).find((r) => r.role === "fix")!;
+    // one run each, but three review rounds: rounds must not collapse to the run count
+    assert.deepEqual([implRow.n, implRow.rounds], [1, 3]);
+    assert.deepEqual([fixRow.n, fixRow.rounds], [1, 3]);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
