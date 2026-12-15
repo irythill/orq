@@ -23,7 +23,8 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer } from "./commands/dash.js";
+import { createDashServer, dur as dashDur, posture, quotaLevel } from "./commands/dash.js";
+import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
@@ -73,6 +74,25 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.equal(await withHost(`localhost:${address.port + 1}`), 403);
     assert.equal(await withHost(`localhost:${address.port}`), 200);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash: quota level thresholds, mascot posture and duration formatting", () => {
+  assert.deepEqual([quotaLevel("10%"), quotaLevel("70%"), quotaLevel("90%"), quotaLevel("-"), quotaLevel("?")], ["ok", "warn", "over", "unknown", "unknown"]);
+  assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 0, tightest: "ok" }), "idle");
+  assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "ok" }), "running");
+  assert.equal(posture({ runningAgents: 2, redCi: 1, failedAgents: 0, tightest: "ok" }), "alert");
+  assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
+  assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
+  assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash: mascot svgs are a fixed 10x12 grid per pose and the favicon crops the head", () => {
+  const svg = mascotSvgs();
+  for (const pose of ["running", "idle", "alert", "offline"]) assert.match(svg, new RegExp(`class="pose pose-${pose}" viewBox="0 0 10 12"`));
+  assert.equal((svg.match(/<svg/g) ?? []).length, 4);
+  const favicon = faviconDataUri();
+  assert.match(favicon, /^data:image\/svg\+xml,/);
+  assert.match(decodeURIComponent(favicon), /viewBox="0 0 10 7"/);
 });
 
 test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {

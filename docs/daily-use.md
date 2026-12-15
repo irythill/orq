@@ -106,7 +106,7 @@ In the conductor: **`/issue DEMO-123`**. It answers in one line and moves on by 
 (`[HERDR-AGENT DONE]` in a herdr pane, otherwise the `[ORQ AGENT DONE]` line printed by `orq wait`).
 You only come back when it asks for a decision or says it's done.
 
-To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a read-only browser dashboard (default `http://127.0.0.1:4747`):
+To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a read-only browser dashboard (default `http://127.0.0.1:4747`). Its header summarizes what needs attention at a glance (agents running, queue size, red CI, tightest quota) and agents are grouped into cards by conductor; otherwise it covers the same ground as the board:
 test queue, running agents (model, memory against the cap, last action), conductors and their issues, memory, quota,
 CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
 its exit code doesn't; quota of an account no agent uses shows as off, and per-model and per-group rows (`antigravity/<group>`) fold
