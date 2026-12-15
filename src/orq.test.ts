@@ -22,6 +22,8 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
+import { createDashServer, escapeHtml } from "./commands/dash.js";
+import type { Snapshot } from "./commands/board.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -43,6 +45,32 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
   assert.equal(setTomlString(src, "ui", "new", "v"), "# mine\n[ui]\nlang = \"en\"\ntheme = \"lcd\"\nnew = \"v\"\n\n[machine]\ntui = true\n");
   assert.equal(setTomlString("", "ui", "lang", "pt"), "\n[ui]\nlang = \"pt\"\n");
   assert.equal(setTomlString("a = 1\r\n", "ui", "lang", "pt"), "a = 1\n\n[ui]\nlang = \"pt\"\n");
+});
+
+test("dash escapes HTML and serves read-only routes with a loopback Host guard", async (t) => {
+  assert.equal(escapeHtml(`<tag a='"&'>`), "&lt;tag a=&#39;&quot;&amp;&gt;");
+  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [{ role: "impl", agent: "a", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
+  const server = createDashServer({ port: 0, getBoard: async () => board, getStats: async () => board.scoreboard });
+  try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  try {
+    const page = await fetch(base);
+    assert.equal(page.status, 200);
+    assert.match(await page.text(), /id="scoreboard"/);
+    const response = await fetch(`${base}/api/board`);
+    assert.equal(response.status, 200);
+    const json = await response.json() as { queue: { waiters: unknown[] }; scoreboard: { role: string }[]; marker: string };
+    assert.deepEqual(json.queue.waiters, []);
+    assert.equal(json.scoreboard[0].role, "impl");
+    assert.equal(json.marker, "api_key=[redacted]");
+    assert.equal((await fetch(`${base}/api/stats`)).status, 200);
+    assert.equal((await fetch(`${base}/missing`)).status, 404);
+    assert.equal((await fetch(base, { method: "POST" })).status, 405);
+    assert.equal((await fetch(`${base}/`, { headers: { host: `localhost.evil:${address.port}` } })).status, 403);
+    assert.equal((await fetch(`${base}/`, { headers: { host: `localhost:${address.port + 1}` } })).status, 403);
+  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
 
 test("orq up parses workspace and conductor arguments and makes tmux-safe session names", () => {
