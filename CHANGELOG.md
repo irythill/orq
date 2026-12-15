@@ -10,6 +10,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ### Fixed
 - `orq dash` shows cards only for live agents (running/idle), each with its state in text; agents that ended in the last 24h collapse into one expandable line with their end state and how long ago, and older ones are hidden. Group headings use the short workspace name.
+- `orq dash` layout: no more horizontal overflow on narrow screens, a bigger (64–96px) mascot so its pose actually reads, an offline notice that keeps the header and summary and freezes running agents' elapsed time instead of drifting, quota rows with a fixed label column so every bar starts at the same x (long names truncate with a tooltip, both meters are labeled, an unknown reading reads as "5h —" instead of "- 5h"), a one-line empty test queue with agents taking the full width, model names that never wrap mid-name, a coherent pixel border on every panel, and a scoreboard that only shows Rounds for fix/review rows and Approved for impl rows (column headers explain why via tooltip).
 
 ### Changed
 - `orq dash` gets a visual pass: a pixel-styled header with a status mascot and at-a-glance summary (agents running, queue size, red CI, tightest quota), agents as cards grouped by conductor, blocky quota bars with reset time, a visual scoreboard, dark/light themes and a change highlight.
