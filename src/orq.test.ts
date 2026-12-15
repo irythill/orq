@@ -665,7 +665,7 @@ test("gc: prunes only stale ended agent state and CPU baselines using the config
   put("old-ok", { pid: dead, status: "ok", at: iso(now - 20 * day), end: iso(now - 20 * day) });
   put("old-dead", { pid: dead, at: iso(now - 20 * day) });
   put("old-live", { pid: process.pid, at: iso(now - 20 * day) });
-  put("recent-ok", { pid: dead, status: "ok", at: iso(now - day), end: iso(now - day) });
+  put("recent-ok", { pid: dead, status: "ok", at: iso(now - day / 2), end: iso(now - day / 2) });
   put("elsewhere", { pid: dead, status: "ok", prefix: join(root, "other", "x"), at: iso(now - 20 * day), end: iso(now - 20 * day) });
   const cpu = join(root, "state", "orq", "board", "cpu.json");
   mkdirSync(dirname(cpu), { recursive: true });
