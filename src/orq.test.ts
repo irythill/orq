@@ -657,7 +657,7 @@ test("issueFromName: a custom pattern overrides the default", () => {
   assert.throws(() => issueFromName("x", "("), /git\.issue_pattern/);
 });
 
-test("gc: prunes agent state files of finished/dead runs older than --days, keeps live and recent ones", () => {
+test("gc: prunes only stale ended agent state and CPU baselines using the configured window", () => {
   const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
   const iso = (ms: number) => new Date(ms).toISOString(), dead = spawnSync(process.execPath, ["-e", ""]).pid!, day = 86400_000;
   mkdirSync(ws, { recursive: true }); mkdirSync(st, { recursive: true });
@@ -665,13 +665,24 @@ test("gc: prunes agent state files of finished/dead runs older than --days, keep
   put("old-ok", { pid: dead, status: "ok", at: iso(now - 20 * day), end: iso(now - 20 * day) });
   put("old-dead", { pid: dead, at: iso(now - 20 * day) });
   put("old-live", { pid: process.pid, at: iso(now - 20 * day) });
-  put("recent-ok", { pid: dead, status: "ok", at: iso(now - day), end: iso(now - day) });
+  put("recent-ok", { pid: dead, status: "ok", at: iso(now - day / 2), end: iso(now - day / 2) });
+  const lateDone = join(ws, ".orquestra", "A-2", "impl");
+  mkdirSync(dirname(lateDone), { recursive: true });
+  writeFileSync(`${lateDone}.done`, `status=ok rc=0 at=${iso(now - day / 4)}\n`);
+  put("died-late-done", { pid: dead, prefix: lateDone, at: iso(now - 20 * day) }); // board ends it at its .done: still retained
   put("elsewhere", { pid: dead, status: "ok", prefix: join(root, "other", "x"), at: iso(now - 20 * day), end: iso(now - 20 * day) });
-  const dry = run("gc", "-w", ws, "--days", "14");
+  const cpu = join(root, "state", "orq", "board", "cpu.json");
+  mkdirSync(dirname(cpu), { recursive: true });
+  writeFileSync(cpu, JSON.stringify({ "old-ok": { ticks: 1, at: now }, "old-dead": { ticks: 2, at: now }, "old-live": { ticks: 3, at: now }, "recent-ok": { ticks: 4, at: now } }));
+  const dry = run("gc", "-w", ws, "--json");
   assert.equal(dry.status, 0, dry.stderr);
+  assert.deepEqual(JSON.parse(dry.stdout).agentStates.map((r: { unit: string; removed: boolean }) => [r.unit, r.removed]).sort(), [["old-dead", false], ["old-ok", false]]);
   assert.equal(existsSync(join(st, "old-ok.json")), true, "dry run removes nothing");
-  assert.equal(run("gc", "-w", ws, "--days", "14", "--yes").status, 0);
-  assert.deepEqual(readdirSync(st).sort(), ["elsewhere.json", "old-live.json", "recent-ok.json"]);
+  const removed = run("gc", "-w", ws, "--json", "--yes");
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.deepEqual(JSON.parse(removed.stdout).agentStates.map((r: { unit: string; removed: boolean }) => [r.unit, r.removed]).sort(), [["old-dead", true], ["old-ok", true]]);
+  assert.deepEqual(readdirSync(st).sort(), ["died-late-done.json", "elsewhere.json", "old-live.json", "recent-ok.json"]);
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(cpu, "utf8"))).sort(), ["old-live", "recent-ok"]);
 });
 
 test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent ones, and orq stats survives the round trip (#58)", async () => {
@@ -3043,6 +3054,8 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   agent("u-dead", { pid: dead });
   agent("u-done", { pid: dead, status: "fail", rc: 3, end: iso(now - 60_000) });
   agent("u-old", { pid: dead, status: "ok", rc: 0, at: iso(now - 7200_000), end: iso(now - 7000_000) });
+  agent("u-expired", { pid: dead, status: "died", at: iso(now - 26 * 3600_000), end: iso(now - 25 * 3600_000) });
+  agent("u-old-run", { pid: process.pid, status: "running", at: iso(now - 48 * 3600_000) });
   writeFileSync(join(st, "locks", "verify", `${now - 5000}-${process.pid}.json`), JSON.stringify({ pid: process.pid, label: "verify ABC-1 api", at: now - 5000, held: true }));
   writeFileSync(join(ws, ".orquestra", "ABC-1", "review-api.out.md"), "- [blocker] src/a.ts:1 missing null check\n");
   writeFileSync(join(ws, ".orquestra", "ABC-1", "owner"), `pane=me@box kind=id account=work at=${iso(now)}\n`);
@@ -3059,8 +3072,8 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   const r = run("board", "--json", "-w", ws);
   assert.equal(r.status, 0, r.stderr);
   const j = JSON.parse(r.stdout);
-  assert.deepEqual(j.agents.map((a: { unit: string; state: string }) => [a.unit, a.state]), [["u-run", "running"], ["u-dead", "died"], ["u-done", "fail"], ["u-old", "ok"]]); // --json keeps old rows
-  const a = j.agents[0];
+  assert.deepEqual(j.agents.map((a: { unit: string; state: string }) => [a.unit, a.state]), [["u-old-run", "running"], ["u-run", "running"], ["u-dead", "died"], ["u-done", "fail"], ["u-old", "ok"]]);
+  const a = j.agents.find((x: { unit: string }) => x.unit === "u-run");
   assert.deepEqual([a.issue, a.label, a.model, a.activity, a.cap], ["ABC-1", "impl-api", "claude-opus-5", "· Edit", 2 ** 32]);
   assert.ok(a.secs >= 89 && a.mem > 0, `secs=${a.secs} mem=${a.mem}`);
   assert.equal(j.queue.holders[0].label, "verify ABC-1 api");
@@ -3089,6 +3102,14 @@ test("board: finished/dead rows older than the threshold fold into a count in th
   assert.match(text, /\+2 older finished hidden/);
   assert.equal((text.match(/runner gone/g) ?? []).length, 0);
   assert.ok(!/older finished hidden/.test(render(snap as never, "gunmetal", 100, "none", 9).join("\n")));
+});
+
+test("board: retention boundary includes the exact window and excludes anything older", async () => {
+  const { endedAgentRetained } = await import("./commands/board.js");
+  const now = 10_000_000, window = 24;
+  assert.equal(endedAgentRetained(now - window * 3_600_000, undefined, now, window), true);
+  assert.equal(endedAgentRetained(now - window * 3_600_000 - 1, undefined, now, window), false);
+  assert.equal(endedAgentRetained(now - 30 * 3_600_000, now - window * 3_600_000, now, window), true);
 });
 
 test("board: a failed run names its reason, not rc=0; agent and model columns never touch; quota off and per-model rows folded", async () => {

@@ -45,7 +45,7 @@ export const DEFAULTS: Obj = {
       scope_new_files: 6, // -R: files the follow-up names that the run never touched
     },
   },
-  ui: { lang: "auto", theme: "gunmetal", desktop_notify: true, board_hide_hours: 6 }, // board_hide_hours: finished/dead agents older than this leave `orq board` (still in --json) · lang: auto | en | pt · theme: gunmetal | chrome | lcd | terminal · desktop_notify: desktop popup for failures (Linux, notify-send)
+  ui: { lang: "auto", theme: "gunmetal", desktop_notify: true, board_hide_hours: 6, board_retention_hours: 24 }, // board_retention_hours: ended agent registry entries older than this leave the board and are eligible for `orq gc` · board_hide_hours: finished/dead agents older than this are folded in terminal output · lang: auto | en | pt · theme: gunmetal | chrome | lcd | terminal · desktop_notify: desktop popup for failures (Linux, notify-send)
   // Where quota comes from, per agent: "builtin" | "none" | false | { command = "..." } (see src/quota.ts).
   // "claude" covers every account in claude-accounts.
   quota: { claude: "builtin", codex: "builtin", opencode: "builtin", antigravity: "builtin", copilot: "builtin" },
