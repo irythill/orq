@@ -39,7 +39,7 @@ import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
-import { stateDir } from "./paths.js";
+import { configDir, stateDir } from "./paths.js";
 
 export interface AgentDef {
   vendor?: string;
@@ -98,6 +98,19 @@ export function stepInNote(s: { commit: boolean; fetch: boolean }): string {
   if (s.fetch) l.push("- You have no network access. orq already ran `git fetch origin`, so the origin/* refs are fresh: rebase or diff against them locally. Don't run git fetch, pull or push.");
   if (s.commit) l.push("- You can't run `git commit`. Leave your changes in the working tree; orq commits them after you finish. Start your final answer with a one-line commit message in the form `Commit: <message>`.");
   return l.length ? `\n\n## Environment (from orq)\n${l.join("\n")}\n` : "";
+}
+
+/** Extra guidance folded into a review run's prompt, steering a vendor's CLI away from habits that break cross-vendor
+ * review: copilot can run `git diff` itself and might check the working tree instead of trusting the attached diff;
+ * agy's headless terminal commands are denied outright on Windows (no allowlist glob covers cmd.exe), so there it
+ * should not even try them. */
+export function reviewVendorNote(agent: string, platform = process.platform): string {
+  const l: string[] = [];
+  if (agent === "copilot")
+    l.push("- You are reviewing the commits attached below as a diff (`git diff origin/<base>...HEAD`), not the working tree: there is nothing uncommitted to find by running your own `git diff`.");
+  if (agent === "antigravity" && platform === "win32")
+    l.push("- Don't use your terminal/command tool here: on Windows every command is denied automatically (headless, nobody to approve). Review with your file-reading tools (view_file, grep_search, list_dir) and the attached diff only.");
+  return l.length ? `\n\n## Review notes (from orq)\n${l.join("\n")}\n` : "";
 }
 
 /** The commit message an agent proposed (`Commit: ...` line in its answer), else the fallback. */
@@ -236,6 +249,8 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
   },
   copilot: {
     // Second opinion, always read only: git reads allowed, anything else denied by -p without asking.
+    // -p takes the prompt as one argument, not a file or stdin (copilot --help: stdin is only --decision context):
+    // on Windows it goes through cmd.exe as copilot.cmd, so argvTooBig guards at that shim's own, smaller limit.
     run: `copilot --session-id={session} ${COPILOT}`, resume: `copilot --resume={session} ${COPILOT}`,
     readonly: "", write: false, session: "uuid",
   },
@@ -263,6 +278,16 @@ export function onPath(bin: string): boolean {
   if (/[\\/]/.test(bin)) return existsSync(bin);
   const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
   return (process.env.PATH ?? "").split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, bin + e))));
+}
+
+/** The PATHEXT extension `bin` resolves to on PATH (e.g. ".CMD"), or undefined when none matches. Windows only: a
+ * .cmd/.bat shim runs through cmd.exe, whose command line is far smaller than a native .exe's. */
+export function resolvedExt(bin: string): string | undefined {
+  if (process.platform !== "win32" || /[\\/]/.test(bin)) return undefined;
+  const exts = (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";");
+  for (const d of (process.env.PATH ?? "").split(delimiter)) if (d)
+    for (const e of exts) if (existsSync(join(d, bin + e))) return e;
+  return undefined;
 }
 
 /** Why `name` can't start here (its CLI doesn't resolve on the PATH the child inherits), or undefined when it can. */
@@ -439,7 +464,7 @@ export const FORMATS: Record<string, Format> = {
       if (wasDenied && !answer.trim()) answer = text.trim();
       if (wasDenied) {
         answer += `${answer ? "\n\n" : ""}## Denied commands\n` +
-          "agy denied commands outside its allowlist (headless, nobody to approve). Retry with a different command, or add a glob rule such as command(/usr/bin/*) to agy's allowlist (~/.config/orq/agy-impl.json, see examples/agy-impl.json) -- usually that is the fix.\n" +
+          `agy denied commands outside its allowlist (headless, nobody to approve). Retry with a different command, or add a glob rule such as command(/usr/bin/*) to agy's allowlist (${join(configDir(), "agy-impl.json")}, see examples/agy-impl.json) -- usually that is the fix.\n` +
           (denied.length ? denied.map((d) => `- ${d}`).join("\n") : acts.map((a: Obj) => `- ${a.action ?? "command"} (${a.display_name ?? "?"})`).join("\n")) + "\n";
       }
       if (errs.length) answer += (answer ? "\n" : "") + errs.join("\n") + "\n";

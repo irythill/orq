@@ -9,6 +9,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ### Adicionado
 - Rótulos opcionais `agents.<nome>.display_name` aparecem no board do terminal, no painel web, nas tabelas de `orq stats` e nos títulos dos filhos no herdr/tmux. O JSON e as chaves internas mantêm os IDs dos agentes.
 
+### Corrigido
+- Review entre vendors no Windows: a checagem de tamanho de prompt do `orq agent` agora recusa uma execução do copilot em ~8191 caracteres, o que o `cmd.exe` aceita para o shim `.cmd` dele, não os ~32 KB de um `.exe` nativo, com o motivo no erro. O prompt de uma review diz ao copilot que ele está revisando o diff commitado (`origin/<base>...HEAD`), não a working tree, e diz ao Antigravity no Windows para não usar o terminal/a ferramenta de comando (negada de qualquer forma lá) e usar as ferramentas de leitura de arquivo e o diff anexado. A dica do agy-impl.json agora aponta para o diretório de config real (`%APPDATA%\orq` no Windows).
+
 ## [0.30.1] — 2026-12-16
 
 ### Corrigido

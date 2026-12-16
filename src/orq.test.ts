@@ -2308,6 +2308,12 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
+  // copilot is a .cmd shim on Windows (no --prompt-file or stdin-as-prompt option): its own cmd.exe caps at ~8191
+  // chars, well under the ~32 KB a native .exe gets — `ext` makes this testable without a real Windows PATH.
+  assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".CMD")!, /8191/);
+  assert.equal(argvTooBig(["copilot", "x".repeat(4000)], "win32", ".CMD"), undefined);
+  assert.equal(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".EXE"), undefined); // a native .exe: the ~32 KB limit applies
+  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {
@@ -4595,6 +4601,24 @@ test("watchdog: no throwaway worktree outside git, review tools that ignore prom
   const ag = { tool: { vendor: "v2", roles: ["watchdog"], run: "tool --markdown" }, chat: { vendor: "v3", roles: ["watchdog"], run: "chat {prompt_text}" } };
   const r = pickAgent({ cfg: { agents: ag }, role: "watchdog", level: "simple", implVendor: "v1", exclude: new Set(), stats: [], quota: {}, blocks: new Set(), recent: [] });
   assert.deepEqual(r.cands.map((c) => c.agent), ["chat"]);
+});
+
+test("agents: review notes steer copilot off the working tree and keep agy off the terminal on Windows", async () => {
+  const { reviewVendorNote, resolvedExt } = await import("./agents.js");
+  assert.match(reviewVendorNote("copilot"), /## Review notes.*\n- You are reviewing the commits.*origin\/<base>\.\.\.HEAD/s);
+  assert.match(reviewVendorNote("copilot", "win32"), /origin\/<base>\.\.\.HEAD/); // platform-independent
+  assert.equal(reviewVendorNote("antigravity", "linux"), ""); // agy's terminal is only auto-denied on Windows
+  assert.match(reviewVendorNote("antigravity", "win32"), /## Review notes.*\n- Don't use your terminal/s);
+  assert.equal(reviewVendorNote("claude"), ""); // no note for vendors that don't need one
+  // resolvedExt resolves PATHEXT only on a real Windows platform: off it (this test's actual platform), it's always
+  // undefined, even with a matching shim on PATH — argvTooBig's own "win32" tests inject the extension instead.
+  if (process.platform !== "win32") {
+    const dir = mkdtempSync(join(tmpdir(), "orq-ext-"));
+    writeFileSync(join(dir, "copilot.cmd"), "");
+    const path = process.env.PATH;
+    process.env.PATH = dir;
+    try { assert.equal(resolvedExt("copilot"), undefined); } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
+  }
 });
 
 test("gate and orq rounds count rounds the same way (all .rounds-* files and fix-<n>)", async () => {
