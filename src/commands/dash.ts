@@ -217,7 +217,7 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
-      top.append(el('span','dot'),el('b','',a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
+      top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
       const foot=el('div','foot'),secs=el('span','',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
@@ -234,7 +234,7 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
     const d=el('details','ended');d.open=endedOpen;d.addEventListener('toggle',()=>{endedOpen=d.open});
     d.append(el('summary','muted',ended.length+' ended in the last 24h'));
     for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
-      r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+shortWorkspace(a.workspace)+' · '+(a.agent||'?')+' · '),
+      r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
         el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
     c.append(d)}}
 
@@ -265,7 +265,7 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
   table.append(head);
   for(const x of rows){
     const r=el('tr'),cols=scoreCols(x.role);
-    r.append(el('td','',x.role),el('td','trunc',x.agent,x.agent),el('td','trunc',x.model,x.model),el('td','',String(x.n)),
+    r.append(el('td','',x.role),el('td','trunc',x.display||x.agent,x.agent),el('td','trunc',x.model,x.model),el('td','',String(x.n)),
       el('td','',!cols.rounds||x.rounds==null?'—':String(x.rounds)),el('td','',x.ok+'%'));
     const apprCell=el('td');
     if(!cols.approved||x.approved==null)apprCell.append(el('span','muted','—'));

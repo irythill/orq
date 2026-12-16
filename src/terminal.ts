@@ -33,8 +33,14 @@ function herdr(args: string[]): Obj {
 
 export interface Launch { group: string; title: string; dir: string; argv: string[]; id: string; keep: boolean }
 
+/** Remove terminal control characters and bound user supplied pane/window titles. */
+export function terminalTitle(title: string): string {
+  return title.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").slice(0, 80).trim();
+}
+
 /** Start `argv` on the host; returns where it runs (pane id, tmux pane, or pid:<n>). */
 export function launch(host: Host, l: Launch): string {
+  const title = l.title;
   const line = l.argv.map(shq).join(" ");
   if (host === "herdr") {
     if (spawnSync("herdr", ["status", "server"], { stdio: "ignore" }).status !== 0)
@@ -44,17 +50,17 @@ export function launch(host: Host, l: Launch): string {
     let r: Obj;
     if (!w) {
       r = herdr(["workspace", "create", "--cwd", l.dir, "--label", l.group, "--no-focus"]).result as Obj;
-      spawnSync("herdr", ["tab", "rename", String((r?.tab as Obj)?.tab_id), l.title], { stdio: "ignore" });
-    } else r = herdr(["tab", "create", "--workspace", w, "--cwd", l.dir, "--label", l.title, "--no-focus"]).result as Obj;
+      spawnSync("herdr", ["tab", "rename", String((r?.tab as Obj)?.tab_id), title], { stdio: "ignore" });
+    } else r = herdr(["tab", "create", "--workspace", w, "--cwd", l.dir, "--label", title, "--no-focus"]).result as Obj;
     const pane = (r?.root_pane as Obj)?.pane_id as string | undefined;
     if (!pane) throw new Error(m("herdr returned no pane", "o herdr não devolveu um pane"));
-    spawnSync("herdr", ["pane", "rename", pane, l.title], { stdio: "ignore" });
+    spawnSync("herdr", ["pane", "rename", pane, title], { stdio: "ignore" });
     herdr(["pane", "run", pane, line]);
     return pane;
   }
   if (host === "tmux") {
     const cmd = l.keep ? `${line}; exec "\${SHELL:-sh}"` : line;
-    const r = spawnSync("tmux", ["new-window", "-d", "-P", "-F", "#{pane_id}", "-n", l.title, "-c", l.dir, cmd], { encoding: "utf8" });
+    const r = spawnSync("tmux", ["new-window", "-d", "-P", "-F", "#{pane_id}", "-n", title, "-c", l.dir, cmd], { encoding: "utf8" });
     if (r.status !== 0) throw new Error(`tmux new-window: ${(r.stderr || "").trim()}`);
     return `tmux:${r.stdout.trim()}`;
   }

@@ -34,6 +34,7 @@ Complete, commented example: [`examples/irythill/config.toml`](../examples/iryth
 [agents.codex]
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
+display_name = "The Builder"              # optional label shown in board, dash, stats and child terminal titles
 quota  = ["codex"]                       # name in agent-quota's output
 max_parallel = 3                         # at most 3 live children of this agent at once, across every workspace; over the limit, `orq pick` holds it for another candidate (or exits 3)
 [agents.codex.accounts.codex]
@@ -114,6 +115,11 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+`display_name` sets the label for agent rows in `orq board`, `orq dash` and `orq stats`. Those rows use the agent ID by
+default. Routing, picks, blocks, claims, stats grouping, file names and JSON identity fields still use the ID. For a
+child terminal title, orq adds a configured label before the task title, strips control characters and caps the result
+at 80 characters. Without a name, orq uses the task title as provided.
 
 ## Optional task classifier
 

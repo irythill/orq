@@ -14,6 +14,7 @@ Se a tela não puder ser lida, essa checagem só avisa; ela não encerra a execu
 | `orq verify ...` (`herdr-verify`) | Testes relacionados ao diff (qualquer runner: [`repos.<repo>.test`](configuration.md#testes-orq-verify-orq-baseline)), em fila e com limite de memória; falhas que também falham na base contam como pré-existentes. Um script simples, com um único comando `node --test`, usa o preset Node; scripts que encadeiam um build ou usam caminhos de teste em `dist/` ou `build/` rodam `npm test` para toda a suíte. Erro ao carregar um arquivo sempre falha (`reason=load-error`, `load-error=<arquivos>` no `.done`), mesmo que também falhe na base; um relatório da suíte toda com zero testes também falha (uma execução de testes relacionados sem nenhum passa) (`reason=no-tests`) |
 | `orq board` (`herdr-board`) | Painel ao vivo: fila, agentes, conductors, cota, bloqueios, placar. Agentes encerrados há mais que [`ui.board_retention_hours`](configuration.md) (padrão 24h) são omitidos dos snapshots; agentes rodando/ociosos permanecem independentemente da idade. `--line` mostra a fila de testes de toda a máquina, os agentes em execução e a cota em cache. Com `-w`, conta os agentes em execução nos workspaces indicados |
 | `orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]` | Painel web local somente leitura para fila de testes, agentes, cota, CI e placar de sete dias. Padrão: `127.0.0.1:4747`; binds fora do loopback exibem um aviso. |
+| `orq stats [-w <workspace>] [--days N] [--json] [--second-reviewer] [--underclass]` | Placar por agente e modelo. |
 | `orq conductor [agente] [conta|-] [modelo] [-r <id>]` (`herdr-conductor`) | Abre o conductor configurado no terminal atual com as instruções, conta e modelo; `-r` retoma uma sessão |
 | `orq up [<workspace>] [agente] [conta\|-] [modelo]` | Abre ou reconecta a uma sessão de conductor no tmux. O prefixo seguido de `w` escolhe uma janela da sessão. O prefixo seguido de `.` abre a resposta do agente atual ou lista as respostas recentes do workspace. `--print` mostra os comandos tmux |
 | `orq claim` (`herdr-claim`) | Dono de cada issue entre os conductors |
@@ -34,6 +35,9 @@ Se a tela não puder ser lida, essa checagem só avisa; ela não encerra a execu
 | `orq-config` · `orq-pick` · `orq-stats` · `orq-block` | Configuração, escolha de agente, placar, bloqueios manuais |
 | `orq-lang` | Mostra ou troca o idioma das mensagens do orq (en/pt) |
 | `orq-set <seção> <chave> <valor>` | Grava um valor na sua config do orq (ex.: `orq-set ui theme lcd`) |
+
+As linhas de agentes de `orq board`, `orq dash` e `orq stats` usam `agents.<nome>.display_name` quando configurado.
+O JSON mantém os IDs dos agentes e pode incluir o campo separado `display`.
 
 Com `[policy.review] design = "suggest"`, `orq rounds <ID>` e `orq stats` mostram métricas de design por revisor e
 modelo: achados por revisão e por 100 linhas alteradas, taxas de aceitação e invalidade, adição/remoção de abstrações e
