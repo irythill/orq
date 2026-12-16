@@ -34,6 +34,7 @@ Complete, commented example: [`examples/irythill/config.toml`](../examples/iryth
 [agents.codex]
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
+display_name = "The Builder"              # optional label shown in the dashboard, stats and child terminal titles
 quota  = ["codex"]                       # name in agent-quota's output
 max_parallel = 3                         # at most 3 live children of this agent at once, across every workspace; over the limit, `orq pick` holds it for another candidate (or exits 3)
 [agents.codex.accounts.codex]
@@ -114,6 +115,10 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalty for an account running out (pace vs reset, against the pick limit); 0 = off
 shared   = 1.50                          # an account shared with the conductors counts its usage × this
 ```
+
+`display_name` is presentation only. It defaults to the configured agent ID and never changes routing, picks, blocks,
+claims, stats keys, file names or JSON identity fields. The dashboard and `orq stats` keep the ID in their data; terminal
+titles strip control characters and are limited to 80 characters.
 
 ## Optional task classifier
 

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { argvModel, tokenize } from "./agents.js";
+import { agentDisplayName, argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
 import { collectRounds, designReviewRecords, fronts, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
@@ -25,7 +25,7 @@ export interface Run {
   design?: DesignReview;
 }
 export interface Row {
-  role: string; agent: string; model: string; n: number; ok: number; approved: number | null; n_appr: number;
+  role: string; agent: string; display?: string; model: string; n: number; ok: number; approved: number | null; n_appr: number;
   min: number | null; new: number | null; tot: number | null; wtok: number | null;
   loop?: number | null; n_loop?: number; halluc?: number | null; n_halluc?: number; // % of the runs that could be judged
   rounds?: number | null; // median of the runs' front round count (absent/null: no front data on disk)
@@ -405,7 +405,8 @@ export function rows(runs: Run[], cfg: Obj = DEFAULTS): Row[] {
     const rnd = rs.filter((r) => r.rounds !== undefined).map((r) => r.rounds!);
     const designRows = rs.filter((r) => r.role === "review" && r.design).map((r) => ({ ...r.design!, agent, model }));
     const design = summarizeDesignReviews(designRows)[0];
-    return { role, agent, model, n: rs.length, ok: Math.round(100 * rs.filter((r) => r.ok).length / rs.length),
+    const display = agentDisplayName(cfg, agent);
+    return { role, agent, ...(display !== agent ? { display } : {}), model, n: rs.length, ok: Math.round(100 * rs.filter((r) => r.ok).length / rs.length),
       approved: appr.length ? Math.round(100 * appr.filter(Boolean).length / appr.length) : null, n_appr: appr.length,
       min: rs.some((r) => r.timed) ? Math.round(median(rs.filter((r) => r.timed).map((r) => r.secs)) / 6) / 10 : null,
       new: withTok.length ? Math.floor(median(withTok.map((r) => r.new))) : null,

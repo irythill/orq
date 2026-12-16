@@ -15,7 +15,8 @@ import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./comm
 import { setTomlString } from "./toml-set.js";
 import { parsePlan } from "./plan.js";
 import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
@@ -29,6 +30,14 @@ import type { Snapshot } from "./commands/board.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
+
+test("agent display names fall back to IDs and remain separate from IDs", () => {
+  assert.equal(agentDisplayName({}, "codex"), "codex");
+  assert.equal(agentDisplayName({ agents: { codex: { display_name: "  Builder  " } } }, "codex"), "Builder");
+  assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
+  assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
+  assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
@@ -50,7 +59,7 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 });
 
 test("dash serves read-only routes with a loopback Host guard", async (t) => {
-  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [{ role: "impl", agent: "a", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
+  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [{ agent: "codex", display: "Builder" }], scoreboard: [{ role: "impl", agent: "a", display: "Builder", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
   const server = createDashServer({ getBoard: async () => board, getStats: async () => board.scoreboard });
   try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
@@ -62,8 +71,10 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.match(await page.text(), /id="scoreboard"/);
     const response = await fetch(`${base}/api/board`);
     assert.equal(response.status, 200);
-    const json = await response.json() as { queue: { waiters: unknown[] }; scoreboard: { role: string }[]; marker: string };
+    const json = await response.json() as { queue: { waiters: unknown[] }; agents: { agent: string; display: string }[]; scoreboard: { role: string; agent: string; display: string }[]; marker: string };
     assert.deepEqual(json.queue.waiters, []);
+    assert.deepEqual(json.agents[0], { agent: "codex", display: "Builder" });
+    assert.deepEqual([json.scoreboard[0].agent, json.scoreboard[0].display], ["a", "Builder"]);
     assert.equal(json.scoreboard[0].role, "impl");
     assert.equal(json.marker, "api_key=[redacted]");
     assert.equal((await fetch(`${base}/api/stats`)).status, 200);
@@ -5508,6 +5519,9 @@ test("stats: agent and model always named; screen runs time to the first turn (#
     const a = rs.find((r) => r.name === "impl-a")!;
     assert.ok(a.secs >= 110 && a.secs <= 130, `${a.secs}`); // the first turn, not the next day's
     assert.equal(rows(rs)[0].min, 2);
+    assert.equal(rows(rs)[0].agent, "codex");
+    assert.equal(rows(rs)[0].display, undefined);
+    assert.equal(rows(rs, { agents: { codex: { display_name: "Builder" } } })[0].display, "Builder");
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 

@@ -242,6 +242,12 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
 };
 export const ALIASES: Record<string, string> = { agy: "antigravity" };
 
+/** The user-facing label for an agent; agent IDs remain the identity used by the rest of the system. */
+export function agentDisplayName(cfg: Obj, name: string): string {
+  const value = (((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {}).display_name;
+  return typeof value === "string" && value.trim() ? value.trim() : name;
+}
+
 /** The definition of `name`: built-in defaults, then [agents.<name>] from the config. */
 export function agentDef(cfg: Obj, name: string): AgentDef {
   const user = ((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {};

@@ -10,7 +10,7 @@ import { collectCi, collectedAt, type CiEntry, loadCache as loadCiCache } from "
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m, setLang } from "../i18n.js";
-import { argvModel } from "../agents.js";
+import { agentDisplayName, argvModel } from "../agents.js";
 import { alive, status as lockStatus } from "../lock.js";
 import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
@@ -33,7 +33,7 @@ type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
 export interface Agent {
-  unit: string; title: string; agent: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
+  unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
   meter?: { turns: number; tokens?: number; context?: number }; warning?: string;
@@ -418,7 +418,7 @@ let sb: { at: number; ws: string; rows: Row[] } | undefined;
 function scoreboard(ws: string, now: number): Row[] {
   if (!sb || sb.ws !== ws || now - sb.at > 60_000) {
     let r: Row[] = [];
-    try { r = rows(collectRuns(ws, 7)); } catch { /* unreadable history */ }
+    try { r = rows(collectRuns(ws, 7), loadConfig(ws).cfg); } catch { /* unreadable history */ }
     sb = { at: now, ws, rows: r };
   }
   return sb.rows;
@@ -426,6 +426,12 @@ function scoreboard(ws: string, now: number): Row[] {
 
 export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> {
   const now = Date.now(), q = lockStatus("verify");
+  const configs = new Map<string, Obj>();
+  const configFor = (workspace?: string) => {
+    const key = workspace ?? "";
+    if (!configs.has(key)) configs.set(key, workspace ? loadConfig(workspace).cfg : loadConfig().cfg);
+    return configs.get(key)!;
+  };
   const folders = frontFolders(wss);
   const plans = folders.flatMap(({ workspace, name }) => {
     const file = join(workspace, ".orquestra", name, "plan.md");
@@ -436,7 +442,9 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
-    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now),
+    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
+      const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
+    }),
     conductors: owners, plans, fronts, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
