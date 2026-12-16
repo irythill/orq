@@ -9,7 +9,7 @@ import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js"
 import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
@@ -307,7 +307,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     if (r.status !== 0) { console.error(m(`could not build the diff ${range}`, `não consegui gerar o diff ${range}`)); return 2; }
     writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
   }
-  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net), note = stepInNote(steps);
+  const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net);
+  const note = stepInNote(steps) + (reviewRun && base ? reviewVendorNote(a) : "");
   if (inc.length || note) {
     let text = readFileSync(P, "utf8") + note;
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
@@ -909,11 +910,18 @@ export const spawnFailText = (j: Pick<Job, "agent" | "argv">, e: NodeJS.ErrnoExc
   (e.code === "E2BIG" ? "The prompt (with its -i attachments) is too big to pass as an argument: attach less (e.g. the round's diff only) and let the agent read the rest with git.\n"
     : e.code === "ENOENT" ? `Command not found: ${j.argv[0]}. Is it installed for the current PATH (and Node version)?\n` : "");
 
-/** Largest command line the OS takes: Linux caps each argument (MAX_ARG_STRLEN, 128 KiB), Windows the whole line. */
-export function argvTooBig(argv: string[], platform = process.platform): string | undefined {
+/** Largest command line the OS takes: Linux caps each argument (MAX_ARG_STRLEN, 128 KiB); Windows the whole line, but
+ * a .cmd/.bat shim (most npm-installed CLIs, including copilot) runs through cmd.exe, whose own line is ~8191 chars,
+ * not the ~32 KB a native .exe gets. `ext` is the PATHEXT extension `argv[0]` resolves to (undefined off Windows or
+ * when it can't be resolved): injectable so tests don't need a real Windows PATH. */
+export function argvTooBig(argv: string[], platform = process.platform, ext = resolvedExt(argv[0])): string | undefined {
   const kb = (n: number) => `${Math.round(n / 1024)} KB`;
   if (platform === "win32") {
     const n = argv.reduce((s, a) => s + a.length + 3, 0);
+    if (/\.(cmd|bat)$/i.test(ext ?? "")) return n > 8_191
+      ? m(`the command line is ${n} characters (${argv[0]} is a .cmd/.bat shim, run through cmd.exe, which takes only ~8191)`,
+          `a linha de comando tem ${n} caracteres (${argv[0]} é um shim .cmd/.bat, executado via cmd.exe, que aceita só ~8191)`)
+      : undefined;
     return n > 32_000 ? m(`the command line is ${kb(n)} (Windows takes ~32 KB)`, `a linha de comando tem ${kb(n)} (o Windows aceita ~32 KB)`) : undefined;
   }
   const big = Math.max(0, ...argv.map((a) => Buffer.byteLength(a)));
