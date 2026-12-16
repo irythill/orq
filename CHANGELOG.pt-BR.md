@@ -7,7 +7,7 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ## [Unreleased]
 
 ### Adicionado
-- Rótulos opcionais `[agents.<nome>].display_name` aparecem nas linhas de agentes do dashboard, nas tabelas de `orq stats` e nos títulos dos filhos no herdr/tmux. Os IDs continuam como identidade no JSON e nas chaves internas.
+- Rótulos opcionais `agents.<nome>.display_name` aparecem no board do terminal, no painel web, nas tabelas de `orq stats` e nos títulos dos filhos no herdr/tmux. O JSON e as chaves internas mantêm os IDs dos agentes.
 
 ## [0.30.1] — 2026-12-16
 

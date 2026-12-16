@@ -531,8 +531,9 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   const old = (a: Agent) => a.state !== "running" && a.state !== "idle" && a.age > hideH * 3600;
   const shownAgents = s.agents.filter((a) => !old(a)), hidden = s.agents.length - shownAgents.length;
   shownAgents.forEach((a, i) => {
+    const agentLabel = fit(a.display ?? a.agent, 11);
     const n = `${c.mut}${String(i + 1).padStart(2, "0")}${c.r}`, who = `${c.ink}${fit(a.issue, 9)}${c.r} ${c.ink2}${fit(a.label, 22)}${c.r} `
-      + `${c.ink}${fit(a.agent, 11)}${c.r} ${c.mut}${fit(a.model ?? m("default", "padrão"), 17)}${c.r} ${c.ink}${(a.state === "died" ? "?" : dur(a.secs)).padEnd(7)}${c.r}`; // died: when it stopped is unknown
+      + `${c.ink}${agentLabel}${c.r} ${c.mut}${fit(a.model ?? m("default", "padrão"), 17)}${c.r} ${c.ink}${(a.state === "died" ? "?" : dur(a.secs)).padEnd(7)}${c.r}`; // died: when it stopped is unknown
     if (a.state === "running" || a.state === "idle") {
       const pct = a.cap && a.mem ? Math.round(100 * a.mem / a.cap) : 0, used = 1 + 2 + 2 + 10 + 23 + 12 + 17 + 1 + 8 + 6 + 1 + 7 + 1;
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
@@ -543,7 +544,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);
     } else if (a.state === "died")
       out.push(` ${c.err}●${c.r} ${n}  ${who} ${c.err}${m("runner gone without finishing", "runner sumiu sem terminar")}${c.r}`);
-    else out.push(` ${a.state === "ok" ? c.ok : c.err}${a.state === "ok" ? "✓" : "✗"}${c.r} ${n}  ${c.mut}${a.issue.padEnd(9).slice(0, 9)} ${fit(a.label, 22)} ${fit(a.agent, 11)} ${fit(a.model ?? m("default", "padrão"), 17)} ${dur(a.secs).padEnd(7)} ${a.state}${a.reason ? ` ${a.reason}` : ""}${a.rc === undefined ? " rc=?" : a.rc ? ` rc=${a.rc}` : ""}${a.meter ? `  ${meterText(a.meter)}` : ""}${a.warning ? ` ⚠` : ""}${c.r}`);
+    else out.push(` ${a.state === "ok" ? c.ok : c.err}${a.state === "ok" ? "✓" : "✗"}${c.r} ${n}  ${c.mut}${a.issue.padEnd(9).slice(0, 9)} ${fit(a.label, 22)} ${agentLabel} ${fit(a.model ?? m("default", "padrão"), 17)} ${dur(a.secs).padEnd(7)} ${a.state}${a.reason ? ` ${a.reason}` : ""}${a.rc === undefined ? " rc=?" : a.rc ? ` rc=${a.rc}` : ""}${a.meter ? `  ${meterText(a.meter)}` : ""}${a.warning ? ` ⚠` : ""}${c.r}`);
   });
   if (!shownAgents.length) out.push(` ${c.mut}${m("none", "nenhum")}${c.r}`);
   if (hidden) out.push(` ${c.mut}${m(`+${hidden} older finished hidden`, `+${hidden} antigos finalizados ocultos`)}${c.r}`);
@@ -606,7 +607,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   const top = [...s.scoreboard].sort((a, b) => b.n - a.n).slice(0, 8);
   if (top.length) out.push(` ${c.mut}${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(12)} ${m("model", "modelo").padEnd(20)} ${"n".padStart(4)} ${"ok%".padStart(5)} ${m("approved%", "aprov%").padStart(10)} ${"min".padStart(6)}${c.r}`);
   for (const x of top)
-    out.push(` ${c.ink2}${x.role.padEnd(7)}${c.r} ${c.ink}${fit(x.agent, 12)}${c.r} ${c.mut}${fit(x.model, 20)}${c.r} ${c.ink}${String(x.n).padStart(4)} ${String(x.ok).padStart(5)} ${(x.approved === null ? "-" : `${x.approved}%`).padStart(10)} ${String(x.min ?? "-").padStart(6)}${c.r}`);
+    out.push(` ${c.ink2}${x.role.padEnd(7)}${c.r} ${c.ink}${fit(x.display ?? x.agent, 12)}${c.r} ${c.mut}${fit(x.model, 20)}${c.r} ${c.ink}${String(x.n).padStart(4)} ${String(x.ok).padStart(5)} ${(x.approved === null ? "-" : `${x.approved}%`).padStart(10)} ${String(x.min ?? "-").padStart(6)}${c.r}`);
   if (!top.length) out.push(` ${c.mut}${m("no runs yet", "nenhuma execução ainda")}${c.r}`);
 
   out.push("", `${c.rul}${"─".repeat(W - 2)}${c.r}`, ` ${c.mut}${m("q quit · r quota · l language · t theme", "q sai · r cota · l idioma · t tema")}${c.r}`);

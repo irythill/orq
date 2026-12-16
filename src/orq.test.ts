@@ -14,7 +14,7 @@ import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { parsePlan } from "./plan.js";
-import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
+import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
@@ -37,6 +37,15 @@ test("agent display names fall back to IDs and remain separate from IDs", () => 
   assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
   assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
   assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
+
+test("agent child title keeps the task title by default and sanitizes a configured label", () => {
+  const title = "GH-288 review";
+  const longTitle = title.repeat(10);
+  assert.equal(childTerminalTitle({}, "reviewer", longTitle), longTitle);
+  const cfg = { agents: { reviewer: { display_name: "Rev\u0007iewer" } } };
+  assert.equal(childTerminalTitle(cfg, "reviewer", title), `Reviewer · ${title}`);
+  assert.equal(childTerminalTitle(cfg, "reviewer", longTitle).length, 80);
 });
 
 function sandbox() {
@@ -3101,6 +3110,57 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
     "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed", "PLANS", "api", "choose response shape"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
   const pt = spawnSync(process.execPath, [CLI, "board", "--once", "-w", ws], { env: { ...env, ORQ_LANG: "pt" }, encoding: "utf8" });
   assert.ok(pt.stdout.includes("fila de testes"), pt.stdout);
+});
+
+test("board: snapshot resolves display names from config and the terminal renders them", async (t) => {
+  const { snapshot, render } = await import("./commands/board.js");
+  const { markCollected } = await import("./ci.js");
+  const { root, env } = sandbox();
+  const config = join(root, "config.toml"), primary = join(root, "primary"), secondary = join(root, "secondary");
+  const registry = join(env.XDG_STATE_HOME, "orq", "agents"), quota = join(env.XDG_STATE_HOME, "orq", "board", "quota.txt");
+  const saved = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, ORQ_CONFIG: process.env.ORQ_CONFIG };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  process.env.ORQ_CONFIG = config;
+  writeFileSync(config, '[agents.codex]\ndisplay_name = "Builder"\n');
+  writeAtomic(join(secondary, ".orq", "workspace.toml"), '[agents.codex]\ndisplay_name = "Reviewer"\n');
+  writeAtomic(quota, "\n");
+  const now = Date.now(), at = new Date(now - 60_000).toISOString();
+  for (const workspace of [primary, secondary]) markCollected(workspace, now);
+
+  const record = (workspace: string, label: string, agent: string, state: "running" | "ok" | "died") => {
+    const prefix = join(workspace, ".orquestra", "GH-288", label), model = `${agent}-model`;
+    writeAtomic(join(registry, `${label}.json`), JSON.stringify({ prefix, agent, model, at,
+      pid: state === "running" ? process.pid : 0, ...(state === "ok" ? { status: "ok", rc: 0 } : {}) }));
+    if (state === "ok") {
+      writeAtomic(`${prefix}.run.sh`, `${agent} -m ${model}\n`);
+      writeFileSync(`${prefix}.done`, "status=ok rc=0\n");
+      writeFileSync(`${prefix}.out.md`, "Done\n");
+    }
+  };
+  record(primary, "impl-live", "codex", "running");
+  record(primary, "impl-done", "codex", "ok");
+  record(primary, "impl-default", "claude", "ok");
+  record(secondary, "review-gone", "codex", "died");
+
+  const board = await snapshot([primary, secondary]);
+  const agents = new Map(board.agents.map((a) => [a.label, [a.agent, a.display]]));
+  assert.deepEqual(agents.get("impl-live"), ["codex", "Builder"]);
+  assert.deepEqual(agents.get("impl-default"), ["claude", undefined]);
+  assert.deepEqual(agents.get("review-gone"), ["codex", "Reviewer"]);
+
+  const output = render(board, "terminal", 100, "none").join("\n");
+  assert.match(output, /impl-live\s+Builder\s+codex-model/);
+  assert.match(output, /impl-done\s+Builder\s+codex-model/);
+  assert.match(output, /impl-default\s+claude\s+claude-model/);
+  assert.match(output, /review-gone\s+Reviewer\s+codex-model/);
+  assert.match(output, /^ impl\s+Builder\s+codex-model/m);
+  assert.match(output, /^ impl\s+claude\s+claude-model/m);
 });
 
 test("board: finished/dead rows older than the threshold fold into a count in the render, --json keeps them", async () => {

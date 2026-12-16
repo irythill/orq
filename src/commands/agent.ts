@@ -22,9 +22,8 @@ import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
-import { terminalTitle } from "../terminal.js";
 import { encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
-import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, typeInto } from "../terminal.js";
+import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 
@@ -434,11 +433,16 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   writeFileSync(`${O}.run.sh`, `#!/usr/bin/env bash\n# orq agent (generated; the run itself is \`orq agent --run ${O}.job.json\`) --unit=${unit} \n` +
     `cd ${shq(dir)}\n${Object.entries(env).map(([k, val]) => `${k}=${shq(val)} `).join("")}${cmd.map(shq).join(" ")}${job.stdin ? ` < ${shq(P)}` : ""}\n`);
   ackPrefix(O); // starting work on the issue again: its failure notices were seen
-  const displayTitle = agentDisplayName(cfg, a) === a ? t : terminalTitle(`${agentDisplayName(cfg, a)} · ${t}`);
-  const where = launch(host, { group: g || "agents", title: displayTitle, dir: repo, argv: [process.execPath, CLI, "agent", "--run", `${O}.job.json`], id: unit, keep: job.keep });
+  const where = launch(host, { group: g || "agents", title: childTerminalTitle(cfg, a, t), dir: repo, argv: [process.execPath, CLI, "agent", "--run", `${O}.job.json`], id: unit, keep: job.keep });
   writeFileSync(`${O}.pane`, `${where}\n`);
   console.log(`[orq agent] ${t} → ${where}${tui ? " (TUI)" : ""}`);
   return 0;
+}
+
+/** Add the configured agent label to the child pane or window title, preserving the task title by default. */
+export function childTerminalTitle(cfg: Obj, agent: string, title: string): string {
+  const display = agentDisplayName(cfg, agent);
+  return display === agent ? title : terminalTitle(`${display} · ${title}`);
 }
 
 /** The role of a run without --role, from its prefix name (as orq stats reads it), then -R (fix) and -r (review). */
