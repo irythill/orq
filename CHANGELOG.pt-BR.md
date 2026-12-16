@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.30.1] — 2026-12-16
+
 ### Corrigido
 - `orq board --json` omite registros de agentes encerrados além de `ui.board_retention_hours` (padrão 24h), mantendo agentes antigos ainda em execução. `orq gc` lista e remove registros encerrados antigos e suas linhas de CPU sem tocar nos arquivos do histórico das execuções.
 
