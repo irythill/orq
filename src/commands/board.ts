@@ -28,7 +28,7 @@ import { setValue } from "./set.js";
 export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
-const QTTL = 300_000, HIDE_H = 6; // finished/dead rows older than ui.board_hide_hours (default 6) are folded into a count
+const QTTL = 300_000, HIDE_H = 6, RETENTION_H = 24;
 type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
@@ -197,9 +197,21 @@ function idleMinutes(): number {
   return v > 0 ? v : IDLE_MIN;
 }
 
+/** Whether an ended registry row is still inside the board retention window. */
+export function endedAgentRetained(at: number, end: number | undefined, now: number, hours: number): boolean {
+  return now - (end ?? at) <= hours * 3_600_000;
+}
+
+/** The configured age after which ended agent rows leave board snapshots. */
+export function retentionHours(): number {
+  const v = Number(getPath(loadConfig().cfg, "ui.board_retention_hours") ?? RETENTION_H);
+  return Number.isFinite(v) && v > 0 ? v : RETENTION_H;
+}
+
 function agents(table: Table | undefined, now: number, workspaces?: string[]): Agent[] {
   const d = join(stateDir(), "agents"), out: Agent[] = [], running = new Set<string>(), cpu: CpuBase = (() => { try { return JSON.parse(read(cpuFile())) as CpuBase; } catch { return {}; } })();
   let idleMin: number | undefined, files: string[] = [];
+  const retainHours = retentionHours();
   try { files = readdirSync(d).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
   const runs: [string, Record<string, unknown>][] = [], starts = new Map<string, number[]>();
   for (const f of files) {
@@ -214,8 +226,11 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
   for (const [f, s] of runs) {
     const pid = Number(s.pid), at = Date.parse(String(s.at));
     const prefix = String(s.prefix ?? "");
-    let end = s.end ? Date.parse(String(s.end)) : undefined;
-    let st: Agent["state"] = s.status === "ok" && killedRc(Number(s.rc)) ? "killed" : s.status === "ok" || s.status === "fail" || s.status === "killed" ? s.status : alive(pid) ? "running" : "died";
+    const parsedEnd = s.end ? Date.parse(String(s.end)) : undefined;
+    let end = parsedEnd !== undefined && Number.isFinite(parsedEnd) ? parsedEnd : undefined;
+    let st: Agent["state"] = s.status === "ok" && killedRc(Number(s.rc)) ? "killed"
+      : s.status === "ok" || s.status === "fail" || s.status === "killed" ? s.status
+        : alive(pid) ? "running" : "died";
     if (st === "running" || st === "died") {
       const ended = endedRun(prefix, at, Math.min(...(starts.get(prefix) ?? []).filter((t) => t > at)), st === "died", notices ??= readLog());
       if (ended) {
@@ -243,6 +258,7 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
       }
       a.activity = activity(tail(`${prefix}.log`))?.replace(/\s+/g, " ").replace(homedir(), "~").slice(0, 60);
     }
+    if (st !== "running" && st !== "idle" && !endedAgentRetained(at, end, now, retainHours)) continue;
     out.push(a);
   }
   if (table) { // keep baselines of units still running; the rest are done or gone

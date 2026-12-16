@@ -6,6 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.30.1] — 2026-12-16
+
+### Fixed
+- `orq board --json` omits ended agent registry rows past `ui.board_retention_hours` (default 24h), while retaining old running agents. `orq gc` reports and removes stale ended registry rows and matching CPU baselines without touching run history files.
+
 ## [0.30.0] — 2026-12-15
 
 ### Fixed

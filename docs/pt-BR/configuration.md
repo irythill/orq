@@ -79,6 +79,9 @@ issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Nom
 [gc]
 retention_days = 60                      # orq gc: uma pasta de issue sem claim, worktree ou agente ativo, intocada por esse número de dias, é arquivada (--yes)
 
+[ui]
+board_retention_hours = 24                # agentes encerrados mais antigos saem dos snapshots do board e podem ser removidos por `orq gc`; <= 0 ou inválido usa 24
+
 [policy]
 child_mcp = []                           # nomes de servidores MCP permitidos nos filhos; agentes embutidos desativam os demais configurados
 quota_week = 95                          # ≥ 95% of the week → agent out

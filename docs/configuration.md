@@ -79,6 +79,9 @@ issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Bra
 [gc]
 retention_days = 60                      # orq gc: an issue folder with no claim, worktree or live agent, untouched this many days, is archived (--yes)
 
+[ui]
+board_retention_hours = 24                # ended agents older than this leave board snapshots and are eligible for `orq gc`; values <= 0 or invalid use 24
+
 [policy]
 child_mcp = []                           # MCP server names children may use; built-in agents disable every other configured server
 quota_week = 95                          # ≥ 95% of the week → agent out
