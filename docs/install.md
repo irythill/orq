@@ -7,8 +7,9 @@
 `orq setup` shows what it found (git, terminal, how memory is capped, keyring, your shell), links orq's skills into
 `~/.claude/skills/` and each account folder in `claude-accounts` (a junction on Windows; never over a folder of
 yours), asks about your agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml` on Windows)
-and prepares the folder that groups your repos for the conductor: `.orquestra/`, the map `ORQ.md` and the
-`/issue` playbook in the conductor's format. It scans direct child folders for Git repos, fills the repo table with
+and prepares the folder that groups your repos for the conductor: the map `ORQ.md`, the launch instructions, and the
+`/issue` playbook in the chosen conductor's format (`CLAUDE.md` for Claude, `AGENTS.md` otherwise). It leaves the
+workspace root tidy: `.orquestra/` and `.worktrees/` are created only when first needed. It scans direct child folders for Git repos, fills the repo table with
 their branch and package scripts, and configures the file tracker (`orq issue`) by default. On later runs it keeps
 `ORQ.md` intact and appends rows for repos that are missing from the table. Pieces on their own: `orq setup --install`
 (no questions), `orq setup --workspace <folder> --conductor <agent>`. Inside Claude, **`/orq-setup`** does the same

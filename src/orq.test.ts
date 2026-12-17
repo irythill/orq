@@ -3493,6 +3493,29 @@ test("setup repos: detects direct Git children and fills and safely extends the 
   rmSync(root, { recursive: true, force: true });
 });
 
+test("setup repos template: every literal target fillWorkspaceTemplate replaces still exists in the template", async () => {
+  const { TABLE_HEAD } = await import("./setup-repos.js");
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8").replace(/\r\n/g, "\n");
+  for (const target of ["{{WORKSPACE}}", "{{NAME}}", TABLE_HEAD]) assert.ok(template.includes(target), target);
+});
+
+test("setup repos: a repo with no test script falls back to the runner guessed from its config files", async () => {
+  const { detectWorkspaceRepos } = await import("./setup-repos.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-setup-repos-cfg-"));
+  const repo = join(root, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-b", "main", repo]);
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: {} }));
+  writeFileSync(join(repo, "vitest.config.ts"), "");
+  assert.equal(detectWorkspaceRepos(root)[0].test, "vitest");
+  rmSync(join(repo, "vitest.config.ts"));
+  writeFileSync(join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\n");
+  assert.equal(detectWorkspaceRepos(root)[0].test, "pytest");
+  rmSync(join(repo, "pyproject.toml"));
+  assert.equal(detectWorkspaceRepos(root)[0].test, "—");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
   Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
@@ -3656,12 +3679,36 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   assert.equal(run("setup", "--workspace", ws, "--conductor", "codex").status, 0);
   assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:issue begin/);
   assert.match(readFileSync(join(ws, "ORQ.md"), "utf8"), new RegExp(`ws ecosystem \\(${ws.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\)`));
-  assert.match(readFileSync(join(ws, "CLAUDE.md"), "utf8"), /Read `ORQ.md`/);
+  assert.equal(existsSync(join(ws, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(ws, ".orquestra")), false);
+  assert.equal(existsSync(join(ws, ".worktrees")), false);
   assert.equal(run("config", "-w", ws, "get", "roles.conductor.agent").stdout.trim(), "codex");
   writeFileSync(join(ws, "CLAUDE.md"), "mine\n");
   assert.equal(run("setup", "--workspace", ws, "--conductor", "claude").status, 0);
   assert.equal(readFileSync(join(ws, "CLAUDE.md"), "utf8"), "mine\n"); // never overwritten
-  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")) && existsSync(join(ws, ".orquestra")));
+  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")));
+});
+
+test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
+  const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
+  mkdirSync(claude); mkdirSync(codex);
+  let r = run("setup", "--workspace", claude, "--conductor", "claude");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(claude, "CLAUDE.md")));
+  assert.equal(existsSync(join(claude, "AGENTS.md")), false);
+  assert.equal(existsSync(join(claude, ".orquestra")), false);
+  assert.equal(existsSync(join(claude, ".worktrees")), false);
+  r = run("setup", "--workspace", codex, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(codex, "AGENTS.md")));
+  assert.equal(existsSync(join(codex, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(codex, ".orquestra")), false);
+  assert.equal(existsSync(join(codex, ".worktrees")), false);
+});
+
+test("workspace template has no stale conductor or NODE_OPTIONS advice", () => {
+  const template = readFileSync(join(dirname(CLI), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  assert.doesNotMatch(template, /herdr-conductor|max-old-space-size|NODE_OPTIONS=/);
 });
 
 test("setup: migrate a legacy map, preserve user instructions, keep JSON workspace settings", () => {
@@ -3890,6 +3937,70 @@ test("notice: deliver retries a busy conductor, logs every attempt, and signals 
   assert.equal(await deliver("id", "w1:p1", "[HERDR-AGENT DONE] verify demo status=ok new=0 answer: /x", t.d), true);
   assert.ok(t.calls.some((c) => c[1] === "notification" && c.includes("none")));
   assert.ok(!t.calls.some((c) => c.includes("report-metadata") || c[0] === "notify-send"));
+});
+
+test("notice: holds the line while someone types in the conductor, and sends once the input is clear", async () => {
+  const { deliver, pendingInput, solidText, BACKOFF_S } = await import("./notice.js");
+  assert.equal(pendingInput("output\n────\n> fix the login bug\n────\n  ? for shortcuts"), "fix the login bug");
+  assert.equal(pendingInput("output\n╭───╮\n│ > half typed │\n╰───╯"), "half typed");
+  assert.equal(pendingInput("output\n────\n> \n────"), "");
+  assert.equal(pendingInput("› "), "");
+  // a faint placeholder is not text someone typed
+  assert.equal(pendingInput(solidText("\x1b[0m> \x1b[2mTry \"refactor x\"\x1b[22m")), "");
+  assert.equal(pendingInput(solidText("\x1b[0m> \x1b[90mAsk anything\x1b[39m")), "");
+  assert.equal(pendingInput(solidText("\x1b[1m> real\x1b[0m")), "real");
+
+  const mk = (screens: string[], state = "idle") => {
+    const calls: string[][] = [], logs: { ev: string; detail?: string }[] = [], sleeps: number[] = [];
+    let r = 0;
+    const run = (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === "agent" && args[1] === "get") return { status: 0, stdout: JSON.stringify({ result: { agent: { agent_status: state } } }), stderr: "" };
+      if (args[0] === "pane" && args[1] === "read") return { status: 0, stdout: screens[Math.min(r++, screens.length - 1)], stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    return { calls, logs, sleeps, d: { run, sleep: async (ms: number) => { sleeps.push(ms); }, log: (e: { ev: string; detail?: string }) => logs.push(e), desktop: false } };
+  };
+  const ok = "[ORQ AGENT DONE] ABC-1 review status=ok rc=0 answer: /x";
+  const prompted = (c: string[][]) => c.some((x) => x[1] === "agent" && x[2] === "prompt");
+  // draft in the input on the first try, cleared afterwards: held once, then sent.
+  let t = mk(["> my draft", "> ", "> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.match(String(t.logs[0].detail), /^typing/);
+  assert.deepEqual(t.logs.map((e) => e.ev), ["try", "try", "delivered"]);
+  assert.ok(t.sleeps.includes(BACKOFF_S[0] * 1000));
+  // an idle screen still changing between two looks counts as typing too
+  t = mk(["> ", "> a", "> ", "> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.match(String(t.logs[0].detail), /^typing/);
+  // still screen, empty input: sent on the first try
+  t = mk(["> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.deepEqual(t.logs.map((e) => e.ev), ["try", "delivered"]);
+  // a working agent redraws on its own: only its input line is checked, no second look
+  t = mk(["spinner 1\n> "], "working");
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.equal(t.calls.filter((c) => c[2] === "read").length, 1);
+  // a draft that never clears: never submitted, gives up and logs it
+  t = mk(["> my draft"]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), false);
+  assert.ok(!prompted(t.calls));
+  assert.equal(t.logs.at(-1)?.ev, "failed");
+});
+
+test("feed: notices and delivery steps read as sentences", async () => {
+  const { sayLine, sayEvent } = await import("./commands/feed.js");
+  assert.equal(sayLine("[ORQ AGENT DONE] ABC-1 review status=ok rc=0 answer: /w/r.md"), "✓ ABC-1 review finished — answer: /w/r.md");
+  assert.equal(sayLine("[ORQ AGENT DONE] ABC-1 impl status=fail rc=2 answer: /w/i.md"), "✗ ABC-1 impl failed (exit 2) — answer: /w/i.md");
+  assert.equal(sayLine("[HERDR-AGENT DONE] ABC-1 impl status=died"), "✗ ABC-1 impl died");
+  assert.equal(sayLine("[ORQ CI] ABC-2 demo failed (abcdef1234)"), "✗ CI failed on ABC-2 demo (abcdef1)");
+  assert.equal(sayLine("[ORQ CI] ABC-2 demo review by codebot[bot] (sha2)"), "• codebot[bot] reviewed ABC-2 demo");
+  assert.equal(sayLine("[ORQ AGENT WARN] quota low"), "! quota low");
+  assert.equal(sayLine("[HERDR-AGENT RETRY] ABC-3 review-ext1 web agy status=fail rc=3 denied: (command) → retrying with -a claude -m x on the same prefix"), "↻ ABC-3 review-ext1 web: agy failed, retrying with claude");
+  assert.equal(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "sent (agent idle): ok" }), undefined);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "typing (agent idle): held" })), /typing/);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "delivered" })), /delivered/);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "failed", detail: "gone" })), /NOT delivered to the conductor: gone/);
 });
 
 test("notice: board indicator picks undelivered and unacknowledged failures, not acknowledged or old ones", async () => {

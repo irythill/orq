@@ -6,6 +6,19 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.31.1] — 2026-12-17
+
+### Adicionado
+- `orq feed [-n N] [-f]`: as mensagens dos agentes ao conductor em frases (terminou, falhou, entregue, segurado), lidas do log de avisos; `-f` acompanha ao vivo num pane livre. (#330)
+
+### Corrigido
+- Um aviso não sai mais grudado no que você digitava no conductor: antes de enviar, o orq lê o pane e segura o aviso enquanto a linha de entrada tem texto ou a tela ainda está mudando, e tenta de novo no backoff de sempre. (#329)
+- A tabela de repositórios do `orq setup --workspace` preenche a coluna `test` a partir dos arquivos de config do runner (config do vitest/jest, lockfile do bun, pytest.ini/pyproject.toml, go.mod) quando o repo não tem `scripts.test` no `package.json` para ler.
+
+### Alterado
+- O `orq setup --workspace` só substitui os placeholders que o template atual do `ORQ.md` realmente tem (`{{WORKSPACE}}`, `{{NAME}}`, a tabela de repositórios); não carrega mais substituições inertes de placeholders de versões antigas do template.
+- `orq setup --workspace` cria apenas o arquivo de instruções do conductor escolhido e deixa `.orquestra/` e `.worktrees/` para o primeiro uso. O template `ORQ.md` agora acompanha o playbook atual e não recomenda substituir `NODE_OPTIONS`.
+
 ## [0.31.0] — 2026-12-16
 
 ### Adicionado
