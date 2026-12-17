@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- A tabela de repositórios do `orq setup --workspace` preenche a coluna `test` a partir dos arquivos de config do runner (config do vitest/jest, lockfile do bun, pytest.ini/pyproject.toml, go.mod) quando o repo não tem `scripts.test` no `package.json` para ler.
+
+### Alterado
+- O `orq setup --workspace` só substitui os placeholders que o template atual do `ORQ.md` realmente tem (`{{WORKSPACE}}`, `{{NAME}}`, a tabela de repositórios); não carrega mais substituições inertes de placeholders de versões antigas do template.
+
 ## [0.31.1] — 2026-12-17
 
 ### Alterado

@@ -2,7 +2,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { detect as detectTestRunner } from "./testrun.js";
+import { detectByConfig } from "./testrun.js";
 
 export interface WorkspaceRepo {
   folder: string;
@@ -39,10 +39,10 @@ export function detectWorkspaceRepos(workspace: string): WorkspaceRepo[] {
     if (!git(dir, "rev-parse", "--is-inside-work-tree") || git(dir, "rev-parse", "--show-prefix") !== "") return [];
     const branch = git(dir, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").replace(/^origin\//, "") ||
       git(dir, "branch", "--show-current") || "—";
-    const packageScripts = scripts(dir), runner = detectTestRunner(dir);
+    const packageScripts = scripts(dir);
     return [{ folder: entry.name, stack: stack(dir), base: branch,
       lint: packageScripts.lint || "—", typecheck: packageScripts.typecheck || "—",
-      test: packageScripts.test || runner.preset || "—" }];
+      test: packageScripts.test || detectByConfig(dir) || "—" }];
   });
 }
 
@@ -85,18 +85,10 @@ export function fillWorkspaceTemplate(template: string, workspace: string, name:
   return withLf(template, (lf) => fillLf(lf, workspace, name, repos));
 }
 
+export const TABLE_HEAD = "| Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |\n|---|---|---|---|---|---|---|";
+
 function fillLf(template: string, workspace: string, name: string, repos: WorkspaceRepo[]): string {
   let contents = template.split("{{WORKSPACE}}").join(workspace).split("{{NAME}}").join(name);
-  contents = contents.replace("| `{{repo}}` | {{description}} | {{stack}} | `{{group}}` | `dev` | `{{lint}}`, `{{typecheck}}`, `{{test}}` | {{what every implementer must remember in this repo, or —}} |", "");
-  const tableHead = "| Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |\n|---|---|---|---|---|---|---|";
-  if (repos.length) contents = contents.replace(tableHead, `${tableHead}\n${repos.map(repoRow).join("\n")}`);
-  contents = contents.replace("- **Tracker:** {{name and workspace or account, or \"none\" for the file tracker}}", "- **Tracker:** none")
-    .replace("- **MCP:** {{MCP server name, or `orq issue` for the file tracker — no MCP, no account; see docs/trackers.md}}", "- **MCP:** `orq issue` — no MCP, no account; see docs/trackers.md")
-    .replace("- **Verb map:** see [tracker examples](https://github.com/irythill/orq/blob/main/docs/trackers.md) for the format (including the file tracker); map each verb used by the playbook.\n  | Playbook verb | MCP tool/call or file operation |\n  |---|---|\n  | read issue (including comments) | {{tool/call}} |\n  | comment | {{tool/call}} |\n  | set state | {{tool/call}} |\n  | create issue / sub-issue | {{tool/call}} |\n  | link / relate | {{tool/call, or — when unsupported/unneeded}} |", "- **Verb map:** `orq issue`\n  | Playbook verb | `orq issue` call |\n  |---|---|\n  | read issue (including comments) | `orq issue show <ID>` |\n  | comment | `orq issue comment <ID> \"<text>\"` |\n  | set state | `orq issue state <ID> \"<state>\"` |\n  | create issue / sub-issue | `orq issue new \"<title>\" [--parent <ID>]` |\n  | link / relate | `orq issue relate <ID> <other-ID>` |")
-    .replace("- **States:** Backlog (ideas), Todo, In Progress, In Review and Done map to {{tracker state names or transition IDs}}.", "- **States:** Backlog (ideas), Todo, In Progress, In Review and Done map to the same names in the file tracker. New issues start in Backlog; move ready issues to Todo.")
-    .replace("{{user}} → {{user_id}}", "—").replace("{{automatic, or required creator identity}}", "automatic")
-    .replace("{{convention — e.g. 1 type + at least 1 area}}", "—").replace("{{workspace convention, or —}}", "—")
-    .replace("- {{tracker-specific constraints; use `—` when none}}", "- —")
-    .replace("{{who consumes whom; what changes first when a contract changes}}", "—");
+  if (repos.length) contents = contents.replace(TABLE_HEAD, `${TABLE_HEAD}\n${repos.map(repoRow).join("\n")}`);
   return contents;
 }
