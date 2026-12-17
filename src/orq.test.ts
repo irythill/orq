@@ -3493,6 +3493,29 @@ test("setup repos: detects direct Git children and fills and safely extends the 
   rmSync(root, { recursive: true, force: true });
 });
 
+test("setup repos template: every literal target fillWorkspaceTemplate replaces still exists in the template", async () => {
+  const { TABLE_HEAD } = await import("./setup-repos.js");
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  for (const target of ["{{WORKSPACE}}", "{{NAME}}", TABLE_HEAD]) assert.ok(template.includes(target), target);
+});
+
+test("setup repos: a repo with no test script falls back to the runner guessed from its config files", async () => {
+  const { detectWorkspaceRepos } = await import("./setup-repos.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-setup-repos-cfg-"));
+  const repo = join(root, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-b", "main", repo]);
+  writeFileSync(join(repo, "package.json"), JSON.stringify({ scripts: {} }));
+  writeFileSync(join(repo, "vitest.config.ts"), "");
+  assert.equal(detectWorkspaceRepos(root)[0].test, "vitest");
+  rmSync(join(repo, "vitest.config.ts"));
+  writeFileSync(join(repo, "pyproject.toml"), "[tool.pytest.ini_options]\n");
+  assert.equal(detectWorkspaceRepos(root)[0].test, "pytest");
+  rmSync(join(repo, "pyproject.toml"));
+  assert.equal(detectWorkspaceRepos(root)[0].test, "—");
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("verify: any runner through repos.<repo>.test — JUnit report from a custom command, exit code only without one", async () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
   Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
