@@ -3656,12 +3656,36 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   assert.equal(run("setup", "--workspace", ws, "--conductor", "codex").status, 0);
   assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:issue begin/);
   assert.match(readFileSync(join(ws, "ORQ.md"), "utf8"), new RegExp(`ws ecosystem \\(${ws.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\)`));
-  assert.match(readFileSync(join(ws, "CLAUDE.md"), "utf8"), /Read `ORQ.md`/);
+  assert.equal(existsSync(join(ws, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(ws, ".orquestra")), false);
+  assert.equal(existsSync(join(ws, ".worktrees")), false);
   assert.equal(run("config", "-w", ws, "get", "roles.conductor.agent").stdout.trim(), "codex");
   writeFileSync(join(ws, "CLAUDE.md"), "mine\n");
   assert.equal(run("setup", "--workspace", ws, "--conductor", "claude").status, 0);
   assert.equal(readFileSync(join(ws, "CLAUDE.md"), "utf8"), "mine\n"); // never overwritten
-  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")) && existsSync(join(ws, ".orquestra")));
+  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")));
+});
+
+test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
+  const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
+  mkdirSync(claude); mkdirSync(codex);
+  let r = run("setup", "--workspace", claude, "--conductor", "claude");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(claude, "CLAUDE.md")));
+  assert.equal(existsSync(join(claude, "AGENTS.md")), false);
+  assert.equal(existsSync(join(claude, ".orquestra")), false);
+  assert.equal(existsSync(join(claude, ".worktrees")), false);
+  r = run("setup", "--workspace", codex, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  assert.ok(existsSync(join(codex, "AGENTS.md")));
+  assert.equal(existsSync(join(codex, "CLAUDE.md")), false);
+  assert.equal(existsSync(join(codex, ".orquestra")), false);
+  assert.equal(existsSync(join(codex, ".worktrees")), false);
+});
+
+test("workspace template has no stale conductor or NODE_OPTIONS advice", () => {
+  const template = readFileSync(join(dirname(CLI), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  assert.doesNotMatch(template, /herdr-conductor|max-old-space-size|NODE_OPTIONS=/);
 });
 
 test("setup: migrate a legacy map, preserve user instructions, keep JSON workspace settings", () => {

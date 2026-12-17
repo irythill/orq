@@ -171,7 +171,7 @@ export async function conductor(argv: string[]): Promise<number> {
   catch (e) { console.error((e as Error).message); return 1; }
   const { env } = command;
   if (!command.argv.length || !onPath(command.argv[0])) { console.error(`orq conductor: executable not found: ${command.argv[0] ?? "(empty template)"}`); return 1; }
-  if (command.agent !== "claude") await instructions(["agents", "-w", ws]);
+  await instructions([command.agent === "claude" ? "claude" : "agents", "-w", ws, "--conductor", command.agent]);
 
   if (process.env.HERDR_ENV === "1" && process.env.HERDR_PANE_ID)
     spawnSync("herdr", ["pane", "rename", process.env.HERDR_PANE_ID, "conductor"], { stdio: "ignore", timeout: 5_000 });
