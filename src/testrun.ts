@@ -68,6 +68,27 @@ export function detect(dir: string): { preset?: string; script: string; wholeSui
   return { preset, script, ...(nodeTest && !plainNode ? { wholeSuite: true } : {}) };
 }
 
+const CONFIG_RUNNERS: { preset: string; files: string[] }[] = [
+  { preset: "vitest", files: ["vitest.config.ts", "vitest.config.js", "vitest.config.mjs", "vitest.config.cjs"] },
+  { preset: "jest", files: ["jest.config.ts", "jest.config.js", "jest.config.mjs", "jest.config.cjs", "jest.config.json"] },
+  { preset: "bun", files: ["bun.lockb", "bun.lock"] },
+  { preset: "pytest", files: ["pytest.ini"] },
+  { preset: "go", files: ["go.mod"] },
+];
+
+/**
+ * A preset guessed from config files alone, for repos with no "test" script to read (e.g. no package.json): a
+ * vitest/jest config, a bun lockfile, pytest.ini or a pyproject.toml with a pytest section/dependency, go.mod.
+ * Used only by setup-repos' workspace table, not by `detect`/`testCommand` — it must not change `orq verify` behavior.
+ */
+export function detectByConfig(dir: string): string | undefined {
+  for (const { preset, files } of CONFIG_RUNNERS) if (files.some((f) => existsSync(join(dir, f)))) return preset;
+  try {
+    if (/\[tool\.pytest\b|["']pytest["']/.test(readFileSync(join(dir, "pyproject.toml"), "utf8"))) return "pytest";
+  } catch { /* none */ }
+  return undefined;
+}
+
 /**
  * The test command for `repo` (checked out in `dir`): repos.<repo>.test from the config — a preset name, a command
  * template, or a table { preset, all, files, related, ext } — else the runner detected from package.json. A string

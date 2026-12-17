@@ -11,6 +11,15 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ### Fixed
 - A notice no longer goes out glued to what you were typing in the conductor: before submitting, orq reads the pane and holds the notice while its input line has text or the screen is still changing, then retries on the usual backoff. (#329)
+- `orq setup --workspace`'s repository table fills the `test` column from the runner's config files (vitest/jest config, bun lockfile, pytest.ini/pyproject.toml, go.mod) when a repo has no `package.json` `scripts.test` to read.
+
+### Changed
+- `orq setup --workspace` only substitutes placeholders the current `ORQ.md` template actually has (`{{WORKSPACE}}`, `{{NAME}}`, the repository table); it no longer carries dead replacements for placeholders earlier template versions had.
+
+## [0.31.1] — 2026-12-17
+
+### Changed
+- `orq setup --workspace` creates only the selected conductor's workspace instruction file, and leaves `.orquestra/` and `.worktrees/` until first use. The `ORQ.md` template now matches the current playbook and no longer recommends overriding `NODE_OPTIONS`.
 
 ## [0.31.0] — 2026-12-16
 

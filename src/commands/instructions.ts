@@ -85,6 +85,10 @@ export async function instructions(argv: string[]): Promise<number> {
   const text = fmt === "claude" ? skill : mergeBlock(existsSync(file) ? readFileSync(file, "utf8") : "", agentsBlock(skill, agentsWaiting(agent, caps, cfg, who)));
   if (print) { process.stdout.write(text); return 0; }
   writeAtomic(file, text);
+  if (fmt === "claude") {
+    const claude = join(ws, "CLAUDE.md");
+    if (!existsSync(claude)) writeAtomic(claude, "# orq workspace\n\nRead `ORQ.md` for the workspace map and orchestration settings.\n");
+  }
   console.log(m(`wrote ${file}`, `escrito ${file}`));
   return 0;
 }

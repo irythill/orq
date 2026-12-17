@@ -51,6 +51,7 @@ async function run(j: TestJob): Promise<number> {
     if (current(OUT, sha)) { c.say(`${m("baseline already up to date", "baseline já está atual")} (${sha})`); return true; }
     const drop = () => dropWorktree(REPO, WT);
     drop();
+    mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
     if (git(REPO, "worktree", "add", "-q", "--detach", WT, `origin/${B}`) === undefined)
       throw new Error(m(`could not create a worktree at origin/${B}`, `não consegui criar um worktree em origin/${B}`));
     c.cleanup.push(drop);
