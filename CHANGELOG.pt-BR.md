@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- Cota do Copilot na cobrança por tokens: o coletor lia o snapshot de requisições premium, agora vazio, como 100% usado; agora lê os créditos de IA do mês no snapshot `chat`.
+
 ## [0.31.1] — 2026-12-17
 
 ### Adicionado

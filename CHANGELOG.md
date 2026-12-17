@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- Copilot quota on token-based billing: the collector read the now-empty premium-requests snapshot as 100% used; it now reads the monthly AI credits from the `chat` snapshot.
+
 ## [0.31.1] — 2026-12-17
 
 ### Added
