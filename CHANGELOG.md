@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.31.1] — 2026-12-17
+
 ### Added
 - `orq feed [-n N] [-f]`: the agents' messages to the conductor as plain sentences (finished, failed, delivered, held), read from the notice log; `-f` follows it live in a spare pane. (#330)
 
@@ -15,10 +17,6 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ### Changed
 - `orq setup --workspace` only substitutes placeholders the current `ORQ.md` template actually has (`{{WORKSPACE}}`, `{{NAME}}`, the repository table); it no longer carries dead replacements for placeholders earlier template versions had.
-
-## [0.31.1] — 2026-12-17
-
-### Changed
 - `orq setup --workspace` creates only the selected conductor's workspace instruction file, and leaves `.orquestra/` and `.worktrees/` until first use. The `ORQ.md` template now matches the current playbook and no longer recommends overriding `NODE_OPTIONS`.
 
 ## [0.31.0] — 2026-12-16
