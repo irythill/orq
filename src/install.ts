@@ -66,6 +66,7 @@ export function installSkills(roots = skillRoots()): string[] {
 export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = basename(resolve(dir)), conductor = fmt === "claude" ? "claude" : "unknown"): string[] {
   const ws = resolve(dir), out: string[] = [];
   const map = join(ws, "ORQ.md"), legacy = join(ws, "CLAUDE.md");
+  mkdirSync(ws, { recursive: true });
   const repos = detectWorkspaceRepos(ws);
   if (!existsSync(map)) {
     const t = existsSync(legacy) ? readFileSync(legacy, "utf8") :
