@@ -6,6 +6,12 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Adicionado
+- `orq feed [-n N] [-f]`: as mensagens dos agentes ao conductor em frases (terminou, falhou, entregue, segurado), lidas do log de avisos; `-f` acompanha ao vivo num pane livre. (#330)
+
+### Corrigido
+- Um aviso não sai mais grudado no que você digitava no conductor: antes de enviar, o orq lê o pane e segura o aviso enquanto a linha de entrada tem texto ou a tela ainda está mudando, e tenta de novo no backoff de sempre. (#329)
+
 ## [0.31.0] — 2026-12-16
 
 ### Adicionado

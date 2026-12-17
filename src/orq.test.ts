@@ -3892,6 +3892,70 @@ test("notice: deliver retries a busy conductor, logs every attempt, and signals 
   assert.ok(!t.calls.some((c) => c.includes("report-metadata") || c[0] === "notify-send"));
 });
 
+test("notice: holds the line while someone types in the conductor, and sends once the input is clear", async () => {
+  const { deliver, pendingInput, solidText, BACKOFF_S } = await import("./notice.js");
+  assert.equal(pendingInput("output\n────\n> fix the login bug\n────\n  ? for shortcuts"), "fix the login bug");
+  assert.equal(pendingInput("output\n╭───╮\n│ > half typed │\n╰───╯"), "half typed");
+  assert.equal(pendingInput("output\n────\n> \n────"), "");
+  assert.equal(pendingInput("› "), "");
+  // a faint placeholder is not text someone typed
+  assert.equal(pendingInput(solidText("\x1b[0m> \x1b[2mTry \"refactor x\"\x1b[22m")), "");
+  assert.equal(pendingInput(solidText("\x1b[0m> \x1b[90mAsk anything\x1b[39m")), "");
+  assert.equal(pendingInput(solidText("\x1b[1m> real\x1b[0m")), "real");
+
+  const mk = (screens: string[], state = "idle") => {
+    const calls: string[][] = [], logs: { ev: string; detail?: string }[] = [], sleeps: number[] = [];
+    let r = 0;
+    const run = (cmd: string, args: string[]) => {
+      calls.push([cmd, ...args]);
+      if (args[0] === "agent" && args[1] === "get") return { status: 0, stdout: JSON.stringify({ result: { agent: { agent_status: state } } }), stderr: "" };
+      if (args[0] === "pane" && args[1] === "read") return { status: 0, stdout: screens[Math.min(r++, screens.length - 1)], stderr: "" };
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    return { calls, logs, sleeps, d: { run, sleep: async (ms: number) => { sleeps.push(ms); }, log: (e: { ev: string; detail?: string }) => logs.push(e), desktop: false } };
+  };
+  const ok = "[ORQ AGENT DONE] ABC-1 review status=ok rc=0 answer: /x";
+  const prompted = (c: string[][]) => c.some((x) => x[1] === "agent" && x[2] === "prompt");
+  // draft in the input on the first try, cleared afterwards: held once, then sent.
+  let t = mk(["> my draft", "> ", "> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.match(String(t.logs[0].detail), /^typing/);
+  assert.deepEqual(t.logs.map((e) => e.ev), ["try", "try", "delivered"]);
+  assert.ok(t.sleeps.includes(BACKOFF_S[0] * 1000));
+  // an idle screen still changing between two looks counts as typing too
+  t = mk(["> ", "> a", "> ", "> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.match(String(t.logs[0].detail), /^typing/);
+  // still screen, empty input: sent on the first try
+  t = mk(["> "]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.deepEqual(t.logs.map((e) => e.ev), ["try", "delivered"]);
+  // a working agent redraws on its own: only its input line is checked, no second look
+  t = mk(["spinner 1\n> "], "working");
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), true);
+  assert.equal(t.calls.filter((c) => c[2] === "read").length, 1);
+  // a draft that never clears: never submitted, gives up and logs it
+  t = mk(["> my draft"]);
+  assert.equal(await deliver("id", "w1:p1", ok, t.d), false);
+  assert.ok(!prompted(t.calls));
+  assert.equal(t.logs.at(-1)?.ev, "failed");
+});
+
+test("feed: notices and delivery steps read as sentences", async () => {
+  const { sayLine, sayEvent } = await import("./commands/feed.js");
+  assert.equal(sayLine("[ORQ AGENT DONE] ABC-1 review status=ok rc=0 answer: /w/r.md"), "✓ ABC-1 review finished — answer: /w/r.md");
+  assert.equal(sayLine("[ORQ AGENT DONE] ABC-1 impl status=fail rc=2 answer: /w/i.md"), "✗ ABC-1 impl failed (exit 2) — answer: /w/i.md");
+  assert.equal(sayLine("[HERDR-AGENT DONE] ABC-1 impl status=died"), "✗ ABC-1 impl died");
+  assert.equal(sayLine("[ORQ CI] ABC-2 demo failed (abcdef1234)"), "✗ CI failed on ABC-2 demo (abcdef1)");
+  assert.equal(sayLine("[ORQ CI] ABC-2 demo review by codebot[bot] (sha2)"), "• codebot[bot] reviewed ABC-2 demo");
+  assert.equal(sayLine("[ORQ AGENT WARN] quota low"), "! quota low");
+  assert.equal(sayLine("[HERDR-AGENT RETRY] ABC-3 review-ext1 web agy status=fail rc=3 denied: (command) → retrying with -a claude -m x on the same prefix"), "↻ ABC-3 review-ext1 web: agy failed, retrying with claude");
+  assert.equal(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "sent (agent idle): ok" }), undefined);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "typing (agent idle): held" })), /typing/);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "delivered" })), /delivered/);
+  assert.match(String(sayEvent({ at: 0, id: "a", ev: "failed", detail: "gone" })), /NOT delivered to the conductor: gone/);
+});
+
 test("notice: board indicator picks undelivered and unacknowledged failures, not acknowledged or old ones", async () => {
   const { pendingNotices, GRACE_MS, WINDOW_MS } = await import("./notice.js");
   const now = 10_000_000_000;
