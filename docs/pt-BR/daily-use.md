@@ -119,6 +119,10 @@ mais. `--once` imprime uma vez (coletando antes o CI de uma workspace nunca cole
 o painel também procura conductors nas workspaces dos agentes em execução; o cabeçalho lista todas as workspaces e o placar
 usa a primeira. Com `-w` explícito, a busca fica limitada às workspaces indicadas.
 
+A seção **Issues** do painel lista cada plano `.orquestra/<issue>/` e suas frentes, com rodadas, resultados de verify e
+review, estado `unreviewed`, caminho da worktree e PR já presente no cache local. Abra uma resposta para carregar o
+arquivo `.out.md` sob demanda. Issues encerradas ficam recolhidas e saem conforme `ui.board_retention_hours`.
+
 Em **PLANS**, `sem revisão aprovada` marca uma frente cujo `HEAD` não tem revisão cruzada aprovada registrada, inclusive
 frentes avulsas. O painel usa o commit registrado pela execução da revisão. Um novo commit ou um rebase exige outra
 aprovação antes de fazer push ou abrir PR. `--json` inclui `fronts` com o `head` atual, os commits `lastReviewed` e

@@ -6,6 +6,14 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-17
+
+### Added
+- `orq dash` adds a read-only Issues section with plans, front rounds, verify/review results, cached PR details and on-demand `.out.md` answers. (#237)
+
+### Fixed
+- Copilot quota on token-based billing: the collector read the now-empty premium-requests snapshot as 100% used; it now reads the monthly AI credits from the `chat` snapshot.
+
 ## [0.31.1] — 2026-12-17
 
 ### Added

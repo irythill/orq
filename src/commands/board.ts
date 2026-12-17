@@ -48,6 +48,7 @@ export interface Snapshot {
   at: string; mem: { used: number; total: number }; workspaces: string[];
   queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[]; plans: BoardPlan[];
   fronts: BoardFront[];
+  issueRounds?: { workspace: string; name: string; rounds: Pick<Metrics, "rounds" | "max" | "level"> }[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
@@ -437,6 +438,10 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
     const file = join(workspace, ".orquestra", name, "plan.md");
     return existsSync(file) ? [{ workspace, name, plan: parsePlan(read(file)) }] : [];
   });
+  const issueRounds = folders.flatMap(({ workspace, name }) => {
+    const max = Number(getPath(configFor(workspace), "policy.max_rounds") ?? 2), metrics = cachedRounds(workspace, name, max);
+    return metrics ? [{ workspace, name, rounds: { rounds: metrics.rounds, max: metrics.max, level: metrics.level } }] : [];
+  });
   const [owners, fronts] = await Promise.all([conductors(wss), frontReviews(folders)]);
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
@@ -445,7 +450,7 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
       const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
     }),
-    conductors: owners, plans, fronts, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
 
