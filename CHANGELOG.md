@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-16
+
 ### Added
 - Optional `agents.<name>.display_name` labels appear in the terminal board, web dashboard, `orq stats` tables and herdr/tmux child titles. JSON and internal keys keep agent IDs.
 
