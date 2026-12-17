@@ -6,7 +6,11 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq feed [-n N] [-f]`: the agents' messages to the conductor as plain sentences (finished, failed, delivered, held), read from the notice log; `-f` follows it live in a spare pane. (#330)
+
 ### Fixed
+- A notice no longer goes out glued to what you were typing in the conductor: before submitting, orq reads the pane and holds the notice while its input line has text or the screen is still changing, then retries on the usual backoff. (#329)
 - `orq setup --workspace`'s repository table fills the `test` column from the runner's config files (vitest/jest config, bun lockfile, pytest.ini/pyproject.toml, go.mod) when a repo has no `package.json` `scripts.test` to read.
 
 ### Changed

@@ -25,9 +25,10 @@ export const WINDOW_MS = 60 * 60_000; // the board looks at failures this recent
 // longest silence between two is the longest backoff plus one attempt's timeouts (get 10s + wait 70s + prompt 20s):
 // past that (plus a margin) with nothing new in the log, the process died and the notice counts as undelivered.
 export const GRACE_MS = (BACKOFF_S[BACKOFF_S.length - 1] + 100 + 30) * 1000;
-const TITLE_TTL_MS = 30 * 60_000; // the "✗" pane title clears itself
+const TITLE_TTL_MS = 30 * 60_000;
+const TYPING_LOOK_MS = 1500; // two looks this far apart tell typing from a still screen // the "✗" pane title clears itself
 
-export type Attempt = "sent" | "blocked" | "no-agent" | "error";
+export type Attempt = "sent" | "blocked" | "typing" | "no-agent" | "error";
 export type Step = { kind: "done" } | { kind: "retry"; afterMs: number } | { kind: "giveup" };
 
 /** After `tries` attempts (1-based) that ended in `r`: done, wait and try again, or give up. */
@@ -128,13 +129,53 @@ export function agentState(r: Res): string | undefined {
   try { return (JSON.parse(r.stdout) as { result?: { agent?: { agent_status?: string } } }).result?.agent?.agent_status ?? "unknown"; }
   catch { return undefined; }
 }
-/** One try: look at the agent, wait out a dialog, submit the prompt. */
-export function attempt(pane: string, line: string, d: Deps): { r: Attempt; state?: string; detail: string } {
+/** Screen text without its faint parts (SGR 2 dim, 90 grey): agents draw an empty input's placeholder that way. */
+export function solidText(ansi: string): string {
+  let out = "", faint = false;
+  for (const part of ansi.split(/(\x1b\[[0-9;]*m)/)) {
+    const sgr = /^\x1b\[([0-9;]*)m$/.exec(part);
+    if (!sgr) { out += faint ? part.replace(/[^\n]/g, " ") : part; continue; }
+    for (const c of (sgr[1] || "0").split(";")) {
+      if (c === "2" || c === "90") faint = true;
+      else if (c === "0" || c === "22" || c === "39") faint = false;
+    }
+  }
+  return out.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+}
+
+/** What sits in the input line of an agent TUI near the bottom of `screen` (a "> ", "❯ " or "› " prompt), "" when empty. */
+export function pendingInput(screen: string): string {
+  const lines = screen.split("\n").slice(-15).reverse();
+  for (const l of lines) {
+    const p = /^\s*[│┃|]?\s*[>❯›]\s(.*?)\s*[│┃|]?\s*$/.exec(l);
+    if (p) return p[1].trim();
+  }
+  return "";
+}
+
+/** Is someone typing in the pane? Text in its input line, or (idle agent) the bottom of the screen changed meanwhile. */
+export async function typing(pane: string, state: string, d: Deps): Promise<boolean> {
+  const read = () => {
+    const r = d.run("herdr", ["pane", "read", pane, "--source", "visible", "--format", "ansi"], 5_000);
+    return r.status === 0 ? solidText(r.stdout) : undefined;
+  };
+  const a = read();
+  if (a === undefined) return false; // cannot look: behave as before
+  if (pendingInput(a)) return true;
+  if (state !== "idle") return false; // a working agent redraws on its own
+  await d.sleep(TYPING_LOOK_MS);
+  const b = read(), tail = (s: string) => s.trimEnd().split("\n").slice(-6).join("\n");
+  return b !== undefined && (!!pendingInput(b) || tail(a) !== tail(b));
+}
+/** One try: look at the agent, wait out a dialog, hold off while someone types, submit the prompt. */
+export async function attempt(pane: string, line: string, d: Deps): Promise<{ r: Attempt; state?: string; detail: string }> {
   const got = d.run("herdr", ["agent", "get", pane], 10_000), state = agentState(got);
   if (state === undefined) return { r: "no-agent", detail: (got.stderr || got.stdout).trim().slice(0, 200) || `exit ${got.status}` };
   // Blocked = a dialog is open: typing now is rejected. Give it a minute to be answered; busy (working) is sent at
   // once — the agent's own input queue holds the line until its turn ends.
   if (state === "blocked") d.run("herdr", ["agent", "wait", pane, "--until", "idle", "--until", "done", "--until", "working", "--timeout", "60000"], 70_000);
+  // Submitting presses Enter: whatever the person half-typed would go out glued to the notice.
+  if (await typing(pane, state, d)) return { r: "typing", state, detail: "someone is typing in the conductor: held" };
   const p = d.run("herdr", ["agent", "prompt", pane, line], 20_000);
   if (herdrOk(p)) return { r: "sent", state, detail: state === "working" ? "agent was working: queued in its input" : "ok" };
   const err = (p.stderr || p.stdout).trim().slice(0, 200) || `exit ${p.status}`;
@@ -157,7 +198,7 @@ export async function deliver(id: string, pane: string, line: string, d: Deps): 
   signal(pane, line, d);
   if (!pane) return true; // no conductor pane: the signals are all there is
   for (let n = 1; ; n++) {
-    const a = attempt(pane, line, d);
+    const a = await attempt(pane, line, d);
     d.log({ ev: "try", n, pane, detail: `${a.r}${a.state ? ` (agent ${a.state})` : ""}: ${a.detail}` });
     const s = nextStep(n, a.r);
     if (s.kind === "done") { d.log({ ev: "delivered", n, pane }); return true; }
