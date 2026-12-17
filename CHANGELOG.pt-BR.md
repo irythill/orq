@@ -7,7 +7,10 @@ English: [CHANGELOG.md](CHANGELOG.md).
 ## [Unreleased]
 
 ### Adicionado
-- `orq dash` ganha uma seção Issues somente leitura com planos, rodadas das frentes, resultados de verify/review, detalhes de PR em cache e respostas `.out.md` carregadas sob demanda.
+- `orq dash` ganha uma seção Issues somente leitura com planos, rodadas das frentes, resultados de verify/review, detalhes de PR em cache e respostas `.out.md` carregadas sob demanda. (#237)
+
+### Corrigido
+- Cota do Copilot na cobrança por tokens: o coletor lia o snapshot de requisições premium, agora vazio, como 100% usado; agora lê os créditos de IA do mês no snapshot `chat`.
 
 ## [0.31.1] — 2026-12-17
 

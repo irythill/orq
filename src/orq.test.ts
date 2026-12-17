@@ -1399,6 +1399,14 @@ test("quota: copilot's bare reset date reads as local midnight, matching the day
   // a UTC-midnight read would land on 2026-10-31 evening in any zone west of UTC: must stay on the 1st, at 00:00 local.
   assert.deepEqual([d.getFullYear(), d.getMonth(), d.getDate(), d.getHours()], [2026, 10, 1, 0]);
 });
+test("copilotFromUser reads AI credits from chat when premium_interactions is empty (token-based billing)", () => {
+  const q = copilotFromUser({ token_based_billing: true, quota_snapshots: {
+    premium_interactions: { percent_remaining: 0, has_quota: false, entitlement: 0 },
+    chat: { percent_remaining: 98.8, has_quota: true, entitlement: 200 } } });
+  assert.equal(Math.round((q.week as number) * 10), 12);
+  assert.match(q.note ?? "", /credit|crédito/);
+});
+
 
 // Shapes captured from fetchAvailableModels (ids and times kept, everything else dropped). An exhausted bucket has no
 // remainingFraction (proto default 0 is not serialized) but keeps its resetTime; internal models carry neither a reset.

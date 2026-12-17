@@ -357,11 +357,20 @@ export function monthBefore(d: Date): Date {
   return out;
 }
 
-/** Premium requests used this month, from the snapshot `gh api /copilot_internal/user` returns. No 5h window. */
+type CopilotSnapshot = { percent_remaining?: number; unlimited?: boolean; has_quota?: boolean; entitlement?: number };
+
+/**
+ * Premium requests (or AI Credits, on token-based billing) used this month, from `gh api /copilot_internal/user`.
+ * Token-based accounts report an empty premium_interactions snapshot and count credits under chat. No 5h window.
+ */
 export function copilotFromUser(j: unknown): QuotaLine {
-  const u = j as { quota_snapshots?: { premium_interactions?: { percent_remaining?: number; unlimited?: boolean } };
-    quota_reset_date?: string };
-  const p = u?.quota_snapshots?.premium_interactions;
+  const u = j as { quota_snapshots?: { premium_interactions?: CopilotSnapshot; chat?: CopilotSnapshot };
+    quota_reset_date?: string; token_based_billing?: boolean };
+  const empty = (s?: CopilotSnapshot) => !s || (!s.unlimited && (s.has_quota === false || s.entitlement === 0));
+  const prem = u?.quota_snapshots?.premium_interactions;
+  const chat = u?.quota_snapshots?.chat;
+  const credits = empty(prem) && !empty(chat) && (u?.token_based_billing === true || prem !== undefined);
+  const p = credits ? chat : prem;
   if (!p) return noData("copilot", m("no premium request data", "sem dados de requisições premium"));
   // A bare date ("2026-11-01") would parse as UTC midnight: local midnight matches the date the note itself shows
   // (same fix as parseLocal in commands/block.ts).
@@ -374,7 +383,7 @@ export function copilotFromUser(j: unknown): QuotaLine {
   if (typeof p.percent_remaining !== "number") return noData("copilot", m("no premium request data", "sem dados de requisições premium"));
   const reset = u.quota_reset_date ? m(`, resets ${u.quota_reset_date}`, `, renova em ${u.quota_reset_date}`) : "";
   return { name: "copilot", five: "-", week: Math.max(0, 100 - p.percent_remaining), ...resetWeek,
-    note: m("monthly premium requests", "requisições premium do mês") + reset };
+    note: (credits ? m("monthly AI credits", "créditos de IA do mês") : m("monthly premium requests", "requisições premium do mês")) + reset };
 }
 
 export function copilotQuota(): QuotaLine {
