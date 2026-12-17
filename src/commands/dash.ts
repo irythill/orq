@@ -3,7 +3,8 @@ import { spawn } from "node:child_process";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
 import type { Snapshot } from "./board.js";
-import { boardScope, snapshot } from "./board.js";
+import { boardScope, retentionHours, snapshot } from "./board.js";
+import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]   read-only local web dashboard";
@@ -152,6 +153,8 @@ th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:
 .apprbar{width:64px;height:8px;background:var(--panel2);border:1px solid var(--line);flex:none}
 .apprfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
 .scroll{overflow:auto}
+.issue-card{padding:10px 0;border-top:1px solid var(--line)}.issue-card:first-child{border-top:0}.issue-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.issue-meta,.front-meta{font-size:12px;color:var(--mut)}
+.front-row{margin:8px 0 0 12px;padding:8px;background:var(--panel2);border-left:3px solid var(--line2);min-width:0}.front-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.front-details{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px}.level-ok{color:var(--ok)}.level-warn{color:var(--warn)}.level-stop{color:var(--err)}.issue-answer{margin-top:8px}.issue-answer summary{cursor:pointer;color:var(--accent-bright)}.issue-answer pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:var(--panel);padding:8px;font:12px/1.5 ui-monospace,monospace}
 .flash{animation:pulse .9s ease-out}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
@@ -179,6 +182,7 @@ export const DASH_HTML = `<!doctype html>
 <section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
 <section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
 <section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
+<section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
 </main>
 <script>
 ${dur}
@@ -276,6 +280,27 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
   }
   if(!rows.length)scoreboard.append(el('div','muted','No runs yet'));else scoreboard.append(table)}
 
+function renderIssues(payload){const c=box('issues');c.replaceChildren();const issues=payload.issues||[],keep=(payload.retentionHours||24)*3600000;
+  const visible=issues.filter(i=>!i.ended||(i.age||0)<=keep);if(!visible.length){c.append(el('div','muted','No issues'));return}
+  for(const issue of visible){const card=el('div','issue-card'),head=el('div','issue-head');head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)),el('span','issue-meta',issue.owner?'Owner · '+issue.owner:''));
+    const age=issue.age?dur(issue.age/1000)+' ago':'';if(age)head.append(el('span','issue-meta',age));card.append(head);
+    if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
+    const pending=(issue.plan&&issue.plan.pendingDecisions)||[];if(pending.length)card.append(el('div','pill unreviewed','Decisions · '+pending.length));
+    const fronts=issue.fronts||[];if(!fronts.length)card.append(el('div','issue-meta','No fronts recorded'));
+    for(const f of fronts){const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||f.worktree.split(/[\\/]/).pop()||'Front'),el('span','issue-meta',f.head?f.head.slice(0,10):''));
+      if(f.level)title.append(el('span','level-'+f.level,'Rounds '+(f.rounds??0)+'/'+(f.max??'?')));
+      if(f.verify)title.append(el('span',f.verify.result==='pass'?'pill':'pill unreviewed','Verify · '+f.verify.result+(f.verify.at?' · '+new Date(f.verify.at).toLocaleString():'')));
+      if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
+      if(f.unreviewed)title.append(el('span','pill unreviewed','Unreviewed'));
+      row.append(title);const meta=el('div','front-details');const path=el('code','trunc',f.worktree,f.worktree);path.style.maxWidth='min(72vw,800px)';path.title=f.worktree;
+      const copy=el('button','','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));meta.append(path,copy);
+      if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
+      row.append(meta);
+      if(f.answer){const details=el('details','issue-answer'),summary=el('summary','',f.answer),body=el('pre','muted','Open to load answer…');details.append(summary,body);let loaded=false;details.addEventListener('toggle',async()=>{if(!details.open||loaded)return;loaded=true;try{const r=await fetch('/api/issues/'+encodeURIComponent(issue.id)+'/answer?file='+encodeURIComponent(f.answer),{cache:'no-store'});body.textContent=r.ok?await r.text():'Answer unavailable'}catch{body.textContent='Answer unavailable'}});row.append(details)}
+      card.append(row)}
+    if(issue.ended){const d=el('details','ended');d.append(el('summary','muted','Ended issue'));d.append(card);c.append(d)}else c.append(card)
+  }}
+
 function update(s){
   lastSnapshot=s;
   renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);drawStats(s.scoreboard||[]);
@@ -304,13 +329,16 @@ async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});i
   catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
   setTimeout(poll,3000)}
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
+async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
 setInterval(()=>{if(online&&lastSnapshot)renderAgents(lastSnapshot)},1000);
-poll();pollStats();
+poll();pollStats();pollIssues();
 </script></body></html>`;
 
 export interface DashServerOptions {
   getBoard: () => Promise<Snapshot>;
   getStats?: () => Promise<unknown>;
+  getIssues?: () => Promise<unknown>;
+  workspaces?: string[];
 }
 
 function loopbackHost(req: IncomingMessage): boolean {
@@ -332,17 +360,40 @@ function scrub(value: unknown): unknown {
 
 /** Creates the GET-only handler used by the dashboard server. */
 export function createDashHandler(options: DashServerOptions) {
-  let statsAt = 0, statsValue: unknown;
+  let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (req.method !== "GET") { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
     if (!loopbackHost(req)) { res.writeHead(403); res.end("Forbidden"); return; }
     const path = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`).pathname;
     if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(DASH_HTML); return; }
-    if (path !== "/api/board" && path !== "/api/stats") { res.writeHead(404); res.end("Not Found"); return; }
+    const answerRoute = /^\/api\/issues\/([^/]+)\/answer$/.exec(path);
+    if (answerRoute) {
+      const query = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`);
+      let id = "";
+      try { id = decodeURIComponent(answerRoute[1]); } catch { /* malformed escape */ }
+      const file = query.searchParams.get("file") ?? "";
+      const answer = answerFile(options.workspaces ?? [], id, file);
+      if (!answer) { res.writeHead(404); res.end("Not Found"); return; }
+      try {
+        const fd = await import("node:fs/promises").then((fs) => fs.open(answer, "r"));
+        try {
+          const info = await fd.stat(), size = Math.min(info.size, ANSWER_MAX_BYTES), buffer = Buffer.alloc(size);
+          await fd.read(buffer, 0, size, 0);
+          const truncated = info.size > size;
+          res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+          res.end(String(scrub(buffer.toString("utf8"))) + (truncated ? "\n\n[truncated at 256 KiB]" : ""));
+        } finally { await fd.close(); }
+      } catch { res.writeHead(404); res.end("Not Found"); }
+      return;
+    }
+    if (path !== "/api/board" && path !== "/api/stats" && path !== "/api/issues") { res.writeHead(404); res.end("Not Found"); return; }
     try {
       let data: unknown;
       if (path === "/api/board") data = await options.getBoard();
-      else {
+      else if (path === "/api/issues") {
+        if (!issuesValue || Date.now() - issuesAt > 3000) { issuesValue = options.getIssues ? await options.getIssues() : []; issuesAt = Date.now(); }
+        data = issuesValue;
+      } else {
         if (!statsValue || Date.now() - statsAt > 5000) { statsValue = options.getStats ? await options.getStats() : (await options.getBoard()).scoreboard; statsAt = Date.now(); }
         data = statsValue;
       }
@@ -378,8 +429,10 @@ export async function dash(argv: string[]): Promise<number> {
   const loopback = ["localhost", "127.0.0.1", "::1"].includes(host.toLowerCase().replace(/^\[|\]$/g, ""));
   if (!loopback) console.warn(`orq dash: warning: binding to non-loopback host ${host}; the Host guard still only answers requests addressed to localhost`);
   let latest: Snapshot | undefined;
-  const server = createDashServer({ getBoard: async () => latest = await snapshot(boardScope(workspaces, !workspaces.length)),
-    getStats: async () => latest?.scoreboard ?? (await snapshot(boardScope(workspaces, !workspaces.length))).scoreboard });
+  const scope = () => boardScope(workspaces, !workspaces.length);
+  const server = createDashServer({ workspaces: scope(), getBoard: async () => latest = await snapshot(scope()),
+    getIssues: async () => { const board = latest ?? (latest = await snapshot(scope())); return { issues: assembleIssues(scope(), board), retentionHours: retentionHours() }; },
+    getStats: async () => latest?.scoreboard ?? (await snapshot(scope())).scoreboard });
   return await new Promise<number>((resolveExit) => {
     const stop = () => server.close(() => resolveExit(0));
     const fail = (err: Error) => { console.error(`orq dash: ${err.message}`); process.off("SIGINT", stop); process.off("SIGTERM", stop); resolveExit(1); };

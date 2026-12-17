@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq dash` adds a read-only Issues section with plans, front rounds, verify/review results, cached PR details and on-demand `.out.md` answers.
+
 ## [0.31.1] — 2026-12-17
 
 ### Added
