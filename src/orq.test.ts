@@ -14,6 +14,7 @@ import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { parsePlan } from "./plan.js";
+import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { terminalTitle } from "./terminal.js";
@@ -136,6 +137,47 @@ test("dash: scoreboard shows Rounds only for fix/review rows and Approved only f
   assert.deepEqual(scoreCols("fix"), { rounds: true, approved: false });
   assert.deepEqual(scoreCols("review"), { rounds: true, approved: false });
   assert.deepEqual(scoreCols("watchdog"), { rounds: false, approved: false });
+});
+
+test("issues: assemble plan, front status, run results, cached PR and listed answers", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-issues-")), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "DEMO-237"), wt = join(root, "front");
+  mkdirSync(dir, { recursive: true }); mkdirSync(wt, { recursive: true }); mkdirSync(join(ws, "repo", ".git"), { recursive: true });
+  try {
+    writeFileSync(join(ws, "repo", ".git", "config"), '[remote "origin"]\n\turl = https://github.com/org/repo.git\n');
+    writeFileSync(join(dir, "plan.md"), "# Plan: Issue view\n\n## Fronts\n- [x] api — API work\n- [ ] ui — UI work\n\n## Decisions\n- [ ] pending: Choose label\n");
+    writeFileSync(join(dir, "review-api.job.json"), JSON.stringify({ repo: wt }));
+    writeFileSync(join(dir, "review-api.done"), "status=ok at=2026-12-01T10:00:00.000Z\n");
+    writeFileSync(join(dir, "review-api.out.md"), "Approved\n");
+    writeFileSync(join(dir, "review-api.pick"), "-a reviewer-one");
+    writeFileSync(join(dir, "verify-api.job.json"), JSON.stringify({ cmd: "verify", wt }));
+    writeFileSync(join(dir, "verify-api.done"), "status=ok at=2026-12-01T09:00:00.000Z\n");
+    const board = { plans: [{ workspace: ws, name: "DEMO-237", plan: parsePlan(readFileSync(join(dir, "plan.md"), "utf8")) }],
+      fronts: [{ workspace: ws, name: "DEMO-237", worktree: wt, head: "abc123", unreviewed: false, lastApproved: "abc123" }],
+      conductors: [{ name: "conductor", issues: ["DEMO-237"], alive: true, rounds: { "DEMO-237": { rounds: 1, max: 3, level: "ok" } } }],
+      ci: { entries: [{ ws, issue: "DEMO-237", repo: "repo", branch: "feature/api", pr: 42, state: "running", at: Date.now() }] } } as unknown as Snapshot;
+    const issues = assembleIssues([ws], board);
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0].githubRepo, "org/repo");
+    assert.deepEqual(issues[0].plan.fronts, [{ name: "api", done: true }, { name: "ui", done: false }]);
+    assert.deepEqual(issues[0].plan.pendingDecisions, ["Choose label"]);
+    assert.deepEqual(issues[0].fronts[0], { worktree: wt, head: "abc123", branch: "feature/api", pr: 42, ciState: "running", rounds: 1, max: 3, level: "ok",
+      verify: { result: "pass", at: "2026-12-01T09:00:00.000Z" }, review: { verdict: "approved", agent: "reviewer-one", at: "2026-12-01T10:00:00.000Z" }, unreviewed: false, answer: "review-api.out.md" });
+    assert.equal(answerFile([ws], "DEMO-237", "review-api.out.md"), join(dir, "review-api.out.md"));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("issues: answer file validation rejects traversal and unlisted files", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-answer-")), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "ISSUE-1");
+  mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "impl-api.job.json"), "{}"); writeFileSync(join(dir, "impl-api.out.md"), "answer");
+  writeFileSync(join(dir, "orphan.out.md"), "not a known run");
+  try {
+    assert.equal(answerFile([ws], "ISSUE-1", "impl-api.out.md"), join(dir, "impl-api.out.md"));
+    assert.equal(answerFile([ws], "../outside", "impl-api.out.md"), undefined);
+    assert.equal(answerFile([ws], "ISSUE-1", "../outside.out.md"), undefined);
+    assert.equal(answerFile([ws], "ISSUE-1", "missing.out.md"), undefined);
+    assert.equal(answerFile([ws], "ISSUE-1", "orphan.out.md"), undefined);
+    assert.equal(answerFile([ws], "ISSUE-1", "dir/file.out.md"), undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("dash: mascot svgs are a fixed 10x12 grid per pose and the favicon crops the head", () => {

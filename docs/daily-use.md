@@ -114,6 +114,10 @@ into their agent's unless one is at 70% or more. `--once` prints it once (collec
 collected), `--json` for scripts. Without `-w`, the board also scans workspaces of running agents for conductors; the
 header lists every scanned workspace, and the scoreboard uses the first one. Explicit `-w` limits the scan to those workspaces.
 
+The dashboard's **Issues** section lists each `.orquestra/<issue>/` plan and its fronts, including rounds, verify and
+review results, unreviewed state, worktree path and any locally cached PR. Open an answer row to load its `.out.md`
+file on demand. Ended issues collapse and age out according to `ui.board_retention_hours`.
+
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
 before pushing or opening a PR. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
