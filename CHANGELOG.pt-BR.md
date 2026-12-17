@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- `orq setup --workspace` cria apenas o arquivo de instruções do conductor escolhido e deixa `.orquestra/` e `.worktrees/` para o primeiro uso. O template `ORQ.md` agora acompanha o playbook atual e não recomenda substituir `NODE_OPTIONS`.
+
 ## [0.31.0] — 2026-12-16
 
 ### Adicionado

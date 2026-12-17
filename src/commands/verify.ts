@@ -157,6 +157,7 @@ async function onBase(j: TestJob, c: Ctx, tc: TestCmd, failed: string[], cap: Re
   const REPO = join(j.ws, j.repo), B = j.base, BWT = join(j.ws, ".worktrees", `verifybase-${j.repo}-${process.pid}`);
   if (git(REPO, "fetch", "-q", "origin", B) === undefined)
     c.say(m(`WARNING: fetching origin/${B} failed; using the local origin/${B}`, `AVISO: o fetch de origin/${B} falhou; usando o origin/${B} local`));
+  mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
   if (git(REPO, "worktree", "add", "-q", "--detach", BWT, `origin/${B}`) === undefined)
     return `WARNING: could not create a worktree at origin/${B}; every failure counts as new`;
   const drop = () => dropWorktree(REPO, BWT);

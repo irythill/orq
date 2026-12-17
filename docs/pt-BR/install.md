@@ -7,8 +7,9 @@
 O `orq setup` mostra o que encontrou (git, terminal, como a memória é limitada, chaveiro, seu shell), liga as skills
 do orq em `~/.claude/skills/` e em cada pasta de conta do `claude-accounts` (uma junction no Windows; nunca por cima
 de uma pasta sua), pergunta sobre seus agentes e planos, escreve o `~/.config/orq/config.toml`
-(`%APPDATA%\orq\config.toml` no Windows) e prepara a pasta que agrupa seus repos para o conductor: `.orquestra/`, o
-mapa `ORQ.md` e o playbook do `/issue` no formato do conductor. Ele procura repos Git nas pastas filhas diretas,
+(`%APPDATA%\orq\config.toml` no Windows) e prepara a pasta que agrupa seus repos para o conductor: o mapa `ORQ.md`,
+as instruções de abertura e o playbook do `/issue` no formato do conductor escolhido (`CLAUDE.md` para Claude,
+`AGENTS.md` nos demais casos). `.orquestra/` e `.worktrees/` só aparecem quando forem usados pela primeira vez. Ele procura repos Git nas pastas filhas diretas,
 preenche a tabela com a branch base e os scripts do pacote, e configura o tracker em arquivo (`orq issue`) por
 padrão. Nas próximas execuções, preserva o `ORQ.md` e só acrescenta repos que faltam na tabela. Partes avulsas:
 `orq setup --install` (sem perguntas), `orq setup --workspace <pasta> --conductor <agente>`. Dentro do Claude,
