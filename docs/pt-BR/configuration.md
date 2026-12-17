@@ -34,6 +34,7 @@ Exemplo completo e comentado: [`examples/irythill/config.toml`](../../examples/i
 [agents.codex]
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
+display_name = "O Construtor"             # rótulo opcional no board, dash, stats e nos títulos dos filhos
 quota  = ["codex"]                       # name in agent-quota's output
 max_parallel = 3                         # no máximo 3 filhos vivos desse agente por vez, em qualquer workspace; acima do limite, o `orq pick` segura e tenta outro candidato (ou sai com 3)
 [agents.codex.accounts.codex]
@@ -114,6 +115,12 @@ rotation = 0.20                          # penalty for having been picked recent
 scarcity = 0.60                          # penalidade para a conta que está acabando (ritmo vs reset, contra o limite do pick); 0 = desliga
 shared   = 1.50                          # conta dividida com os conductors conta o uso × isto
 ```
+
+`display_name` define o rótulo nas linhas de agentes de `orq board`, `orq dash` e `orq stats`. Por padrão, essas linhas
+mostram o ID do agente. O encaminhamento, as escolhas, os bloqueios, os claims, o agrupamento das estatísticas, os nomes
+de arquivos e os campos de identidade no JSON continuam usando o ID. No título do terminal de um filho, o orq coloca o
+rótulo configurado antes do título da tarefa, remove caracteres de controle e limita o resultado a 80 caracteres. Sem
+rótulo, o orq usa o título da tarefa como foi informado.
 
 ## Classificador opcional de tarefa
 

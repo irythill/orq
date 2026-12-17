@@ -6,6 +6,14 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.31.0] — 2026-12-16
+
+### Added
+- Optional `agents.<name>.display_name` labels appear in the terminal board, web dashboard, `orq stats` tables and herdr/tmux child titles. JSON and internal keys keep agent IDs.
+
+### Fixed
+- Cross-vendor review on Windows: `orq agent`'s prompt-size guard now refuses a copilot run at the ~8191 characters `cmd.exe` takes for its `.cmd` shim, not the ~32 KB a native `.exe` gets, with the reason in the error. A review run's prompt tells copilot it is reviewing the committed diff (`origin/<base>...HEAD`), not the working tree, and tells Antigravity on Windows not to use its terminal/command tool (denied outright there) and rely on its file-reading tools and the attached diff instead. The agy-impl.json hint now points at the real config directory (`%APPDATA%\orq` on Windows).
+
 ## [0.30.1] — 2026-12-16
 
 ### Fixed

@@ -14,8 +14,9 @@ import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { parsePlan } from "./plan.js";
-import { CLAIM_GRACE_MS, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { FORMATS, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
+import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
 import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
@@ -29,6 +30,23 @@ import type { Snapshot } from "./commands/board.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
+
+test("agent display names fall back to IDs and remain separate from IDs", () => {
+  assert.equal(agentDisplayName({}, "codex"), "codex");
+  assert.equal(agentDisplayName({ agents: { codex: { display_name: "  Builder  " } } }, "codex"), "Builder");
+  assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
+  assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
+  assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
+
+test("agent child title keeps the task title by default and sanitizes a configured label", () => {
+  const title = "GH-288 review";
+  const longTitle = title.repeat(10);
+  assert.equal(childTerminalTitle({}, "reviewer", longTitle), longTitle);
+  const cfg = { agents: { reviewer: { display_name: "Rev\u0007iewer" } } };
+  assert.equal(childTerminalTitle(cfg, "reviewer", title), `Reviewer · ${title}`);
+  assert.equal(childTerminalTitle(cfg, "reviewer", longTitle).length, 80);
+});
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
@@ -50,7 +68,7 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 });
 
 test("dash serves read-only routes with a loopback Host guard", async (t) => {
-  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [{ role: "impl", agent: "a", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
+  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [{ agent: "codex", display: "Builder" }], scoreboard: [{ role: "impl", agent: "a", display: "Builder", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
   const server = createDashServer({ getBoard: async () => board, getStats: async () => board.scoreboard });
   try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
@@ -62,8 +80,10 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.match(await page.text(), /id="scoreboard"/);
     const response = await fetch(`${base}/api/board`);
     assert.equal(response.status, 200);
-    const json = await response.json() as { queue: { waiters: unknown[] }; scoreboard: { role: string }[]; marker: string };
+    const json = await response.json() as { queue: { waiters: unknown[] }; agents: { agent: string; display: string }[]; scoreboard: { role: string; agent: string; display: string }[]; marker: string };
     assert.deepEqual(json.queue.waiters, []);
+    assert.deepEqual(json.agents[0], { agent: "codex", display: "Builder" });
+    assert.deepEqual([json.scoreboard[0].agent, json.scoreboard[0].display], ["a", "Builder"]);
     assert.equal(json.scoreboard[0].role, "impl");
     assert.equal(json.marker, "api_key=[redacted]");
     assert.equal((await fetch(`${base}/api/stats`)).status, 200);
@@ -2288,6 +2308,12 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
+  // copilot is a .cmd shim on Windows (no --prompt-file or stdin-as-prompt option): its own cmd.exe caps at ~8191
+  // chars, well under the ~32 KB a native .exe gets — `ext` makes this testable without a real Windows PATH.
+  assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".CMD")!, /8191/);
+  assert.equal(argvTooBig(["copilot", "x".repeat(4000)], "win32", ".CMD"), undefined);
+  assert.equal(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".EXE"), undefined); // a native .exe: the ~32 KB limit applies
+  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {
@@ -3090,6 +3116,57 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
     "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed", "PLANS", "api", "choose response shape"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
   const pt = spawnSync(process.execPath, [CLI, "board", "--once", "-w", ws], { env: { ...env, ORQ_LANG: "pt" }, encoding: "utf8" });
   assert.ok(pt.stdout.includes("fila de testes"), pt.stdout);
+});
+
+test("board: snapshot resolves display names from config and the terminal renders them", async (t) => {
+  const { snapshot, render } = await import("./commands/board.js");
+  const { markCollected } = await import("./ci.js");
+  const { root, env } = sandbox();
+  const config = join(root, "config.toml"), primary = join(root, "primary"), secondary = join(root, "secondary");
+  const registry = join(env.XDG_STATE_HOME, "orq", "agents"), quota = join(env.XDG_STATE_HOME, "orq", "board", "quota.txt");
+  const saved = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, ORQ_CONFIG: process.env.ORQ_CONFIG };
+  t.after(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  process.env.ORQ_CONFIG = config;
+  writeFileSync(config, '[agents.codex]\ndisplay_name = "Builder"\n');
+  writeAtomic(join(secondary, ".orq", "workspace.toml"), '[agents.codex]\ndisplay_name = "Reviewer"\n');
+  writeAtomic(quota, "\n");
+  const now = Date.now(), at = new Date(now - 60_000).toISOString();
+  for (const workspace of [primary, secondary]) markCollected(workspace, now);
+
+  const record = (workspace: string, label: string, agent: string, state: "running" | "ok" | "died") => {
+    const prefix = join(workspace, ".orquestra", "GH-288", label), model = `${agent}-model`;
+    writeAtomic(join(registry, `${label}.json`), JSON.stringify({ prefix, agent, model, at,
+      pid: state === "running" ? process.pid : 0, ...(state === "ok" ? { status: "ok", rc: 0 } : {}) }));
+    if (state === "ok") {
+      writeAtomic(`${prefix}.run.sh`, `${agent} -m ${model}\n`);
+      writeFileSync(`${prefix}.done`, "status=ok rc=0\n");
+      writeFileSync(`${prefix}.out.md`, "Done\n");
+    }
+  };
+  record(primary, "impl-live", "codex", "running");
+  record(primary, "impl-done", "codex", "ok");
+  record(primary, "impl-default", "claude", "ok");
+  record(secondary, "review-gone", "codex", "died");
+
+  const board = await snapshot([primary, secondary]);
+  const agents = new Map(board.agents.map((a) => [a.label, [a.agent, a.display]]));
+  assert.deepEqual(agents.get("impl-live"), ["codex", "Builder"]);
+  assert.deepEqual(agents.get("impl-default"), ["claude", undefined]);
+  assert.deepEqual(agents.get("review-gone"), ["codex", "Reviewer"]);
+
+  const output = render(board, "terminal", 100, "none").join("\n");
+  assert.match(output, /impl-live\s+Builder\s+codex-model/);
+  assert.match(output, /impl-done\s+Builder\s+codex-model/);
+  assert.match(output, /impl-default\s+claude\s+claude-model/);
+  assert.match(output, /review-gone\s+Reviewer\s+codex-model/);
+  assert.match(output, /^ impl\s+Builder\s+codex-model/m);
+  assert.match(output, /^ impl\s+claude\s+claude-model/m);
 });
 
 test("board: finished/dead rows older than the threshold fold into a count in the render, --json keeps them", async () => {
@@ -4526,6 +4603,24 @@ test("watchdog: no throwaway worktree outside git, review tools that ignore prom
   assert.deepEqual(r.cands.map((c) => c.agent), ["chat"]);
 });
 
+test("agents: review notes steer copilot off the working tree and keep agy off the terminal on Windows", async () => {
+  const { reviewVendorNote, resolvedExt } = await import("./agents.js");
+  assert.match(reviewVendorNote("copilot"), /## Review notes.*\n- You are reviewing the commits.*origin\/<base>\.\.\.HEAD/s);
+  assert.match(reviewVendorNote("copilot", "win32"), /origin\/<base>\.\.\.HEAD/); // platform-independent
+  assert.equal(reviewVendorNote("antigravity", "linux"), ""); // agy's terminal is only auto-denied on Windows
+  assert.match(reviewVendorNote("antigravity", "win32"), /## Review notes.*\n- Don't use your terminal/s);
+  assert.equal(reviewVendorNote("claude"), ""); // no note for vendors that don't need one
+  // resolvedExt resolves PATHEXT only on a real Windows platform: off it (this test's actual platform), it's always
+  // undefined, even with a matching shim on PATH — argvTooBig's own "win32" tests inject the extension instead.
+  if (process.platform !== "win32") {
+    const dir = mkdtempSync(join(tmpdir(), "orq-ext-"));
+    writeFileSync(join(dir, "copilot.cmd"), "");
+    const path = process.env.PATH;
+    process.env.PATH = dir;
+    try { assert.equal(resolvedExt("copilot"), undefined); } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
 test("gate and orq rounds count rounds the same way (all .rounds-* files and fix-<n>)", async () => {
   const { gateFor } = await import("./diagnose.js");
   const { root, env } = sandbox(), d = join(root, ".orquestra", "ABC-3");
@@ -5508,6 +5603,9 @@ test("stats: agent and model always named; screen runs time to the first turn (#
     const a = rs.find((r) => r.name === "impl-a")!;
     assert.ok(a.secs >= 110 && a.secs <= 130, `${a.secs}`); // the first turn, not the next day's
     assert.equal(rows(rs)[0].min, 2);
+    assert.equal(rows(rs)[0].agent, "codex");
+    assert.equal(rows(rs)[0].display, undefined);
+    assert.equal(rows(rs, { agents: { codex: { display_name: "Builder" } } })[0].display, "Builder");
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
