@@ -3495,7 +3495,7 @@ test("setup repos: detects direct Git children and fills and safely extends the 
 
 test("setup repos template: every literal target fillWorkspaceTemplate replaces still exists in the template", async () => {
   const { TABLE_HEAD } = await import("./setup-repos.js");
-  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8");
+  const template = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "templates", "workspace.CLAUDE.md"), "utf8").replace(/\r\n/g, "\n");
   for (const target of ["{{WORKSPACE}}", "{{NAME}}", TABLE_HEAD]) assert.ok(template.includes(target), target);
 });
 
