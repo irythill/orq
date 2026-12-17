@@ -140,7 +140,7 @@ test("dash: scoreboard shows Rounds only for fix/review rows and Approved only f
 });
 
 test("issues: assemble plan, front status, run results, cached PR and listed answers", () => {
-  const root = mkdtempSync(join(tmpdir(), "orq-issues-")), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "DEMO-237"), wt = join(root, "front");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orq-issues-"))), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "DEMO-237"), wt = join(root, "front");
   mkdirSync(dir, { recursive: true }); mkdirSync(wt, { recursive: true }); mkdirSync(join(ws, "repo", ".git"), { recursive: true });
   try {
     writeFileSync(join(ws, "repo", ".git", "config"), '[remote "origin"]\n\turl = https://github.com/org/repo.git\n');
@@ -167,7 +167,7 @@ test("issues: assemble plan, front status, run results, cached PR and listed ans
 });
 
 test("issues: answer file validation rejects traversal and unlisted files", () => {
-  const root = mkdtempSync(join(tmpdir(), "orq-answer-")), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "ISSUE-1");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "orq-answer-"))), ws = join(root, "workspace"), dir = join(ws, ".orquestra", "ISSUE-1");
   mkdirSync(dir, { recursive: true }); writeFileSync(join(dir, "impl-api.job.json"), "{}"); writeFileSync(join(dir, "impl-api.out.md"), "answer");
   writeFileSync(join(dir, "orphan.out.md"), "not a known run");
   try {
