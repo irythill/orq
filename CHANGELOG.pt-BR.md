@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.32.0] — 2026-12-17
+
 ### Adicionado
 - `orq dash` ganha uma seção Issues somente leitura com planos, rodadas das frentes, resultados de verify/review, detalhes de PR em cache e respostas `.out.md` carregadas sob demanda. (#237)
 
