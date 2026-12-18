@@ -218,7 +218,13 @@ let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(lo
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
 async function action(name,args={}){if(!actionToken){toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();toast(data.output||data.error||'Done');if(r.ok){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{toast('Action failed · dashboard offline');return null}}
-function actionButton(label,name,args,title){const b=el('button','action',label,title);b.type='button';b.disabled=!actionToken;b.title=actionToken?(title||label):'Open the token URL printed by this orq dash run to enable actions';b.addEventListener('click',()=>action(name,args));return b}
+function actionButton(label,name,args,confirmation){
+  const b=el('button','action',label);
+  b.type='button';b.disabled=!actionToken;
+  b.title=actionToken?label:'Open the token URL printed by this orq dash run to enable actions';
+  b.addEventListener('click',()=>{if(!confirmation||confirm(confirmation))action(name,args)});
+  return b;
+}
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
 const prevState=new Map(), prevLevel=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
@@ -317,6 +323,8 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
 function renderIssues(payload){const c=box('issues');c.replaceChildren();const issues=payload.issues||[],keep=(payload.retentionHours||24)*3600000;
   const visible=issues.filter(i=>!i.ended||(i.age||0)<=keep);if(!visible.length){c.append(el('div','muted','No issues'));return}
   for(const issue of visible){const card=el('div','issue-card'),head=el('div','issue-head');head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)),el('span','issue-meta',issue.owner?'Owner · '+issue.owner:''));
+    if(issue.owner)head.append(actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
+      'Release '+issue.name+' in '+shortWorkspace(issue.workspace)+'? Current owner: '+issue.owner));
     const age=issue.age?dur(issue.age/1000)+' ago':'';if(age)head.append(el('span','issue-meta',age));card.append(head);
     if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
     const pending=(issue.plan&&issue.plan.pendingDecisions)||[];if(pending.length)card.append(el('div','pill unreviewed','Decisions · '+pending.length));
@@ -327,7 +335,6 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
       if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
       if(f.unreviewed)title.append(el('span','pill unreviewed','Unreviewed'));
       row.append(title);const meta=el('div','front-details');const path=el('code','trunc',f.worktree,f.worktree);path.style.maxWidth='min(72vw,800px)';path.title=f.worktree;
-      if(issue.owner)meta.append(actionButton('Release claim','claim.release',{id:issue.id},'Release this issue claim'));
       const copy=el('button','','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));meta.append(path,copy);
       if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
       row.append(meta);
@@ -422,13 +429,16 @@ async function performAction(action: DashAction, options: DashServerOptions): Pr
     return { ok: result.code === 0, output: result.output };
   }
   if (action.action === "claim.release") {
-    if (!only("id")) return { ok: false, output: "Unexpected claim action argument" };
+    if (!only("id", "workspace")) return { ok: false, output: "Unexpected claim action argument" };
     if (typeof action.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(action.id)) return { ok: false, output: "Invalid issue ID" };
+    if (action.workspace !== undefined && typeof action.workspace !== "string") return { ok: false, output: "Invalid workspace" };
     const payload = options.getIssues ? await options.getIssues() : [];
-    const issues = Array.isArray(payload) ? payload : (payload as { issues?: unknown[] })?.issues ?? [];
-    const issue = issues.find((entry) => entry && typeof entry === "object" && (entry as { id?: string }).id === action.id) as { workspace?: string } | undefined;
-    if (!issue) return { ok: false, output: "Unknown issue ID" };
-    const result = runCli(["claim", "-w", issue.workspace ?? process.cwd(), "-r", action.id]);
+    const issues = Array.isArray(payload) ? payload : (payload as { issues?: { id: string; workspace: string }[] })?.issues ?? [];
+    const matches = issues.filter((issue) => issue?.id === action.id && typeof issue.workspace === "string" &&
+      (action.workspace === undefined || issue.workspace === action.workspace));
+    if (!matches.length) return { ok: false, output: "Unknown issue ID or workspace" };
+    if (matches.length > 1) return { ok: false, output: "Specify the issue's workspace" };
+    const result = runCli(["claim", "-w", matches[0].workspace, "-r", action.id, "--any"]);
     return { ok: result.code === 0, output: result.output };
   }
   if (action.action === "gc") {
@@ -451,15 +461,16 @@ function jsonReply(res: ServerResponse, status: number, value: unknown): void {
 /** Reads a capped JSON request body. */
 async function actionBody(req: IncomingMessage): Promise<{ value?: DashAction; status?: number }> {
   if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) return { status: 403 };
-  const chunks: Buffer[] = []; let size = 0, oversized = false;
-  for await (const chunk of req) {
-    const b = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    size += b.length;
-    if (size > ACTION_MAX_BYTES) oversized = true;
-    else if (!oversized) chunks.push(b);
-  }
-  if (oversized) return { status: 413 };
+  const chunks: Buffer[] = [];
+  let size = 0;
   try {
+    // Keep the socket open on an early return so the client can receive the 413.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > ACTION_MAX_BYTES) return { status: 413 };
+      chunks.push(buffer);
+    }
     const value = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
     if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as DashAction).action !== "string") return { status: 400 };
     return { value: value as DashAction };
@@ -505,7 +516,13 @@ export function createDashHandler(options: DashServerOptions) {
         jsonReply(res, 403, { error: "Action not authorized" }); return;
       }
       const body = await actionBody(req);
-      if (body.status) { jsonReply(res, body.status, { error: body.status === 413 ? "Action body too large" : body.status === 400 ? "Invalid JSON action" : "JSON required" }); return; }
+      if (body.status === 413) {
+        res.setHeader("Connection", "close");
+        res.once("finish", () => req.destroy());
+        jsonReply(res, 413, { error: "Action body too large" });
+        return;
+      }
+      if (body.status) { jsonReply(res, body.status, { error: body.status === 400 ? "Invalid JSON action" : "JSON required" }); return; }
       try {
         const result = await performAction(body.value!, options);
         if (result.ok) { issuesValue = undefined; issuesAt = 0; statsValue = undefined; statsAt = 0; }

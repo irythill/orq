@@ -21,6 +21,7 @@ export const WORDS: Record<string, string[]> = {
   setup: ["--preset", "--detect", "--answers", "--write", "--install", "--workspace", "--conductor"],
   conductor: ["claude", "codex", "opencode", "antigravity", "copilot", "--agent", "-r", "--help"],
   config: ["get", "files", "-w"], lang: ["pt", "en", "auto", "toggle"], lock: ["wait", "release", "run", "status"],
+  claim: ["-w", "-f", "-r", "-l", "--from", "--register", "--any"],
   issue: ["new", "show", "comment", "state", "list", "relate"],
   pick: ["impl", "fix", "worker", "review", "opinion", "watchdog"], instructions: ["claude", "agents"], board: ["--once", "--json", "-w"],
   completion: ["bash", "zsh", "fish", "powershell"], stats: ["--days", "--json", "-w"], dash: ["--port", "--host", "--open", "--read-only", "-w"], models: ["--json"], wait: ["--any", "--timeout", "--answer"],

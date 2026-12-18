@@ -2,6 +2,7 @@
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { Snapshot } from "./commands/board.js";
+import { nameOf } from "./commands/claim.js";
 import { reviewApproved } from "./rounds.js";
 
 export interface IssueFront {
@@ -57,9 +58,11 @@ export function assembleIssues(workspaces: string[], board: Snapshot, now = Date
       let names: string[];
       try { names = readdirSync(dir); } catch { continue; }
       const plan = board.plans.find((p) => p.workspace === workspace && p.name === id)?.plan;
-      const ownerToken = /(?:^|\s)pane=(\S+)/.exec(read(join(dir, "owner")))?.[1];
+      const claim = read(join(dir, "owner"));
+      const ownerToken = /(?:^|\s)pane=(\S+)/.exec(claim)?.[1];
       const ownerMatches = board.conductors.filter((c) => c.issues.includes(id));
       const owner = ownerToken ? board.conductors.find((c) => c.id === ownerToken) : ownerMatches.length === 1 ? ownerMatches[0] : undefined;
+      const ownerName = ownerToken && (owner?.name || nameOf(claim) || ownerToken);
       const ciIssue = board.ci.entries.find((e) => e.ws === workspace && e.issue === id);
       const githubRepo = githubRepoOf(workspace, ciIssue?.repo);
       const metrics = owner?.rounds?.[id] ?? board.issueRounds?.find((r) => r.workspace === workspace && r.name === id)?.rounds;
@@ -103,7 +106,7 @@ export function assembleIssues(workspaces: string[], board: Snapshot, now = Date
       }
       const lastActivity = Math.max(0, ...names.map((n) => { try { return statSync(join(dir, n)).mtimeMs; } catch { return 0; } }));
       const ended = !owner?.alive && !board.agents.some((a) => a.issue === id && (a.state === "running" || a.state === "idle"));
-      out.push({ id, name: id, workspace, ...(owner?.name ? { owner: owner.name } : {}), ...(githubRepo ? { githubRepo } : {}),
+      out.push({ id, name: id, workspace, ...(ownerName ? { owner: ownerName } : {}), ...(githubRepo ? { githubRepo } : {}),
         plan: { title: plan?.title ?? "", fronts: (plan?.fronts ?? []).map(({ name, done }) => ({ name, done })), pendingDecisions: (plan?.decisions ?? []).filter((d) => d.pending).map((d) => d.text) },
         fronts, ...(ended ? { ended: true } : {}), age: Math.max(0, now - lastActivity) });
     }

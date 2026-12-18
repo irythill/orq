@@ -14,7 +14,8 @@ import { m } from "../i18n.js";
 import { acquire, release } from "../lock.js";
 import { handoffFile } from "../notice.js";
 
-export const USAGE = `orq claim [-w <workspace>] <ID> | -f <ID> | -r <ID> | -l | --register   issue owner among conductors (exit 1 = someone else's)
+export const USAGE = `orq claim [-w <workspace>] <ID> | -f <ID> | -r <ID> [--any] | -l | --register   issue owner among conductors (exit 1 = someone else's)
+  -r <ID> --any   explicitly release a claim held by another pane or conductor
 orq claim [-w <workspace>] --from <name> [-f]   a conductor's issues by its name (part of it is enough); -f takes them all`;
 
 /** Who is running this conductor: `me` identifies it (HERDR_PANE_ID, else ORQ_CONDUCTOR_ID, else user@host); `name` is
@@ -103,16 +104,19 @@ export function aliveOwner(text: string): boolean {
   return Date.now() - Date.parse(field(text, "at")) < ttl;
 }
 
+/** Manages issue ownership and serializes changes with the claims lock. */
 export async function claim(argv: string[]): Promise<number> {
-  let ws = process.cwd(), mode = "claim", id: string | undefined, from: string | undefined;
+  let ws = process.cwd(), mode = "claim", id: string | undefined, from: string | undefined, anyOwner = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-w") ws = resolve(argv[++i]);
     else if (a === "--from") from = argv[++i];
+    else if (a === "--any") anyOwner = true;
     else if (a === "-f") mode = "force"; else if (a === "-r") mode = "release"; else if (a === "-l") mode = "list";
     else if (a === "--register") mode = "register";
     else if (!a.startsWith("-")) id = a; else { console.error(USAGE); return 2; }
   }
+  if (anyOwner && (mode !== "release" || from !== undefined)) { console.error(USAGE); return 2; }
   const O = join(ws, ".orquestra");
   if (mode === "list") {
     const names = herdrNames(); // one herdr lookup for every issue in this listing, not one per issue
@@ -129,7 +133,7 @@ export async function claim(argv: string[]): Promise<number> {
     }
     return 0;
   }
-  const { me, name: myName } = conductorIdentity();
+  const { me, name: myName } = anyOwner ? { me: "", name: "" } : conductorIdentity();
   const kind = process.env.HERDR_PANE_ID ? "herdr" : "id";
   const account = process.env.ORQ_CONDUCTOR_AGENT && process.env.ORQ_CONDUCTOR_AGENT !== "claude"
     ? `${process.env.ORQ_CONDUCTOR_AGENT}:${process.env.ORQ_CONDUCTOR_ACCOUNT || "default"}`
@@ -180,7 +184,7 @@ export async function claim(argv: string[]): Promise<number> {
     const cur = existsSync(F) ? readFileSync(F, "utf8").trim() : "";
     const owner = field(cur, "pane");
     if (mode === "release") {
-      if (cur && owner !== me) { console.log(m(`${id} belongs to ${owner}; not releasing it`, `${id} é de ${owner}; não libero`)); return 1; }
+      if (cur && !anyOwner && owner !== me) { console.log(m(`${id} belongs to ${owner}; not releasing it`, `${id} é de ${owner}; não libero`)); return 1; }
       if (cur) writeAtomic(join(O, id, "last-owner"), `${cur}\n`);
       rmSync(F, { force: true }); console.log(m(`${id} released`, `${id} liberada`)); return 0;
     }
