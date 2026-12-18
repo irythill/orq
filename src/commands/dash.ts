@@ -1,5 +1,5 @@
 /** Serves a read only local web view of the board snapshot. */
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -14,6 +14,8 @@ export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1]
 const DEFAULT_PORT = 4747;
 const ACTION_MAX_BYTES = 16 * 1024;
 const FOLLOWUP_MAX_BYTES = 8 * 1024;
+const STARTUP_OUTPUT_BYTES = 16 * 1024;
+const STARTUP_WAIT_MS = 3000;
 
 /**
  * Quota level from a reading string ("82%", "-", "?"): same thresholds as the TUI board's meter.
@@ -220,11 +222,15 @@ let endedOpen=false,online=true,lastSnapshot=null;
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
-async function action(name,args={}){if(!actionToken){toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!data.command||!r.ok)toast(data.output||data.error||'Done');if(r.ok&&(!data.command||data.pid)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{toast('Action failed · dashboard offline');return null}}
+async function action(name,args={}){if(!actionToken){toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!data.command||!r.ok)toast(data.output||data.error||'Done');if(r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{toast('Action failed · dashboard offline');return null}}
 async function workAction(name,args,label){
-  const preview=await action(name,{...args,preview:true});if(!preview||!preview.ok||!preview.command){toast(preview?.error||'Could not preview action');return}
-  if(!confirm('Run this command?\n\n'+preview.command))return;
-  const result=await action(name,{...args,confirm:true});if(result?.ok)toast(label+' started'+(result.pid?' · pid '+result.pid:'')+'\n'+result.command);else if(result?.error)toast(result.error)
+  const preview=await action(name,{...args,preview:true});
+  if(!preview?.ok||!preview.command){toast(preview?.error||'Could not preview action');return}
+  const followup=preview.followupFile?'\\n\\nThis creates '+preview.followupFile+' in the issue folder.':'';
+  if(!confirm('Run this command?\\n\\n'+preview.command+followup))return;
+  const result=await action(name,{...args,confirm:true});
+  if(result?.ok)toast(result.output||label+' started'+(result.pid?' · pid '+result.pid:'')+'\\n'+result.command);
+  else if(result?.error)toast(result.error)
 }
 function workButton(label,name,args,unavailable){
   const b=el('button','action',label);b.type='button';const reason=unavailable||'';b.disabled=!actionToken||Boolean(reason);
@@ -410,8 +416,8 @@ export interface DashServerOptions {
   workspaces?: string[];
   token?: string;
   readOnly?: boolean;
-  /** Test seam for detached CLI launches; production starts the current orq CLI with argv only. */
-  spawnAction?: (args: string[], cwd?: string) => number;
+  /** Test seam for detached CLI launches with piped stdout and stderr. */
+  spawnAction?: (args: string[], cwd?: string) => ChildProcess;
   /** Test seam for the read-only reviewer selection performed while preparing a re-pick preview. */
   pickReview?: (args: string[], cwd?: string) => { code: number; output: string };
 }
@@ -467,12 +473,67 @@ function runTime(target: FrontTarget, name: string): number {
 /** Formats argv for the confirmation view without changing the argv used to launch the CLI. */
 function commandText(args: string[]): string { return `orq ${args.map((x, i) => i === 0 || /^--?[a-zA-Z][\w-]*$/.test(x) ? x : JSON.stringify(x)).join(" ")}`; }
 
-/** Starts the CLI detached with its argument vector; no shell parses user controlled values. */
-function detached(args: string[], cwd?: string): number {
+/** Starts the CLI in a separate process group with pipes for startup diagnostics. */
+function spawnCli(args: string[], cwd?: string): ChildProcess {
   const cli = fileURLToPath(new URL("../cli.js", import.meta.url));
-  const child = spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: "ignore", windowsHide: true });
-  child.unref();
-  return child.pid ?? 0;
+  return spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+}
+
+/** Identifies new or replaced artifacts even when a resume reuses an existing prefix. */
+function artifactStamp(path: string): string | undefined {
+  try {
+    const stat = statSync(path, { bigint: true });
+    return `${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${stat.size}`;
+  } catch { return undefined; }
+}
+
+/** Caps startup output per stream while continuing to drain the pipe. */
+function captureStartup(stream: ChildProcess["stdout"]): () => string {
+  const buffer = Buffer.alloc(STARTUP_OUTPUT_BYTES);
+  let length = 0;
+  stream?.on("data", (chunk: Buffer) => {
+    if (length < buffer.length) length += chunk.copy(buffer, length);
+  });
+  return () => buffer.toString("utf8", 0, length).trim();
+}
+
+type StartupResult = { ok: true; output: string } | { ok: true; pid: number } | { ok: false; error: string };
+
+/** Reports launcher refusals until the new job appears or the startup window elapses. */
+function startAction(preview: WorkPreview, spawner: NonNullable<DashServerOptions["spawnAction"]>): Promise<StartupResult> {
+  const artifacts = [".job.json", ".pid"].map((suffix) => preview.prefix + suffix);
+  const before = artifacts.map(artifactStamp);
+  const child = spawner(preview.args, preview.cwd);
+  const stdout = captureStartup(child.stdout), stderr = captureStartup(child.stderr);
+  return new Promise((resolveStart) => {
+    function finish(result: StartupResult) {
+      clearInterval(check);
+      clearTimeout(deadline);
+      child.removeListener("close", exited);
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
+      resolveStart(result);
+    }
+    function exited(code: number | null, signal: NodeJS.Signals | null) {
+      if (code === 0) finish({ ok: true, output: String(scrub([stdout(), stderr()].filter(Boolean).join("\n"))) });
+      else finish({ ok: false, error: String(scrub(stderr() || stdout() || `Command exited ${signal ? `with signal ${signal}` : `with code ${code}`}`)) });
+    }
+    const check = setInterval(() => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      if (artifacts.some((path, i) => {
+        const stamp = artifactStamp(path);
+        return stamp !== undefined && stamp !== before[i];
+      })) finish({ ok: true, pid: child.pid });
+    }, 100);
+    const deadline = setTimeout(() => {
+      if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
+      else if (child.pid) finish({ ok: true, pid: child.pid });
+      else finish({ ok: false, error: "Could not start action" });
+    }, STARTUP_WAIT_MS);
+    child.once("close", exited);
+    child.once("error", (error) => finish({ ok: false, error: String(scrub(error.message.trim())) }));
+  });
 }
 
 /** Adds server-derived unavailable reasons so the page can disable work buttons with a useful tooltip. */
@@ -499,7 +560,7 @@ function withWorkAvailability(issues: unknown): unknown {
   });
 }
 
-type WorkPreview = { args: string[]; cwd?: string; command: string; followupPath?: string; at: number };
+type WorkPreview = { args: string[]; cwd?: string; command: string; prefix: string; followupPath?: string; at: number };
 
 /** Builds and optionally starts one work action using the current snapshot and the front's recorded run metadata. */
 async function workAction(action: DashAction, options: DashServerOptions, previews: Map<string, WorkPreview>): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -526,15 +587,15 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
   const runs = jobs(target);
   const impl = runs.filter(({ name, job }) => /^impl(?:-|$)/.test(name) && !job.ro)
     .sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
-  let args: string[], cwd: string | undefined, command: string;
+  let args: string[], cwd: string | undefined, command: string, prefix: string;
   let followupPath: string | undefined;
   if (action.action === "verify") {
     if (!impl?.job.repo || !impl.job.base) return { status: 400, body: { ok: false, error: !impl?.job.repo ? "Front repo is missing from its recorded job" : "Front base is missing from its recorded job" } };
-    if (prior) { args = prior.args; cwd = prior.cwd; command = prior.command; }
+    if (prior) { ({ args, cwd, command, prefix } = prior); }
     else {
       let verifyN = 1;
       while (target.files.includes(`verify-${slug}${verifyN === 1 ? "" : `-${verifyN}`}.job.json`)) verifyN++;
-      const prefix = join(target.dir, `verify-${slug}${verifyN === 1 ? "" : `-${verifyN}`}`);
+      prefix = join(target.dir, `verify-${slug}${verifyN === 1 ? "" : `-${verifyN}`}`);
       args = ["verify", "-w", target.issue.workspace, "-r", impl.job.repo, "-d", wt, "-b", impl.job.base, "-o", prefix];
       cwd = target.issue.workspace;
       command = commandText(args);
@@ -549,7 +610,7 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
     const lastReviewer = reviewers[0]?.job.agent;
     const pickArgs = ["pick", "review", "--impl-agent", impl.job.agent, ...(lastReviewer ? ["--exclude-agent", lastReviewer] : []), "-w", target.issue.workspace, "-d", wt];
     if (impl.job.base) pickArgs.push("--base", impl.job.base);
-    if (prior) { args = prior.args; cwd = prior.cwd; command = prior.command; }
+    if (prior) { ({ args, cwd, command, prefix } = prior); }
     else {
       const picked = options.pickReview ? options.pickReview(pickArgs, target.issue.workspace) : runCli(pickArgs, target.issue.workspace);
       if (picked.code !== 0) return { status: 400, body: { ok: false, error: picked.output || "No eligible reviewer" } };
@@ -557,19 +618,20 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
       if (!pickLine) return { status: 400, body: { ok: false, error: "No eligible reviewer was selected" } };
       const pickedArgs = pickLine.trim().split(/\s+/);
       let n = 2; while (target.files.some((f) => f.startsWith(`review${n}-${slug}`))) n++;
-      const prefix = join(target.dir, `review${n}-${slug}`);
+      prefix = join(target.dir, `review${n}-${slug}`);
       args = ["agent", ...pickedArgs, "-t", `${id} review`, "-d", wt, "-o", prefix, ...(impl.job.base ? ["-b", impl.job.base] : []), "-r", "--role", "review", "--", join(target.dir, `${review.name}.prompt.md`)];
       cwd = target.issue.workspace;
       command = `${commandText(pickArgs)} && ${commandText(args)}`;
     }
   } else {
     if (!impl?.job.session || !impl.job.prefix) return { status: 400, body: { ok: false, error: "Front has no resumable implementer session" } };
-    if (prior) { args = prior.args; cwd = prior.cwd; command = prior.command; followupPath = prior.followupPath; }
+    if (prior) { ({ args, cwd, command, prefix, followupPath } = prior); }
     else {
       let resumeN = 1; while (target.files.includes(`fix-${resumeN}-orq.md`)) resumeN++;
       const promptPath = join(target.dir, `fix-${resumeN}-orq.md`);
       followupPath = promptPath;
-      args = ["agent", "-a", impl.job.agent ?? "", "-t", `${id} fix`, "-d", impl.job.repo ?? wt, "-o", impl.job.prefix,
+      prefix = impl.job.prefix;
+      args = ["agent", "-a", impl.job.agent ?? "", "-t", `${id} fix`, "-d", impl.job.repo ?? wt, "-o", prefix,
         "-R", impl.job.session, "--reason", action.reason as string,
         ...(impl.job.base ? ["-b", impl.job.base] : []),
         ...(impl.job.model ? ["-m", impl.job.model] : []), ...(impl.job.effort ? ["-e", impl.job.effort] : []),
@@ -581,8 +643,8 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
   if (action.preview === true) {
     for (const [oldKey, old] of previews) if (Date.now() - old.at > 5 * 60_000) previews.delete(oldKey);
     while (previews.size >= 32) previews.delete(previews.keys().next().value!);
-    previews.set(key, { args, cwd, command, followupPath, at: Date.now() });
-    return { status: 200, body: { ok: true, command } };
+    previews.set(key, { args, cwd, command, prefix, followupPath, at: Date.now() });
+    return { status: 200, body: { ok: true, command, ...(followupPath ? { followupFile: basename(followupPath) } : {}) } };
   }
   const preview = previews.get(key);
   previews.delete(key);
@@ -593,13 +655,13 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
     try { writeFileSync(followupPath, action.prompt as string, { flag: "wx" }); }
     catch { return { status: 400, body: { ok: false, error: "Could not save the follow-up prompt" } }; }
   }
-  let pid = 0;
-  try { pid = options.spawnAction ? options.spawnAction(preview.args, preview.cwd) : detached(preview.args, preview.cwd); }
-  catch (error) {
+  try {
+    const result = await startAction(preview, options.spawnAction ?? spawnCli);
+    return { status: result.ok ? 200 : 409, body: { ...result, command: preview.command } };
+  } catch (error) {
     if (followupPath) rmSync(followupPath, { force: true });
-    return { status: 400, body: { ok: false, command: preview.command, error: error instanceof Error ? error.message : "Could not start action" } };
+    return { status: 400, body: { ok: false, command: preview.command, error: error instanceof Error ? scrub(error.message.trim()) : "Could not start action" } };
   }
-  return { status: 200, body: { ok: true, command: preview.command, pid } };
 }
 
 /** Validates a browser action against the current dashboard data before calling the corresponding CLI command. */

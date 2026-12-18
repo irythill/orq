@@ -261,9 +261,25 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
   const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }] };
   const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
   const launches: { args: string[]; cwd?: string }[] = [], picks: string[][] = [];
+  const children: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = [];
+  let refuseResume = false;
   const server = createDashServer({ token, getBoard: async () => board, getIssues: async () => issues,
     pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium" }; },
-    spawnAction: (args, cwd) => { launches.push({ args, cwd }); return 4321; } });
+    spawnAction: (args, cwd) => {
+      launches.push({ args, cwd });
+      let script: string, scriptArgs: string[] = [];
+      if (args[0] === "verify") script = "setInterval(() => {}, 1000)";
+      else if (args.includes("--role")) {
+        script = 'require("node:fs").writeFileSync(process.argv[1], "{}"); setInterval(() => {}, 1000)';
+        scriptArgs = [`${args[args.indexOf("-o") + 1]}.job.json`];
+      } else if (refuseResume) {
+        script = 'setTimeout(() => { console.error("  round limit reached api_key=private  "); process.exitCode = 4 }, 200)';
+      }
+      else script = 'console.log("  follow-up accepted  ")';
+      const child = spawn(process.execPath, ["-e", script, ...scriptArgs], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      children.push({ child, closed: new Promise((done) => child.once("close", done)) });
+      return child;
+    } });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
   try {
@@ -282,12 +298,14 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.equal(verifyPreview.status, 200);
     assert.equal(verifyPreview.data.command, `orq verify -w ${JSON.stringify(workspace)} -r ${JSON.stringify(wt)} -d ${JSON.stringify(wt)} -b "main" -o ${JSON.stringify(join(dir, "verify-worktree"))}`);
     const verify = await post({ action: "verify", ...target, confirm: true });
-    assert.equal(verify.status, 200); assert.equal(verify.data.pid, 4321);
+    assert.equal(verify.status, 200); assert.equal(verify.data.pid, children[0].child.pid);
+    assert.equal(children[0].child.exitCode, null, "the launcher can outlive the startup window");
     assert.deepEqual(launches.at(-1)?.args, ["verify", "-w", workspace, "-r", wt, "-d", wt, "-b", "main", "-o", join(dir, "verify-worktree")]);
 
     const repickPreview = await post({ action: "review.repick", ...target, preview: true });
     assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
-    await post({ action: "review.repick", ...target, confirm: true });
+    const repicked = await post({ action: "review.repick", ...target, confirm: true });
+    assert.equal(repicked.status, 200); assert.equal(repicked.data.pid, children[1].child.pid);
     assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "-t", `${id} review`, "-d", wt,
       "-o", join(dir, "review2-worktree"), "-b", "main", "-r", "--role", "review", "--", reviewPrompt]);
     assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main"]);
@@ -295,12 +313,20 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "  ", preview: true })).status, 400);
     assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "x".repeat(8193), preview: true })).status, 400);
     const followup = "Please address the remaining finding.\n";
-    assert.equal((await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, preview: true })).status, 200);
+    const resumePreview = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, preview: true });
+    assert.equal(resumePreview.status, 200); assert.equal(resumePreview.data.followupFile, "fix-1-orq.md");
+    assert.equal(existsSync(join(dir, "fix-1-orq.md")), false);
     const resumed = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, confirm: true });
-    assert.equal(resumed.status, 200);
+    assert.equal(resumed.status, 200); assert.equal(resumed.data.output, "follow-up accepted");
     assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "builder", "-t", `${id} fix`, "-d", wt, "-o", impl.prefix, "-R", "session-a",
       "--reason", "verify", "-b", "main", "-m", "model-a", "-e", "low", "-c", "acct-a", "--", join(dir, "fix-1-orq.md")]);
     assert.equal(readFileSync(join(dir, "fix-1-orq.md"), "utf8"), followup);
+    refuseResume = true;
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, preview: true })).status, 200);
+    const refused = await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, confirm: true });
+    assert.equal(refused.status, 409); assert.equal(refused.data.ok, false);
+    assert.equal(refused.data.error, "round limit reached api_key=[redacted]");
+    assert.equal(refused.data.pid, undefined);
     assert.equal((await post({ action: "verify", ...target, confirm: true })).status, 400, "confirmation without preview is refused");
     assert.equal((await post({ action: "verify", ...target, preview: true }, { "x-orq-token": "bad" })).status, 403, "work actions retain the token guard");
     writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify({ ...impl, base: undefined }));
@@ -310,7 +336,11 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     rmSync(reviewPrompt, { force: true });
     const noReviewPrompt = await post({ action: "review.repick", ...target, preview: true });
     assert.equal(noReviewPrompt.status, 400); assert.match(String(noReviewPrompt.data.error), /review prompt/i);
-  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+  } finally {
+    for (const { child } of children) child.kill();
+    await Promise.all(children.map(({ closed }) => closed));
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+  }
 });
 
 test("dash front actions report unavailable metadata and read-only blocks dispatch", async (t) => {
