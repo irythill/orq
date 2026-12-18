@@ -265,18 +265,27 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
   let refuseResume = false;
   const server = createDashServer({ token, getBoard: async () => board, getIssues: async () => issues,
     pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium" }; },
-    spawnAction: (args, cwd) => {
+    spawnAction: (args, cwd, logFd) => {
       launches.push({ args, cwd });
       let script: string, scriptArgs: string[] = [];
       if (args[0] === "verify") script = "setInterval(() => {}, 1000)";
       else if (args.includes("--role")) {
-        script = 'require("node:fs").writeFileSync(process.argv[1], "{}"); setInterval(() => {}, 1000)';
+        script = `
+          const fs = require("node:fs");
+          fs.writeFileSync(process.argv[1], "{}");
+          let tick = 0;
+          const log = setInterval(() => {
+            fs.writeSync(1, "stdout " + ++tick + "\\n");
+            fs.writeSync(2, "stderr " + tick + "\\n");
+            if (tick === 10) clearInterval(log);
+          }, 100);
+        `;
         scriptArgs = [`${args[args.indexOf("-o") + 1]}.job.json`];
       } else if (refuseResume) {
-        script = 'setTimeout(() => { console.error("  round limit reached api_key=private  "); process.exitCode = 4 }, 200)';
+        script = 'setTimeout(() => { console.log("x".repeat(5000)); console.error("  round limit reached api_key=private  "); process.exitCode = 4 }, 200)';
       }
       else script = 'console.log("  follow-up accepted  ")';
-      const child = spawn(process.execPath, ["-e", script, ...scriptArgs], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, ["-e", script, ...scriptArgs], { cwd, stdio: ["ignore", logFd, logFd] });
       children.push({ child, closed: new Promise((done) => child.once("close", done)) });
       return child;
     } });
@@ -299,6 +308,7 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.equal(verifyPreview.data.command, `orq verify -w ${JSON.stringify(workspace)} -r ${JSON.stringify(wt)} -d ${JSON.stringify(wt)} -b "main" -o ${JSON.stringify(join(dir, "verify-worktree"))}`);
     const verify = await post({ action: "verify", ...target, confirm: true });
     assert.equal(verify.status, 200); assert.equal(verify.data.pid, children[0].child.pid);
+    assert.equal(verify.data.started, "timeout");
     assert.equal(children[0].child.exitCode, null, "the launcher can outlive the startup window");
     assert.deepEqual(launches.at(-1)?.args, ["verify", "-w", workspace, "-r", wt, "-d", wt, "-b", "main", "-o", join(dir, "verify-worktree")]);
 
@@ -306,9 +316,16 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
     const repicked = await post({ action: "review.repick", ...target, confirm: true });
     assert.equal(repicked.status, 200); assert.equal(repicked.data.pid, children[1].child.pid);
+    assert.equal(repicked.data.started, "artifact");
+    assert.equal(children[1].child.exitCode, null, "the artifact resolves the request while the launcher is still writing");
     assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "-t", `${id} review`, "-d", wt,
       "-o", join(dir, "review2-worktree"), "-b", "main", "-r", "--role", "review", "--", reviewPrompt]);
     assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main"]);
+    await children[1].closed;
+    assert.equal(children[1].child.exitCode, 0);
+    const reviewerLog = readdirSync(dir).find((file) => /^review2-worktree\.dash-.+\.log$/.test(file));
+    assert.ok(reviewerLog);
+    assert.match(readFileSync(join(dir, reviewerLog), "utf8"), /stdout 10\r?\nstderr 10\r?\n$/);
 
     assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "  ", preview: true })).status, 400);
     assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "x".repeat(8193), preview: true })).status, 400);

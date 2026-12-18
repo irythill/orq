@@ -1,7 +1,7 @@
 /** Serves a read only local web view of the board snapshot. */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,7 +14,7 @@ export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1]
 const DEFAULT_PORT = 4747;
 const ACTION_MAX_BYTES = 16 * 1024;
 const FOLLOWUP_MAX_BYTES = 8 * 1024;
-const STARTUP_OUTPUT_BYTES = 16 * 1024;
+const STARTUP_OUTPUT_BYTES = 4 * 1024;
 const STARTUP_WAIT_MS = 3000;
 
 /**
@@ -416,8 +416,8 @@ export interface DashServerOptions {
   workspaces?: string[];
   token?: string;
   readOnly?: boolean;
-  /** Test seam for detached CLI launches with piped stdout and stderr. */
-  spawnAction?: (args: string[], cwd?: string) => ChildProcess;
+  /** Test seam for detached CLI launches with stdout and stderr redirected to the supplied file descriptor. */
+  spawnAction?: (args: string[], cwd: string | undefined, logFd: number) => ChildProcess;
   /** Test seam for the read-only reviewer selection performed while preparing a re-pick preview. */
   pickReview?: (args: string[], cwd?: string) => { code: number; output: string };
 }
@@ -473,10 +473,10 @@ function runTime(target: FrontTarget, name: string): number {
 /** Formats argv for the confirmation view without changing the argv used to launch the CLI. */
 function commandText(args: string[]): string { return `orq ${args.map((x, i) => i === 0 || /^--?[a-zA-Z][\w-]*$/.test(x) ? x : JSON.stringify(x)).join(" ")}`; }
 
-/** Starts the CLI in a separate process group with pipes for startup diagnostics. */
-function spawnCli(args: string[], cwd?: string): ChildProcess {
+/** Starts the CLI in a separate process group with output directed to its launch log. */
+function spawnCli(args: string[], cwd: string | undefined, logFd: number): ChildProcess {
   const cli = fileURLToPath(new URL("../cli.js", import.meta.url));
-  return spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+  return spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
 }
 
 /** Identifies new or replaced artifacts even when a resume reuses an existing prefix. */
@@ -487,51 +487,59 @@ function artifactStamp(path: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** Caps startup output per stream while continuing to drain the pipe. */
-function captureStartup(stream: ChildProcess["stdout"]): () => string {
-  const buffer = Buffer.alloc(STARTUP_OUTPUT_BYTES);
-  let length = 0;
-  stream?.on("data", (chunk: Buffer) => {
-    if (length < buffer.length) length += chunk.copy(buffer, length);
-  });
-  return () => buffer.toString("utf8", 0, length).trim();
+/** Reads and scrubs the last complete lines in the launch log, within the startup output limit. */
+function startupOutput(logPath: string): string {
+  try {
+    const fd = openSync(logPath, "r");
+    try {
+      const { size } = fstatSync(fd);
+      const offset = Math.max(0, size - STARTUP_OUTPUT_BYTES);
+      const buffer = Buffer.alloc(size - offset);
+      const length = readSync(fd, buffer, 0, buffer.length, offset);
+      const tail = buffer.toString("utf8", 0, length);
+      return String(scrub((offset ? tail.replace(/^[^\n]*(?:\n|$)/, "") : tail).trim()));
+    } finally { closeSync(fd); }
+  } catch { return ""; }
 }
 
-type StartupResult = { ok: true; output: string } | { ok: true; pid: number } | { ok: false; error: string };
+type StartupResult = { ok: true; output: string } | { ok: true; pid: number; started: "artifact" | "timeout" } | { ok: false; error: string };
 
 /** Reports launcher refusals until the new job appears or the startup window elapses. */
-function startAction(preview: WorkPreview, spawner: NonNullable<DashServerOptions["spawnAction"]>): Promise<StartupResult> {
+function startAction(preview: WorkPreview, issueDir: string, spawner: NonNullable<DashServerOptions["spawnAction"]>): Promise<StartupResult> {
   const artifacts = [".job.json", ".pid"].map((suffix) => preview.prefix + suffix);
   const before = artifacts.map(artifactStamp);
-  const child = spawner(preview.args, preview.cwd);
-  const stdout = captureStartup(child.stdout), stderr = captureStartup(child.stderr);
+  const hasNewArtifact = () => artifacts.some((path, i) => {
+    const stamp = artifactStamp(path);
+    return stamp !== undefined && stamp !== before[i];
+  });
+  const logPath = join(issueDir, `${basename(preview.prefix)}.dash-${randomBytes(8).toString("hex")}.log`);
+  const fd = openSync(logPath, "ax", 0o600);
+  let child: ChildProcess;
+  try { child = spawner(preview.args, preview.cwd, fd); }
+  finally { closeSync(fd); }
+  child.unref();
   return new Promise((resolveStart) => {
     function finish(result: StartupResult) {
       clearInterval(check);
       clearTimeout(deadline);
-      child.removeListener("close", exited);
-      child.stdout?.destroy();
-      child.stderr?.destroy();
-      child.unref();
+      child.removeListener("exit", exited);
       resolveStart(result);
     }
     function exited(code: number | null, signal: NodeJS.Signals | null) {
-      if (code === 0) finish({ ok: true, output: String(scrub([stdout(), stderr()].filter(Boolean).join("\n"))) });
-      else finish({ ok: false, error: String(scrub(stderr() || stdout() || `Command exited ${signal ? `with signal ${signal}` : `with code ${code}`}`)) });
+      const output = startupOutput(logPath);
+      if (code === 0) finish({ ok: true, output });
+      else finish({ ok: false, error: output || (signal ? `Command exited with signal ${signal}` : `Command exited with code ${code}`) });
     }
     const check = setInterval(() => {
       if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-      if (artifacts.some((path, i) => {
-        const stamp = artifactStamp(path);
-        return stamp !== undefined && stamp !== before[i];
-      })) finish({ ok: true, pid: child.pid });
-    }, 100);
+      if (hasNewArtifact()) finish({ ok: true, pid: child.pid, started: "artifact" });
+    }, 50);
     const deadline = setTimeout(() => {
       if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
-      else if (child.pid) finish({ ok: true, pid: child.pid });
+      else if (child.pid) finish({ ok: true, pid: child.pid, started: hasNewArtifact() ? "artifact" : "timeout" });
       else finish({ ok: false, error: "Could not start action" });
     }, STARTUP_WAIT_MS);
-    child.once("close", exited);
+    child.once("exit", exited);
     child.once("error", (error) => finish({ ok: false, error: String(scrub(error.message.trim())) }));
   });
 }
@@ -656,7 +664,7 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
     catch { return { status: 400, body: { ok: false, error: "Could not save the follow-up prompt" } }; }
   }
   try {
-    const result = await startAction(preview, options.spawnAction ?? spawnCli);
+    const result = await startAction(preview, target.dir, options.spawnAction ?? spawnCli);
     return { status: result.ok ? 200 : 409, body: { ...result, command: preview.command } };
   } catch (error) {
     if (followupPath) rmSync(followupPath, { force: true });
