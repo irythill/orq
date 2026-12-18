@@ -123,6 +123,11 @@ A seção **Issues** do painel lista cada plano `.orquestra/<issue>/` e suas fre
 review, estado `unreviewed`, caminho da worktree e PR já presente no cache local. Abra uma resposta para carregar o
 arquivo `.out.md` sob demanda. Issues encerradas ficam recolhidas e saem conforme `ui.board_retention_hours`.
 
+Em uma frente registrada, **Verify**, **Re-pick reviewer** e **Resume** oferecem o comando `orq` correspondente. Cada
+ação mostra o comando antes de iniciar; Resume também pede um prompt de continuação em texto simples e um motivo.
+As ações precisam do token daquela execução e ficam indisponíveis quando faltam no registro da frente o repo, a base,
+o prompt de revisão ou a sessão necessários.
+
 Em **PLANS**, `sem revisão aprovada` marca uma frente cujo `HEAD` não tem revisão cruzada aprovada registrada, inclusive
 frentes avulsas. O painel usa o commit registrado pela execução da revisão. Um novo commit ou um rebase exige outra
 aprovação antes de fazer push ou abrir PR. Acima de cinco frentes assim, o painel mostra quatro e uma linha de contagem `+N sem revisão aprovada`; o `orq dash` e o `--json` listam todas. `--json` inclui `fronts` com o `head` atual, os commits `lastReviewed` e

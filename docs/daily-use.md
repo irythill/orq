@@ -118,6 +118,10 @@ The dashboard's **Issues** section lists each `.orquestra/<issue>/` plan and its
 review results, unreviewed state, worktree path and any locally cached PR. Open an answer row to load its `.out.md`
 file on demand. Ended issues collapse and age out according to `ui.board_retention_hours`.
 
+On a recorded front, **Verify**, **Re-pick reviewer** and **Resume** offer the matching `orq` command. Each action
+shows its command before dispatch; Resume also asks for a plain-text follow-up prompt and a reason. Actions need the
+per-run token URL, and are unavailable when the recorded front lacks the required repo, base, review prompt or session.
+
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
 before pushing or opening a PR. Past five such fronts, the board shows four and one `+N more unreviewed` count line; `orq dash` and `--json` list all. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
