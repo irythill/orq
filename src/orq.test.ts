@@ -98,6 +98,156 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
 
+test("dash action API requires its token, accepted Host and same-origin JSON", async (t) => {
+  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [], fronts: [], quota: { lines: [] }, ci: { entries: [] } } as unknown as Snapshot;
+  const server = createDashServer({ token: "test-token", getBoard: async () => board });
+  try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const post = (headers: Record<string, string | undefined>, body = '{"action":"unknown"}', end = true) => new Promise<number>((ok, ko) => {
+    const requestHeaders: Record<string, string | undefined> = { host: `127.0.0.1:${address.port}`, "content-type": "application/json", origin: `http://127.0.0.1:${address.port}`, "x-orq-token": "test-token", ...headers };
+    for (const key of Object.keys(requestHeaders)) if (requestHeaders[key] === undefined) delete requestHeaders[key];
+    const r = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action", headers: requestHeaders }, (res) => {
+      res.on("end", () => ok(res.statusCode ?? 0));
+      res.on("error", ko);
+      res.resume();
+    });
+    r.on("error", ko);
+    if (end) r.end(body);
+    else {
+      r.setTimeout(5_000, () => r.destroy(new Error("No response before the upload ended")));
+      r.write(body);
+    }
+  });
+  try {
+    assert.equal(await post({ "x-orq-token": "" }), 403);
+    assert.equal(await post({ "x-orq-token": "wrong" }), 403);
+    assert.equal(await post({ origin: undefined }), 403);
+    assert.equal(await post({ origin: "http://evil.example" }), 403);
+    assert.equal(await post({ host: `localhost:${address.port + 1}` }), 403);
+    assert.equal(await post({ "sec-fetch-site": "cross-site" }), 403);
+    assert.equal(await post({ "content-type": "text/plain" }), 403);
+    assert.equal(await post({}, "x".repeat(16 * 1024 + 1), false), 413);
+    assert.equal(await post({}), 400);
+    const readonly = createDashServer({ readOnly: true, getBoard: async () => board });
+    await new Promise<void>((resolveListen, reject) => { readonly.once("error", reject); readonly.listen(0, "127.0.0.1", resolveListen); });
+    try {
+      const ro = readonly.address(); assert.ok(ro && typeof ro !== "string");
+      const status = await new Promise<number>((ok, ko) => {
+        const req = httpRequest({ hostname: "127.0.0.1", port: ro.port, method: "POST", path: "/api/action", headers: { host: `127.0.0.1:${ro.port}` } }, (res) => {
+          res.on("end", () => ok(res.statusCode ?? 0));
+          res.on("error", ko);
+          res.resume();
+        });
+        req.on("error", ko);
+        req.end();
+      });
+      assert.equal(status, 405);
+    } finally { await new Promise<void>((resolveClose, reject) => readonly.close((err) => err ? reject(err) : resolveClose())); }
+  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash actions switch agents, block accounts and release another conductor's claim", async (t) => {
+  const { root, env, run } = sandbox();
+  const workspace = join(root, "workspace");
+  const issue = "ABC-123";
+  const owner = join(workspace, ".orquestra", issue, "owner");
+  const otherOwner = join(root, ".orquestra", issue, "owner");
+  const claim = `pane=other-conductor kind=id at=${new Date().toISOString()} name=Other Conductor\n`;
+  const config = join(env.XDG_CONFIG_HOME, "orq", "config.toml");
+  const blocks = join(env.XDG_STATE_HOME, "orq", "blocks.json");
+  const initialConfig = '[agents.builder]\nquota = ["builder-account"]\n';
+  const overrides = { XDG_CONFIG_HOME: env.XDG_CONFIG_HOME, XDG_STATE_HOME: env.XDG_STATE_HOME,
+    ORQ_CONFIG: config, ORQ_CONDUCTOR_ID: "dash-conductor", HERDR_PANE_ID: "" };
+  const previousCwd = process.cwd();
+  const saved = Object.keys(overrides).map((key) => [key, process.env[key]] as const);
+  t.after(() => {
+    process.chdir(previousCwd);
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    rmSync(root, { recursive: true, force: true });
+  });
+  for (const file of [owner, otherOwner, config]) mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(owner, claim);
+  writeFileSync(otherOwner, claim);
+  writeFileSync(config, initialConfig);
+  Object.assign(process.env, overrides);
+  Object.assign(env, overrides);
+  process.chdir(root);
+
+  const workspaces = [root, workspace];
+  const board = { roster: roster({ agents: { builder: { quota: ["builder-account"] } } }, {}),
+    agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
+  const getIssues = async () => ({ issues: assembleIssues(workspaces, board) });
+  const token = "dash-action-test-token";
+  const server = createDashServer({ token, workspaces, getBoard: async () => board, getIssues });
+  try {
+    await new Promise<void>((resolveListen, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolveListen);
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+    t.skip("sandbox does not allow binding a local test port");
+    return;
+  }
+  try {
+    const address = server.address();
+    assert.ok(address && typeof address !== "string");
+    const host = `127.0.0.1:${address.port}`;
+    const post = (body: Record<string, unknown>) => new Promise<{ status: number; body: string }>((resolvePost, reject) => {
+      const req = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action",
+        headers: { host, origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, "sec-fetch-site": "same-origin" } }, (res) => {
+        let response = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => { response += chunk; });
+        res.on("error", reject);
+        res.on("end", () => resolvePost({ status: res.statusCode ?? 0, body: response }));
+      });
+      req.on("error", reject);
+      req.end(JSON.stringify(body));
+    });
+    const succeeds = async (body: Record<string, unknown>) => {
+      const result = await post(body);
+      assert.equal(result.status, 200, result.body);
+      assert.equal(JSON.parse(result.body).ok, true);
+    };
+
+    assert.equal((await post({ action: "unknown" })).status, 400);
+    assert.equal((await post({ action: "agent.off", agent: "unknown" })).status, 400);
+    assert.equal((await post({ action: "claim.release", id: "../ABC-123" })).status, 400);
+    assert.equal((await post({ action: "claim.release", id: "ABC-999" })).status, 400);
+    assert.equal((await post({ action: "claim.release", id: issue })).status, 400);
+    assert.equal(readFileSync(config, "utf8"), initialConfig);
+    assert.equal(existsSync(blocks), false);
+    assert.equal(readFileSync(owner, "utf8"), claim);
+
+    await succeeds({ action: "agent.off", agent: "builder" });
+    assert.match(readFileSync(config, "utf8"), /enabled = false/);
+    await succeeds({ action: "agent.on", agent: "builder" });
+    assert.match(readFileSync(config, "utf8"), /enabled = true/);
+
+    await succeeds({ action: "block", name: "builder-account", days: 1, reason: "maintenance" });
+    const block = JSON.parse(readFileSync(blocks, "utf8"))["builder-account"];
+    assert.ok(block.until > Date.now() / 1000);
+    assert.equal(block.reason, "maintenance");
+    await succeeds({ action: "unblock", name: "builder-account" });
+    assert.deepEqual(JSON.parse(readFileSync(blocks, "utf8")), {});
+
+    assert.equal(run("claim", "-w", workspace, "-r", issue).status, 1);
+    assert.equal(run("claim", "-w", workspace, "-f", issue, "--any").status, 2);
+    assert.equal((await getIssues()).issues.find((entry) => entry.workspace === workspace)?.owner, "Other Conductor");
+    await succeeds({ action: "claim.release", id: issue, workspace });
+    assert.equal(existsSync(owner), false);
+    assert.equal(readFileSync(join(dirname(owner), "last-owner"), "utf8"), claim);
+    assert.equal(readFileSync(otherOwner, "utf8"), claim);
+    assert.equal((await getIssues()).issues.find((entry) => entry.workspace === workspace)?.owner, undefined);
+  } finally {
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+  }
+});
+
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {
   assert.deepEqual([quotaLevel("10%"), quotaLevel("70%"), quotaLevel("90%"), quotaLevel("-"), quotaLevel("?")], ["ok", "warn", "over", "unknown", "unknown"]);
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 0, tightest: "ok" }), "idle");
