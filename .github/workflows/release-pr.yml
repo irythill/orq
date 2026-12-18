@@ -61,7 +61,7 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qam "chore(release): $v"
           git push -qf origin release/next
-          body="Bumps package.json/package-lock.json to $v and moves [Unreleased] to [$v] in both changelogs, so the \`version\` check on the dev → main release PR passes. Opened by the release-pr workflow; rewritten on every push to dev."
+          body="Bumps package.json/package-lock.json to $v and moves [Unreleased] to [$v] in the changelog, so the \`version\` check on the dev → main release PR passes. Opened by the release-pr workflow; rewritten on every push to dev."
           if [ -n "$open" ]; then gh pr edit "$open" --title "chore(release): $v" --body "$body"
           else gh pr create --base dev --head release/next --title "chore(release): $v" --body "$body"; fi
           gh workflow run ci.yml --ref release/next

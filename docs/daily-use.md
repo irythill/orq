@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/daily-use.md)
-
 # Daily use
 
 ## The flow of an issue

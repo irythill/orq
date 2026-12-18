@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # PRs into main: the version and both changelogs must match what the commits since the last tag call for.
+  # PRs into main: the version and the changelog must match what the commits since the last tag call for.
   version:
     if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest

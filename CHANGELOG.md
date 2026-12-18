@@ -2,9 +2,11 @@
 
 What changed in orq, newest first. Dates are when it landed on `main`. Format inspired by
 [Keep a Changelog](https://keepachangelog.com/); versions follow `package.json`.
-Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
+
+### Changed
+- Docs and the changelog are English only: `docs/pt-BR/` and `CHANGELOG.pt-BR.md` are gone and `README.pt-BR.md` points to the English docs. The CLI itself still speaks Portuguese (`orq lang pt`).
 
 ## [0.33.0] — 2026-12-18
 
