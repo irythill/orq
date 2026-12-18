@@ -286,7 +286,7 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.deepEqual(launches.at(-1)?.args, ["verify", "-w", workspace, "-r", wt, "-d", wt, "-b", "main", "-o", join(dir, "verify-worktree")]);
 
     const repickPreview = await post({ action: "review.repick", ...target, preview: true });
-    assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /"--exclude-agent" "reviewer-a"/);
+    assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
     await post({ action: "review.repick", ...target, confirm: true });
     assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "-t", `${id} review`, "-d", wt,
       "-o", join(dir, "review2-worktree"), "-b", "main", "-r", "--role", "review", "--", reviewPrompt]);

@@ -465,7 +465,7 @@ function runTime(target: FrontTarget, name: string): number {
 }
 
 /** Formats argv for the confirmation view without changing the argv used to launch the CLI. */
-function commandText(args: string[]): string { return `orq ${args.map((x) => JSON.stringify(x)).join(" ")}`; }
+function commandText(args: string[]): string { return `orq ${args.map((x, i) => i === 0 || /^--?[a-zA-Z][\w-]*$/.test(x) ? x : JSON.stringify(x)).join(" ")}`; }
 
 /** Starts the CLI detached with its argument vector; no shell parses user controlled values. */
 function detached(args: string[], cwd?: string): number {
