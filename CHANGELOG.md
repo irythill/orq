@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Fixed
+- Reviews whose tags came as inline code (`` `[blocker]` ``, as Gemini on Antigravity writes them) were read as having no verdict, failing the run with `no-verdict` and blocking the agent; a code-span tag at the start of an item now counts. The `/issue` review prompt now asks for the plain tag.
+
 ## [0.32.0] — 2026-12-17
 
 ### Added

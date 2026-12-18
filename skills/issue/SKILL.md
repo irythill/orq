@@ -306,8 +306,8 @@ implementer disagree about a blocker. It never becomes a round by itself: you we
 **Before dispatching:** `git -C $R fetch origin $BASE; git -C $WT merge-base --is-ancestor origin/$BASE HEAD` — if it
 fails, don't review yet: send a fix "rebase on origin/<BASE> and repeat the checks".
 Always **in the same worktree `$WT`**, with the prompt in `$WS/.orquestra/<ID>/review-<repo>.md` = acceptance
-criteria + "review only the attached diff; answer APPROVED or a numbered list of problems, each tagged `[blocker]` or
-`[suggestion]`. Include an explicit APPROVED verdict when there are only suggestions. When a problem is an instance of
+criteria + "review only the attached diff; answer APPROVED or a numbered list of problems, each starting with the plain
+tag [blocker] or [suggestion] (no backticks). Include an explicit APPROVED verdict when there are only suggestions. When a problem is an instance of
 a pattern, list every occurrence in the diff in the same item, not only the first. A blocker has `file:line` and a concrete failure (input or state → wrong result, crash, data loss,
 security hole, broken acceptance criterion); style, naming, refactors and 'could be cleaner' are suggestions".
 The implementer's answer (`impl-<repo>.out.md`) is attached for its `## Decisions` section only: the diff is the source
