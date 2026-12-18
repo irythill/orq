@@ -20,7 +20,7 @@ import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseRes
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
-import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
+import { hasVerdict, reviewApproved, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
@@ -4418,6 +4418,9 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
   assert.equal(hasVerdict(coded), true);
   assert.deepEqual(parseFindings(coded, 1).map((f) => [f.severity, f.file]), [["blocker", "app/tabs/_layout.tsx"], ["suggestion", "a.test.tsx"]]);
   assert.equal(hasVerdict("Tag each item `[blocker]` or `[suggestion]` as asked."), false);
+  const aboutTag = "APPROVED\n\n- `[blocker]` is the tag for blocking findings; none found.";
+  assert.deepEqual(parseFindings(aboutTag, 1), []);
+  assert.equal(reviewApproved(aboutTag), true);
   for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
   const reviewFixture = `## Prior findings
 

@@ -70,7 +70,8 @@ const DESIGN_TAG = /(?:\*\*)?\[design(?::(add|remove))?\](?:\*\*)?/i;
 const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
 // A tag written as inline code at the start of an item ("`[blocker]` ..."), as some models echo the prompt's formatting.
-const CODE_TAG = /^(`+)(\[(?:blocker|major|minor|nit|suggestion|important|critical|design(?::(?:add|remove))?)\])\1/i;
+// It counts only when the item then names a bold title, a link or a file:line, so a sentence about the tag stays prose.
+const CODE_TAG = /^(`+)(\[(?:blocker|major|minor|nit|suggestion|important|critical|design(?::(?:add|remove))?)\])\1(?=.*(?:\*\*\S|\]\(|[\w@./\\-]+\.\w+:\d))/i;
 const RESOLUTION = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i;
 
 /** Extract the target and display title from the text after a finding label. */
