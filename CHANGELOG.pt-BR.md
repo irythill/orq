@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.32.1] — 2026-12-18
+
 ### Alterado
 - O `orq board` não enche mais o PLANS com uma linha por worktree sem revisão aprovada: acima de cinco, mostra quatro e uma linha de contagem `+N sem revisão aprovada`.
 
