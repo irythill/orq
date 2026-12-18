@@ -34,10 +34,12 @@ Exemplo completo e comentado: [`examples/irythill/config.toml`](../../examples/i
 [agents.codex]
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
+enabled = true                           # false: o `orq pick` pula o agente até voltar (`orq agent off|on codex`)
 display_name = "O Construtor"             # rótulo opcional no board, dash, stats e nos títulos dos filhos
 quota  = ["codex"]                       # name in agent-quota's output
 max_parallel = 3                         # no máximo 3 filhos vivos desse agente por vez, em qualquer workspace; acima do limite, o `orq pick` segura e tenta outro candidato (ou sai com 3)
 [agents.codex.accounts.codex]
+enabled = true                           # false: só essa conta é pulada (`orq agent off codex codex`)
 max_parallel = 2                         # mesma ideia, só para essa conta (nome em agents.<x>.quota); os dois limites valem juntos
 [agents.codex.models.impl]
 simple = "gpt-6-sol@low"                 # model@effort, per issue level

@@ -6,6 +6,22 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-18
+
+### Adicionado
+- Liga/desliga duradouro para agentes e contas: `enabled = false` em `[agents.<x>]` ou `[agents.<x>.accounts.<n>]` tira do `orq pick` (motivo `desligado`) até ser religado, ao contrário do `orq block`, que expira. `orq agent off|on <agente> [<conta>]` grava isso no seu config pessoal.
+- O `orq dash` ganhou o painel Availability: cada agente e conta como ligado, desligado ou bloqueado até uma data (com o motivo), e o comando que muda isso, copiado com um clique. O painel continua somente leitura.
+
+## [0.32.1] — 2026-12-18
+
+### Alterado
+- O `orq board` não enche mais o PLANS com uma linha por worktree sem revisão aprovada: acima de cinco, mostra quatro e uma linha de contagem `+N sem revisão aprovada`.
+
+### Corrigido
+- As rodadas de correção não recebem mais orientações contraditórias em sessões grandes: abaixo do limite hard de `policy.budget.context`, o `orq agent -R` só anota o tamanho e o `/issue` segue com `-R`; no limite hard ele avisa para iniciar um agente novo com `--fresh "context"`, que o `/issue` agora descreve.
+- Um item de revisão que só menciona uma tag em código inline (`` `[blocker]` é a tag para…``) não conta mais como achado: a tag em code span só conta quando o item traz título em negrito, link ou `file:line`.
+- Revisões com as tags em código inline (`` `[blocker]` ``, como o Gemini no Antigravity escreve) eram lidas como sem veredito, falhando a execução com `no-verdict` e bloqueando o agente; uma tag em code span no início do item agora conta. O prompt de revisão do `/issue` agora pede a tag sem crases.
+
 ## [0.32.0] — 2026-12-17
 
 ### Adicionado

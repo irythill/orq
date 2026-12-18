@@ -120,7 +120,7 @@ file on demand. Ended issues collapse and age out according to `ui.board_retenti
 
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
-before pushing or opening a PR. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
+before pushing or opening a PR. Past five such fronts, the board shows four and one `+N more unreviewed` count line; `orq dash` and `--json` list all. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
 commits when available, and the `unreviewed` flag. `--line` reports the count when any fronts are unreviewed.
 
 A `-T` agent on herdr whose end-of-turn hook never fires is signalled after its screen stays quiet (idle in herdr, no

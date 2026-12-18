@@ -13,6 +13,7 @@ import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
+import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
@@ -20,12 +21,12 @@ import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseRes
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
-import { hasVerdict, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
+import { hasVerdict, reviewApproved, metrics, parseFindings, repeats, similar, slowRounds, freshRounds, mark } from "./rounds.js";
 import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, format, fromCache, groupKey, groupLines, humanReset, learnExhausted, mergeLearned, minimaxFromRemains, modelLines } from "./quota.js";
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 
@@ -564,6 +565,16 @@ test("board reports unreviewed HEADs for ad-hoc and issue worktrees", async (t) 
   const line = run("board", "--line", "-w", ws);
   assert.equal(line.status, 0, line.stderr);
   assert.match(line.stdout.trim(), / · unreviewed 2$/);
+});
+
+test("board collapses a long unreviewed list into one count line", async () => {
+  const { render } = await import("./commands/board.js");
+  const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
+    agents: [], conductors: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+  const fronts = Array.from({ length: 12 }, (_, i) => ({ workspace: "/w", name: `DEMO-${i % 3}`, worktree: `/w/.worktrees/api-${i}`, head: "h", unreviewed: true }));
+  const text = render({ ...base, fronts } as never, "terminal", 100, "none").join("\n");
+  assert.equal(text.match(/^ unreviewed /gm)?.length, 4);
+  assert.match(text, /^ \+8 more unreviewed in 3 issue\(s\) · orq dash lists them$/m);
 });
 
 test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
@@ -4403,6 +4414,14 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
     assert.equal(hasVerdict(ok), true, ok);
   assert.equal(hasVerdict("The approach is not approved by me yet, still reading"), false); // "approved" mid-sentence is not a verdict
   assert.equal(hasVerdict("NOT RESOLVED anywhere in prose"), false);
+  // Tags as inline code at the start of an item still count; a tag quoted mid-sentence does not.
+  const coded = "1. `[blocker]` **Android icons break at runtime** — [app/tabs/_layout.tsx:12](file:///w/.worktrees/m-1.review-9/app/tabs/_layout.tsx#L12)\n   - detail\n\n2. `[suggestion]` [a.test.tsx:8-11](file:///w/a.test.tsx#L8-L11) — prefer spyOn";
+  assert.equal(hasVerdict(coded), true);
+  assert.deepEqual(parseFindings(coded, 1).map((f) => [f.severity, f.file]), [["blocker", "app/tabs/_layout.tsx"], ["suggestion", "a.test.tsx"]]);
+  assert.equal(hasVerdict("Tag each item `[blocker]` or `[suggestion]` as asked."), false);
+  const aboutTag = "APPROVED\n\n- `[blocker]` is the tag for blocking findings; none found.";
+  assert.deepEqual(parseFindings(aboutTag, 1), []);
+  assert.equal(reviewApproved(aboutTag), true);
   for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
   const reviewFixture = `## Prior findings
 
@@ -6696,4 +6715,55 @@ test("board: a TUI run killed before its state got a status ends from its .done,
     assert.equal(endedRun(p, t(0), t(10), true, notices)?.end, t(5));
     assert.deepEqual(endedRun(p, t(10), Infinity, false), { status: "ok", rc: 0, end: t(12) });
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("agent -R context band: soft keeps -R, hard asks for a fresh agent", async () => {
+  const { followUpWarnings } = await import("./commands/agent.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ctx-band-")), O = join(dir, "impl-api"), P = join(dir, "fix-1.md");
+  writeFileSync(P, "1. fix it\n");
+  const b = { context: [300_000, 600_000], scope_new_files: 0 } as never;
+  const at = (context: number) => { writeFileSync(`${O}.meter.json`, JSON.stringify({ context })); return followUpWarnings(O, P, "s-1", b).join("\n"); };
+  assert.equal(at(100_000), "");
+  assert.match(at(313_000), /keep -R/);
+  assert.doesNotMatch(at(313_000), /--fresh/);
+  assert.match(at(650_000), /--fresh "context"/);
+});
+
+test("enabled: pick skips a disabled agent or account, with the reason", () => {
+  const cfg = { policy: { review: "any" }, agents: {
+    x: { vendor: "a", roles: ["impl"], quota: ["x1", "x2"], accounts: { x1: { enabled: false } } },
+    y: { vendor: "b", roles: ["impl"], quota: ["y"], enabled: false } } };
+  const r = pickAgent({ cfg, role: "impl", level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [],
+    quota: { x1: 10, x2: 10, y: 10 }, windows: parseWindows("x1 5h=10% week=10%\nx2 5h=10% week=10%\ny 5h=10% week=10%") });
+  assert.deepEqual(r.cands.map((c) => [c.agent, c.acct]), [["x", "x2"]]);
+  assert.ok(r.notes.some((n) => /^y: disabled \(orq agent on y\)/.test(n)), r.notes.join("\n"));
+  const both = { ...cfg, agents: { ...cfg.agents, x: { ...cfg.agents.x, accounts: { x1: { enabled: false }, x2: { enabled: "false" } } } } };
+  const none = pickAgent({ cfg: both, role: "impl", level: "medium", exclude: new Set<string>(), stats: [], blocks: new Set<string>(), recent: [], quota: {} });
+  assert.equal(none.best, undefined);
+  assert.ok(none.notes.some((n) => /^x: x1: disabled, x2: disabled$/.test(n)), none.notes.join("\n"));
+});
+
+test("enabled: roster states and commands, TOML edit refuses what would not parse", () => {
+  const cfg = { agents: { b: { enabled: false }, a: { quota: ["p", "q"], accounts: { q: { enabled: false } } } } };
+  assert.deepEqual(roster(cfg, { p: { until: 100, reason: "quota" }, b: { until: 100 } }).map((e) => [e.name, e.state, e.command]), [
+    ["a", "enabled", "orq agent off a"], ["p", "blocked", "orq block -r p"], ["q", "disabled", "orq agent on a q"], ["b", "disabled", "orq agent on b"]]);
+  assert.equal(rosterStatus({ state: "blocked", until: 5, reason: "quota" }, (t) => `T${t}`), "blocked until T5 · quota");
+  assert.equal(rosterStatus({ state: "disabled" }, String), "off");
+  assert.equal(setEnabledToml("[agents.a]\nrun = \"x\"\n", "agents.a", false), "[agents.a]\nrun = \"x\"\nenabled = false\n");
+  assert.throws(() => setEnabledToml("agents = { a = { run = \"x\" } }\n", "agents.a", false), /by hand/);
+});
+
+test("enabled: orq agent off/on writes the personal config and validates names", () => {
+  const { env, run } = sandbox();
+  const f = join(env.XDG_CONFIG_HOME!, "orq", "config.toml");
+  mkdirSync(dirname(f), { recursive: true });
+  writeFileSync(f, "[agents.codex]\nquota = [\"c1\"]\n");
+  assert.equal(run("agent", "off", "nope").status, 2);
+  assert.equal(run("agent", "off", "codex", "zz").status, 2);
+  assert.match(run("agent", "off", "codex").stdout, /codex off/);
+  assert.match(readFileSync(f, "utf8"), /\[agents\.codex\]\nquota = \["c1"\]\nenabled = false/);
+  assert.match(run("agent", "off", "codex", "c1").stdout, /codex c1 off/);
+  assert.match(readFileSync(f, "utf8"), /\[agents\.codex\.accounts\.c1\]\nenabled = false/);
+  assert.match(run("agent", "on", "codex").stdout, /codex on/);
+  assert.match(readFileSync(f, "utf8"), /enabled = true/);
 });

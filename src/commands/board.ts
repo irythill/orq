@@ -22,6 +22,7 @@ import { collectRuns, type Row, rows } from "../stats.js";
 import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
+import { roster, type RosterEntry } from "../enabled.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 
@@ -51,11 +52,15 @@ export interface Snapshot {
   issueRounds?: { workspace: string; name: string; rounds: Pick<Metrics, "rounds" | "max" | "level"> }[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
+  roster?: RosterEntry[]; // every configured agent/account: enabled, disabled or blocked (orq dash)
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
 }
 
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
 const models = new Map<string, string | undefined>();
+
+/** Unreviewed worktree lines shown in PLANS before the rest collapse into one count. */
+const UNREVIEWED_LINES = 5;
 
 function frontFolders(wss: string[]): { workspace: string; name: string }[] {
   return [...new Set(wss)].flatMap((workspace) => {
@@ -445,12 +450,13 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   const [owners, fronts] = await Promise.all([conductors(wss), frontReviews(folders)]);
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
+  const blocks = loadBlocks();
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
       const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
     }),
-    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
 
@@ -566,10 +572,15 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     out.push(`   ${pending.length ? c.wrn : c.mut}${m(`${pending.length} pending decision(s)`, `${pending.length} decisão(ões) pendente(s)`)}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
   }
   if (!(s.plans ?? []).length) out.push(` ${c.mut}${m("no plans", "nenhum plano")}${c.r}`);
-  for (const f of s.fronts ?? []) {
-    if (!f.unreviewed) continue;
+  const unreviewed = (s.fronts ?? []).filter((f) => f.unreviewed);
+  const shownUnreviewed = unreviewed.length > UNREVIEWED_LINES ? unreviewed.slice(0, UNREVIEWED_LINES - 1) : unreviewed;
+  for (const f of shownUnreviewed) {
     const label = `${f.name} · ${basename(f.worktree)}`;
     out.push(` ${c.wrn}${m("unreviewed", "sem revisão aprovada")}${c.r} ${c.ink}${fit(label, Math.max(20, W - 24)).trimEnd()}${c.r}`);
+  }
+  if (unreviewed.length > shownUnreviewed.length) {
+    const more = unreviewed.length - shownUnreviewed.length, issues = new Set(unreviewed.slice(shownUnreviewed.length).map((f) => f.name)).size;
+    out.push(` ${c.wrn}${m(`+${more} more unreviewed`, `+${more} sem revisão aprovada`)}${c.r} ${c.mut}${m(`in ${issues} issue(s) · orq dash lists them`, `em ${issues} issue(s) · orq dash lista todas`)}${c.r}`);
   }
 
   section("MONITOR", m("CI/CD", "CI/CD"));

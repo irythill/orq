@@ -71,6 +71,14 @@ export function scoreCols(role: string): { rounds: boolean; approved: boolean } 
   return { rounds: role === "fix" || role === "review", approved: role === "impl" };
 }
 
+/** One availability row's status text ("off", "blocked until 12/20 10:00 · quota", "on"). Also embedded in the page
+ *  via `${rosterStatus}` — keep it self-contained. */
+export function rosterStatus(e: { state: string; until?: number; reason?: string }, fmt: (secs: number) => string): string {
+  if (e.state === "disabled") return "off";
+  if (e.state === "blocked") return "blocked" + (e.until ? " until " + fmt(e.until) : "") + (e.reason ? " · " + e.reason : "");
+  return "on";
+}
+
 const CSS = `
 :root{color-scheme:dark light;
   --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#9089a0;--line:#3e3c4c;--line2:#68647c;
@@ -110,6 +118,9 @@ h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;
 .chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
 main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .wide{grid-column:1/-1}
+.avail{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:3px 0}
+.avail-acct b{padding-left:16px;font-weight:400}
+.avail-cmd{cursor:copy;font-size:12px;color:var(--mut)}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
 .group+.group{margin-top:16px}
@@ -181,6 +192,7 @@ export const DASH_HTML = `<!doctype html>
 <section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
 <section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
 <section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
+<section id="availability" class="wide pixel-box"><div class="frame"><h2>Availability · orq pick</h2><div class="cards"></div></div></section>
 <section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
 <section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
 </main>
@@ -193,6 +205,7 @@ ${shortWorkspace}
 ${quotaMetric}
 ${liveSecs}
 ${scoreCols}
+${rosterStatus}
 let endedOpen=false,online=true,lastSnapshot=null;
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
@@ -257,6 +270,13 @@ function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.
   }
   if(!lines.length)c.append(el('div','muted','No quota data'))}
 
+function renderAvailability(s){const c=box('availability');c.replaceChildren();const list=s.roster||[];
+  const when=t=>new Date(t*1000).toLocaleString([],{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+  for(const e of list){const r=el('div','row avail'+(e.account?' avail-acct':'')),cmd=el('code','avail-cmd',e.command,'Click to copy');
+    cmd.onclick=()=>{navigator.clipboard?.writeText(e.command).then(()=>flash(cmd),()=>{})};
+    r.append(el('b','trunc',e.account?e.account:e.agent),el('span',e.state==='disabled'?'text-err':e.state==='blocked'?'level-warn':'level-ok',rosterStatus(e,when)),cmd);c.append(r)}
+  if(!list.length)c.append(el('div','muted','No agents configured'))}
+
 function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
   for(const e of entries){const r=el('div','row'),state=String(e.state||'unknown');
     r.append(el('b','',e.issue+' · '+(e.repo||'')),el('span',state==='failed'?'text-err':'muted',' · '+state));c.append(r)}
@@ -303,7 +323,7 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
 
 function update(s){
   lastSnapshot=s;
-  renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);drawStats(s.scoreboard||[]);
+  renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);renderAvailability(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
   const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;

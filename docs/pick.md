@@ -4,7 +4,7 @@
 
 ## How `orq pick` chooses
 
-1. **Filters:** only agents with that role whose CLI is on the PATH, under the quota limit, not blocked (`orq block`)
+1. **Filters:** only agents with that role whose CLI is on the PATH, under the quota limit, not turned off (`orq agent off`), not blocked (`orq block`)
    and, for reviews, from a vendor other than the implementer's (and, for a round's delta, able to review a commit:
    `base_commit`). With several accounts, it takes the least scarce one, then the least used.
 2. **Scores:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
@@ -36,9 +36,13 @@ orq pick review --impl-agent codex --explain     # every candidate's score and w
 orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
 orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
 orq block list                                   # list active blocks; `ls` and `-l` are aliases
+orq agent off copilot                            # out of the picks until `orq agent on copilot`; never expires
+orq agent off claude work                        # same for one account of an agent
 orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
 ```
-`orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
+`orq block` accepts configured agent and quota/account names. A block always expires; `orq agent off` writes
+`enabled = false` under `[agents.<x>]` (or `[agents.<x>.accounts.<n>]`) in your personal config and lasts until
+`orq agent on`. `orq dash` lists every agent and account as on, off or blocked, with the command that flips it. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
 ## Optional task-level suggestion
@@ -109,7 +113,8 @@ Other agents get no readings (nothing is guessed), and a reading the stream does
 | the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop` |
 | N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop` |
 | a follow-up (`-R`) that names many files the run never touched | `scope_new_files = 6` | warning at launch: a separate agent may fit better |
-| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | warning at launch: a fresh agent with a summary costs less |
+| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | note at launch: keep `-R` |
+| `-R` on a session whose last turn re-sent more than the `context` hard limit | (the `context` hard limit) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary |
 | an answer naming repo files that don't exist | always | `refs-missing=N` in `.done` and the done line |
 | an answer saying the tests pass while `orq verify` fails on the same commit | always | `claimed-pass=<prefix>` in the verify's `.done`, its report and the done line |
 

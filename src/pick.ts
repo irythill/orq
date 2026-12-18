@@ -1,4 +1,5 @@
 /** Selects an eligible agent, model, effort, and account for a role. */
+import { isOff } from "./enabled.js";
 import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
 import { m } from "./i18n.js";
@@ -339,6 +340,7 @@ function pickOnce(inp: PickInput): PickResult {
     const a = agents[name];
     if (!a) { out(name, m("not declared in [agents]", "não declarado em [agents]")); continue; }
     if (inp.exclude.has(name)) { out(name, m("excluded (--exclude-agent)", "excluído (--exclude-agent)")); continue; }
+    if (isOff(a.enabled)) { out(name, m(`disabled (orq agent on ${name})`, `desligado (orq agent on ${name})`)); continue; }
     if (inp.blocks.has(name)) { out(name, m("blocked (orq block -l)", "bloqueado (orq block -l)")); continue; }
     const maxParallel = Number(a.max_parallel ?? 0);
     if (maxParallel > 0) {
@@ -384,6 +386,7 @@ function pickOnce(inp: PickInput): PickResult {
     // An account over its own max_parallel (agents.<x>.accounts.<n>.max_parallel) is held, same as a blocked one.
     const acctAccounts = (a.accounts as Record<string, Obj> | undefined) ?? {};
     const acctHold = (n: string): string | undefined => {
+      if (isOff(acctAccounts[n]?.enabled)) return m("disabled", "desligado");
       if (inp.blocks.has(n)) return m("blocked", "bloqueado");
       const mp = Number(acctAccounts[n]?.max_parallel ?? 0), live = inp.liveByAccount?.get(acctKey(name, n)) ?? 0;
       return mp > 0 && live >= mp ? `held: max_parallel ${live}/${mp} (account ${n})` : undefined;

@@ -125,7 +125,7 @@ arquivo `.out.md` sob demanda. Issues encerradas ficam recolhidas e saem conform
 
 Em **PLANS**, `sem revisão aprovada` marca uma frente cujo `HEAD` não tem revisão cruzada aprovada registrada, inclusive
 frentes avulsas. O painel usa o commit registrado pela execução da revisão. Um novo commit ou um rebase exige outra
-aprovação antes de fazer push ou abrir PR. `--json` inclui `fronts` com o `head` atual, os commits `lastReviewed` e
+aprovação antes de fazer push ou abrir PR. Acima de cinco frentes assim, o painel mostra quatro e uma linha de contagem `+N sem revisão aprovada`; o `orq dash` e o `--json` listam todas. `--json` inclui `fronts` com o `head` atual, os commits `lastReviewed` e
 `lastApproved` quando disponíveis e o indicador `unreviewed`. `--line` mostra a contagem quando há frentes sem aprovação.
 
 Um agente `-T` no herdr cujo hook de fim de turno nunca dispara é sinalizado depois que a tela fica quieta (ociosa no

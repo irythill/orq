@@ -6,6 +6,22 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-18
+
+### Added
+- Lasting on/off switch for agents and accounts: `enabled = false` under `[agents.<x>]` or `[agents.<x>.accounts.<n>]` takes it out of `orq pick` (reason `disabled`) until turned back on, unlike `orq block`, which expires. `orq agent off|on <agent> [<account>]` writes it to your personal config.
+- `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click. The dashboard stays read-only.
+
+## [0.32.1] — 2026-12-18
+
+### Changed
+- `orq board` no longer floods PLANS with one line per unreviewed worktree: past five, it shows four and a `+N more unreviewed` count line.
+
+### Fixed
+- Fix rounds no longer get contradictory advice on large sessions: below the `policy.budget.context` hard limit `orq agent -R` only notes the size and `/issue` keeps `-R`; at the hard limit it warns to start a fresh agent with `--fresh "context"`, which `/issue` now describes.
+- A review item that only mentions a tag as inline code (`` `[blocker]` is the tag for…``) no longer counts as a finding: the code-span tag counts only when the item names a bold title, a link or a `file:line`.
+- Reviews whose tags came as inline code (`` `[blocker]` ``, as Gemini on Antigravity writes them) were read as having no verdict, failing the run with `no-verdict` and blocking the agent; a code-span tag at the start of an item now counts. The `/issue` review prompt now asks for the plain tag.
+
 ## [0.32.0] — 2026-12-17
 
 ### Added
