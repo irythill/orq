@@ -4,7 +4,7 @@
 
 ## How `orq pick` chooses
 
-1. **Filters:** only agents with that role whose CLI is on the PATH, under the quota limit, not blocked (`orq block`)
+1. **Filters:** only agents with that role whose CLI is on the PATH, under the quota limit, not turned off (`orq agent off`), not blocked (`orq block`)
    and, for reviews, from a vendor other than the implementer's (and, for a round's delta, able to review a commit:
    `base_commit`). With several accounts, it takes the least scarce one, then the least used.
 2. **Scores:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
@@ -36,9 +36,13 @@ orq pick review --impl-agent codex --explain     # every candidate's score and w
 orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
 orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
 orq block list                                   # list active blocks; `ls` and `-l` are aliases
+orq agent off copilot                            # out of the picks until `orq agent on copilot`; never expires
+orq agent off claude work                        # same for one account of an agent
 orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
 ```
-`orq block` accepts configured agent and quota/account names. If `orq stats` cannot find `.orquestra/` in the chosen
+`orq block` accepts configured agent and quota/account names. A block always expires; `orq agent off` writes
+`enabled = false` under `[agents.<x>]` (or `[agents.<x>.accounts.<n>]`) in your personal config and lasts until
+`orq agent on`. `orq dash` lists every agent and account as on, off or blocked, with the command that flips it. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
 ## Optional task-level suggestion

@@ -22,6 +22,7 @@ import { collectRuns, type Row, rows } from "../stats.js";
 import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
+import { roster, type RosterEntry } from "../enabled.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 
@@ -51,6 +52,7 @@ export interface Snapshot {
   issueRounds?: { workspace: string; name: string; rounds: Pick<Metrics, "rounds" | "max" | "level"> }[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
+  roster?: RosterEntry[]; // every configured agent/account: enabled, disabled or blocked (orq dash)
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
 }
 
@@ -448,12 +450,13 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   const [owners, fronts] = await Promise.all([conductors(wss), frontReviews(folders)]);
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
+  const blocks = loadBlocks();
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
       const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
     }),
-    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks: loadBlocks(), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
   };
 }
 

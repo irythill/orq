@@ -4,6 +4,7 @@ import { ConfigError, getPath, loadConfig } from "./config.js";
 import { banner, infoLines, version } from "./banner.js";
 import { detectLang, m, setLang } from "./i18n.js";
 import { agent, USAGE as AGENT } from "./commands/agent.js";
+import { USAGE as AGENT_SWITCH } from "./enabled.js";
 import { board, USAGE as BOARD } from "./commands/board.js";
 import { baseline, USAGE as BASELINE } from "./commands/baseline.js";
 import { block, USAGE as BLOCK } from "./commands/block.js";
@@ -53,6 +54,7 @@ ${DASH}
 ${LOCK}
 ${RUN}
 ${AGENT}
+${AGENT_SWITCH}
 ${WAIT}
 ${HANDOFF}
 ${VERIFY}

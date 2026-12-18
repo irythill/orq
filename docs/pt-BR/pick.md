@@ -5,7 +5,7 @@
 ## Como o `orq pick` escolhe
 
 1. **Filtros:** só agentes com aquele papel cuja CLI está no PATH, abaixo do limite de quota, não bloqueados
-   (`orq block`) e, para reviews, de um vendor diferente do implementador (e, para o delta de uma rodada, capazes de
+   (`orq block`) nem desligados (`orq agent off`) e, para reviews, de um vendor diferente do implementador (e, para o delta de uma rodada, capazes de
    revisar um commit: `base_commit`). Com várias contas, fica com a menos escassa e, como desempate, a menos usada.
 2. **Pontuação:** `quality × delivery + tokens × economy + speed × quickness + looping × loop-free + hallucination × grounded
    − rotation × recent picks − scarcity × escassez da conta`. Os números vêm do histórico (`orq stats`); um agente com poucas execuções usa o `prior` da
@@ -36,9 +36,13 @@ orq pick review --impl-agent codex --explain     # every candidate's score and w
 orq stats --days 30                              # scoreboard per agent and model: delivery, approval, time (to the first turn), tokens, loop%, halluc%
 orq block antigravity --days 3                   # out of the picks (e.g. weekly quota gone, no collector for it)
 orq block list                                   # listar bloqueios ativos; `ls` e `-l` também funcionam
+orq agent off copilot                            # fora das escolhas até `orq agent on copilot`; não expira
+orq agent off claude work                        # o mesmo para uma conta de um agente
 orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implementer's agent/model/account, effort +1
 ```
-`orq block` aceita nomes de agentes e de contas/cotas configurados. Se `orq stats` não encontrar `.orquestra/` no
+`orq block` aceita nomes de agentes e de contas/cotas configurados. Um bloqueio sempre expira; `orq agent off`
+grava `enabled = false` em `[agents.<x>]` (ou `[agents.<x>.accounts.<n>]`) no seu config pessoal e vale até
+`orq agent on`. O `orq dash` lista cada agente e conta como ligado, desligado ou bloqueado, com o comando que inverte isso. Se `orq stats` não encontrar `.orquestra/` no
 workspace escolhido, ele encerra com uma dica dos workspaces recentes que têm execuções; passe um deles com `-w`.
 
 ## Sugestão opcional de nível da tarefa
