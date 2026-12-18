@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/conductor-continuation.md)
-
 # Conductor continuation
 
 After dispatching a child, the conductor has to find out when it finishes. Being able to start a background process is

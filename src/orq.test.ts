@@ -1800,8 +1800,7 @@ console.log("APPROVED");\n`);
 });
 
 test("classifier: documented pick commands include the required role", () => {
-  const files = ["CHANGELOG.md", "CHANGELOG.pt-BR.md", "docs/configuration.md", "docs/pt-BR/configuration.md",
-    "docs/pick.md", "docs/pt-BR/pick.md", "skills/issue/SKILL.md"];
+  const files = ["CHANGELOG.md", "docs/configuration.md", "docs/pick.md", "skills/issue/SKILL.md"];
   for (const file of files)
     assert.doesNotMatch(readFileSync(new URL("../" + file, import.meta.url), "utf8"), /\borq\s+pick\s+--classify\b/, file);
 });
@@ -6524,7 +6523,7 @@ test("rounds applies severity judgments before severity counts and repeat alerts
   rmSync(root, { recursive: true, force: true });
 });
 
-test("release: version from conventional commits; check wants package, lock and both changelogs", async () => {
+test("release: version from conventional commits; check wants package, lock and the changelog", async () => {
   const mod = "../scripts/release.mjs";
   const { bumpOf, next, problems } = await import(mod);
   const c = (subject: string, body = "") => ({ subject, body });
@@ -6539,16 +6538,16 @@ test("release: version from conventional commits; check wants package, lock and 
   assert.deepEqual(next("v1.2.3", [c("fix: a")]).next, "1.2.4");
   assert.equal(next("v1.2.3", [c("docs: a")]).next, null);
   const log = (v: string, unrel = "") => `# C\n\n## [Unreleased]\n${unrel}\n## [${v}] — d\n- x\n`;
-  const ok = { pkg: { version: "0.7.0" }, lock: { version: "0.7.0" }, en: log("0.7.0"), pt: log("0.7.0") };
+  const ok = { pkg: { version: "0.7.0" }, lock: { version: "0.7.0" }, en: log("0.7.0") };
   assert.deepEqual(problems("0.7.0", ok), []);
-  const bad = problems("0.7.0", { ...ok, pkg: { version: "0.6.1" }, pt: log("0.6.1", "### Fixed\n- y\n") });
+  const bad = problems("0.7.0", { ...ok, pkg: { version: "0.6.1" }, en: log("0.6.1", "### Fixed\n- y\n") });
   assert.equal(bad.length, 3, bad.join("\n"));
   // bump: what it writes passes check; the unreleased entries land under the new heading; a second bump changes nothing.
   const { bumped } = await import(mod);
   const pending = { pkg: { name: "p", version: "0.6.1" }, lock: { version: "0.6.1", packages: { "": { version: "0.6.1" }, "node_modules/x": { version: "1.0.0" } } },
-    en: log("0.6.1", "\n### Fixed\n- y\n"), pt: log("0.6.1", "\n### Corrigido\n- y\n") };
+    en: log("0.6.1", "\n### Fixed\n- y\n") };
   const b = bumped("0.7.0", "2026-11-18", pending);
-  const parsed = { pkg: JSON.parse(b.pkg), lock: JSON.parse(b.lock), en: b.en, pt: b.pt };
+  const parsed = { pkg: JSON.parse(b.pkg), lock: JSON.parse(b.lock), en: b.en };
   assert.deepEqual(problems("0.7.0", parsed), []);
   assert.equal(parsed.lock.packages[""].version, "0.7.0");
   assert.equal(parsed.lock.packages["node_modules/x"].version, "1.0.0");
@@ -6556,12 +6555,12 @@ test("release: version from conventional commits; check wants package, lock and 
   assert.equal(bumped("0.7.0", "2026-11-19", parsed).en, b.en);
   // A version prepared but not published, with more landing since: merged into it heading by heading, new first, new date.
   const late = `# C\n\n## [Unreleased]\n\n### Added\n- new\n\n### Changed\n- c2\n\n## [0.7.0] — 2026-11-18\n\n### Changed\n- c1\n\n### Fixed\n- y\n\n## [0.6.1] — d\n- x\n`;
-  const m2 = bumped("0.7.0", "2026-11-27", { ...parsed, en: late, pt: late });
+  const m2 = bumped("0.7.0", "2026-11-27", { ...parsed, en: late });
   assert.equal(m2.en, `# C\n\n## [Unreleased]\n\n## [0.7.0] — 2026-11-27\n\n### Added\n- new\n\n### Changed\n- c2\n- c1\n\n### Fixed\n- y\n\n## [0.6.1] — d\n- x\n`);
-  assert.deepEqual(problems("0.7.0", { ...parsed, en: m2.en, pt: m2.pt }), []);
+  assert.deepEqual(problems("0.7.0", { ...parsed, en: m2.en }), []);
   // ...also when the version is the last section of the file
   const tail = `# C\n\n## [Unreleased]\n\n### Fixed\n- z\n\n## [0.7.0] — d\n\n### Fixed\n- y\n`;
-  assert.equal(bumped("0.7.0", "e", { ...parsed, en: tail, pt: tail }).en, `# C\n\n## [Unreleased]\n\n## [0.7.0] — e\n\n### Fixed\n- z\n- y\n\n`);
+  assert.equal(bumped("0.7.0", "e", { ...parsed, en: tail }).en, `# C\n\n## [Unreleased]\n\n## [0.7.0] — e\n\n### Fixed\n- z\n- y\n\n`);
 });
 
 test("harness: wait strategy follows capabilities, not background-process support (#119)", async () => {

@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/pick.md)
-
 # How orq picks agents
 
 ## How `orq pick` chooses

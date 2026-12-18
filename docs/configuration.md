@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/configuration.md)
-
 # Configuration
 
 ## Supported agents

@@ -9,7 +9,7 @@
 - `npm test` passes locally (it builds with `tsc`, then runs the test suite).
 - Commits and PR text are in English. The PR title is a [Conventional Commit](https://www.conventionalcommits.org/)
   (`fix(pick): …`, `feat(agent): …`): it becomes the squash commit, and the release version is derived from it.
-- Add a line to `CHANGELOG.md` and `CHANGELOG.pt-BR.md` under `[Unreleased]` for any user-visible change.
+- Add a line to `CHANGELOG.md` under `[Unreleased]` for any user-visible change.
 - Comments: JSDoc on modules and important functions; inline comments only where the code is hard to follow.
 
 ## CI
@@ -27,7 +27,7 @@ patch, `type!:` or `BREAKING CHANGE:` → major (minor while on 0.x); `chore`, `
 - Every push to `dev` opens or updates the `dev → main` PR, listing the commits and the version they call for.
 - While `dev` doesn't carry that version yet, the same workflow opens (or rewrites) a `chore(release): <v>` PR from
   `release/next` into `dev` that bumps `package.json`/`package-lock.json` and moves `[Unreleased]` to
-  `## [<v>] — <date>` in both changelogs (`node scripts/release.mjs bump`), and dispatches `ci` on it. The `version`
+  `## [<v>] — <date>` in the changelog (`node scripts/release.mjs bump`), and dispatches `ci` on it. The `version`
   check on the `dev → main` PR fails until that PR is merged.
 - Merging into `main` tags `v<version>`, publishes to npm (trusted publishing, with provenance) and creates the GitHub
   release from the changelog section.
