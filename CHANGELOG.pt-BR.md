@@ -6,6 +6,8 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-18
+
 ### Adicionado
 - Liga/desliga duradouro para agentes e contas: `enabled = false` em `[agents.<x>]` ou `[agents.<x>.accounts.<n>]` tira do `orq pick` (motivo `desligado`) até ser religado, ao contrário do `orq block`, que expira. `orq agent off|on <agente> [<conta>]` grava isso no seu config pessoal.
 - O `orq dash` ganhou o painel Availability: cada agente e conta como ligado, desligado ou bloqueado até uma data (com o motivo), e o comando que muda isso, copiado com um clique. O painel continua somente leitura.

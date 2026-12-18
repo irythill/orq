@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.33.0] — 2026-12-18
+
 ### Added
 - Lasting on/off switch for agents and accounts: `enabled = false` under `[agents.<x>]` or `[agents.<x>.accounts.<n>]` takes it out of `orq pick` (reason `disabled`) until turned back on, unlike `orq block`, which expires. `orq agent off|on <agent> [<account>]` writes it to your personal config.
 - `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click. The dashboard stays read-only.
