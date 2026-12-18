@@ -1,4 +1,5 @@
 /** Launches agents, tracks their sessions and results, and enforces run and TUI lifecycle limits. */
+import { agentSwitch } from "../enabled.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
@@ -111,6 +112,7 @@ function freshDone(j: Job): string {
 
 export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
+  if (argv[0] === "on" || argv[0] === "off") return agentSwitch(argv);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
   const held: { prefix?: string; claim?: Claim } = {};
   let rc = 1;

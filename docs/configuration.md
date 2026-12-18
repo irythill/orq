@@ -34,10 +34,12 @@ Complete, commented example: [`examples/irythill/config.toml`](../examples/iryth
 [agents.codex]
 vendor = "openai"
 roles  = ["impl", "fix", "review"]
+enabled = true                           # false: `orq pick` skips it until set back (`orq agent off|on codex`)
 display_name = "The Builder"              # optional label shown in board, dash, stats and child terminal titles
 quota  = ["codex"]                       # name in agent-quota's output
 max_parallel = 3                         # at most 3 live children of this agent at once, across every workspace; over the limit, `orq pick` holds it for another candidate (or exits 3)
 [agents.codex.accounts.codex]
+enabled = true                           # false: only this account is skipped (`orq agent off codex codex`)
 max_parallel = 2                         # same idea, scoped to this one account (agents.<x>.quota name); both limits apply together
 [agents.codex.models.impl]
 simple = "gpt-6-sol@low"                 # model@effort, per issue level

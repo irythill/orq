@@ -3,8 +3,13 @@
  * Replaces the key if present, adds it at the end of the section, or adds the section at the end of the file.
  */
 export function setTomlString(text: string, section: string, key: string, value: string): string {
+  return setTomlLiteral(text, section, key, JSON.stringify(value));
+}
+
+/** Same as setTomlString, with `literal` written as is (`true`, `3`, `"text"`). */
+export function setTomlLiteral(text: string, section: string, key: string, literal: string): string {
   const header = `[${section}]`;
-  const line = `${key} = ${JSON.stringify(value)}`;
+  const line = `${key} = ${literal}`;
   const keyRe = new RegExp(`^\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*=`);
   const lines = text === "" ? [] : text.replace(/\r?\n$/, "").split(/\r?\n/);
   const out: string[] = [];
