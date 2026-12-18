@@ -6,6 +6,9 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Changed
+- `orq board` no longer floods PLANS with one line per unreviewed worktree: past five, it shows four and a `+N more unreviewed` count line.
+
 ### Fixed
 - Reviews whose tags came as inline code (`` `[blocker]` ``, as Gemini on Antigravity writes them) were read as having no verdict, failing the run with `no-verdict` and blocking the agent; a code-span tag at the start of an item now counts. The `/issue` review prompt now asks for the plain tag.
 

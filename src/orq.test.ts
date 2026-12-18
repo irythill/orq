@@ -566,6 +566,16 @@ test("board reports unreviewed HEADs for ad-hoc and issue worktrees", async (t) 
   assert.match(line.stdout.trim(), / · unreviewed 2$/);
 });
 
+test("board collapses a long unreviewed list into one count line", async () => {
+  const { render } = await import("./commands/board.js");
+  const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
+    agents: [], conductors: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+  const fronts = Array.from({ length: 12 }, (_, i) => ({ workspace: "/w", name: `DEMO-${i % 3}`, worktree: `/w/.worktrees/api-${i}`, head: "h", unreviewed: true }));
+  const text = render({ ...base, fronts } as never, "terminal", 100, "none").join("\n");
+  assert.equal(text.match(/^ unreviewed /gm)?.length, 4);
+  assert.match(text, /^ \+8 more unreviewed in 3 issue\(s\) · orq dash lists them$/m);
+});
+
 test("stats: missing workspace history exits with workspace hints, including JSON mode", async () => {
   const root = mkdtempSync(join(tmpdir(), "orq-stats-missing-")), oldState = process.env.XDG_STATE_HOME, oldConfig = process.env.XDG_CONFIG_HOME;
   const ws = join(root, "empty-workspace"); mkdirSync(ws, { recursive: true });

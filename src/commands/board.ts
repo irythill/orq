@@ -57,6 +57,9 @@ export interface Snapshot {
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
 const models = new Map<string, string | undefined>();
 
+/** Unreviewed worktree lines shown in PLANS before the rest collapse into one count. */
+const UNREVIEWED_LINES = 5;
+
 function frontFolders(wss: string[]): { workspace: string; name: string }[] {
   return [...new Set(wss)].flatMap((workspace) => {
     try {
@@ -566,10 +569,15 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     out.push(`   ${pending.length ? c.wrn : c.mut}${m(`${pending.length} pending decision(s)`, `${pending.length} decisão(ões) pendente(s)`)}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
   }
   if (!(s.plans ?? []).length) out.push(` ${c.mut}${m("no plans", "nenhum plano")}${c.r}`);
-  for (const f of s.fronts ?? []) {
-    if (!f.unreviewed) continue;
+  const unreviewed = (s.fronts ?? []).filter((f) => f.unreviewed);
+  const shownUnreviewed = unreviewed.length > UNREVIEWED_LINES ? unreviewed.slice(0, UNREVIEWED_LINES - 1) : unreviewed;
+  for (const f of shownUnreviewed) {
     const label = `${f.name} · ${basename(f.worktree)}`;
     out.push(` ${c.wrn}${m("unreviewed", "sem revisão aprovada")}${c.r} ${c.ink}${fit(label, Math.max(20, W - 24)).trimEnd()}${c.r}`);
+  }
+  if (unreviewed.length > shownUnreviewed.length) {
+    const more = unreviewed.length - shownUnreviewed.length, issues = new Set(unreviewed.slice(shownUnreviewed.length).map((f) => f.name)).size;
+    out.push(` ${c.wrn}${m(`+${more} more unreviewed`, `+${more} sem revisão aprovada`)}${c.r} ${c.mut}${m(`in ${issues} issue(s) · orq dash lists them`, `em ${issues} issue(s) · orq dash lista todas`)}${c.r}`);
   }
 
   section("MONITOR", m("CI/CD", "CI/CD"));

@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Alterado
+- O `orq board` não enche mais o PLANS com uma linha por worktree sem revisão aprovada: acima de cinco, mostra quatro e uma linha de contagem `+N sem revisão aprovada`.
+
 ### Corrigido
 - Revisões com as tags em código inline (`` `[blocker]` ``, como o Gemini no Antigravity escreve) eram lidas como sem veredito, falhando a execução com `no-verdict` e bloqueando o agente; uma tag em code span no início do item agora conta. O prompt de revisão do `/issue` agora pede a tag sem crases.
 
