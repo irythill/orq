@@ -6,6 +6,9 @@ English: [CHANGELOG.md](CHANGELOG.md).
 
 ## [Unreleased]
 
+### Corrigido
+- Revisões com as tags em código inline (`` `[blocker]` ``, como o Gemini no Antigravity escreve) eram lidas como sem veredito, falhando a execução com `no-verdict` e bloqueando o agente; uma tag em code span no início do item agora conta. O prompt de revisão do `/issue` agora pede a tag sem crases.
+
 ## [0.32.0] — 2026-12-17
 
 ### Adicionado

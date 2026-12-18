@@ -4403,6 +4403,11 @@ test("rounds: a review answer has a verdict (findings or an explicit approval), 
     assert.equal(hasVerdict(ok), true, ok);
   assert.equal(hasVerdict("The approach is not approved by me yet, still reading"), false); // "approved" mid-sentence is not a verdict
   assert.equal(hasVerdict("NOT RESOLVED anywhere in prose"), false);
+  // Tags as inline code at the start of an item still count; a tag quoted mid-sentence does not.
+  const coded = "1. `[blocker]` **Android icons break at runtime** — [app/tabs/_layout.tsx:12](file:///w/.worktrees/m-1.review-9/app/tabs/_layout.tsx#L12)\n   - detail\n\n2. `[suggestion]` [a.test.tsx:8-11](file:///w/a.test.tsx#L8-L11) — prefer spyOn";
+  assert.equal(hasVerdict(coded), true);
+  assert.deepEqual(parseFindings(coded, 1).map((f) => [f.severity, f.file]), [["blocker", "app/tabs/_layout.tsx"], ["suggestion", "a.test.tsx"]]);
+  assert.equal(hasVerdict("Tag each item `[blocker]` or `[suggestion]` as asked."), false);
   for (const ok of ["No new blocker or suggestion found.", "No new blockers or suggestions found.", "No new findings."]) assert.equal(hasVerdict(ok), true, ok);
   const reviewFixture = `## Prior findings
 

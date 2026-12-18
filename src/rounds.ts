@@ -69,6 +69,8 @@ const TAG = /(?<![\\*])\[(blocker|major|minor|nit|suggestion|important|critical)
 const DESIGN_TAG = /(?:\*\*)?\[design(?::(add|remove))?\](?:\*\*)?/i;
 const CODE_SPAN = /(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/g;
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/;
+// A tag written as inline code at the start of an item ("`[blocker]` ..."), as some models echo the prompt's formatting.
+const CODE_TAG = /^(`+)(\[(?:blocker|major|minor|nit|suggestion|important|critical|design(?::(?:add|remove))?)\])\1/i;
 const RESOLUTION = /^\*\*\s*(NOT\s+RESOLVED|NÃO\s+RESOLVIDO|RESOLVED|RESOLVIDO)\s*\*\*/i;
 
 /** Extract the target and display title from the text after a finding label. */
@@ -86,7 +88,7 @@ export function parseFindings(text: string, round: number): Finding[] {
   const out: Finding[] = [];
   for (const line of text.split("\n")) {
     const list = LIST_ITEM.exec(line);
-    const item = list?.[1] ?? line.trimStart();
+    const item = (list?.[1] ?? line.trimStart()).replace(CODE_TAG, "$2");
     const resolution = RESOLUTION.exec(item);
     if (resolution) {
       if (/NOT\s+RESOLVED|NÃO\s+RESOLVIDO/i.test(resolution[1])) {
