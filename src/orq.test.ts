@@ -98,6 +98,38 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
 
+test("dash action API requires its token, accepted Host and same-origin JSON", async (t) => {
+  const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [], fronts: [], quota: { lines: [] }, ci: { entries: [] } } as unknown as Snapshot;
+  const server = createDashServer({ token: "test-token", getBoard: async () => board });
+  try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const post = (headers: Record<string, string | undefined>, body = '{"action":"unknown"}') => new Promise<number>((ok, ko) => {
+    const requestHeaders: Record<string, string | undefined> = { host: `127.0.0.1:${address.port}`, "content-type": "application/json", origin: `http://127.0.0.1:${address.port}`, "x-orq-token": "test-token", ...headers };
+    for (const key of Object.keys(requestHeaders)) if (requestHeaders[key] === undefined) delete requestHeaders[key];
+    const r = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action", headers: requestHeaders }, (res) => { res.resume(); ok(res.statusCode ?? 0); });
+    r.on("error", ko); r.end(body);
+  });
+  try {
+    assert.equal(await post({ "x-orq-token": "" }), 403);
+    assert.equal(await post({ "x-orq-token": "wrong" }), 403);
+    assert.equal(await post({ origin: undefined }), 403);
+    assert.equal(await post({ origin: "http://evil.example" }), 403);
+    assert.equal(await post({ host: `localhost:${address.port + 1}` }), 403);
+    assert.equal(await post({ "sec-fetch-site": "cross-site" }), 403);
+    assert.equal(await post({ "content-type": "text/plain" }), 403);
+    assert.equal(await post({}, "x".repeat(16 * 1024 + 1)), 413);
+    assert.equal(await post({}), 400);
+    const readonly = createDashServer({ readOnly: true, getBoard: async () => board });
+    await new Promise<void>((resolveListen) => readonly.listen(0, "127.0.0.1", resolveListen));
+    try {
+      const ro = readonly.address(); assert.ok(ro && typeof ro !== "string");
+      const req = httpRequest({ hostname: "127.0.0.1", port: ro.port, method: "POST", path: "/api/action", headers: { host: `127.0.0.1:${ro.port}` } }, (res) => { res.resume(); assert.equal(res.statusCode, 405); });
+      req.end(); await new Promise<void>((resolveClose, reject) => readonly.close((err) => err ? reject(err) : resolveClose()));
+    } catch (error) { await new Promise<void>((resolveClose) => readonly.close(() => resolveClose())); throw error; }
+  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {
   assert.deepEqual([quotaLevel("10%"), quotaLevel("70%"), quotaLevel("90%"), quotaLevel("-"), quotaLevel("?")], ["ok", "warn", "over", "unknown", "unknown"]);
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 0, tightest: "ok" }), "idle");

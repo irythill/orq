@@ -8,7 +8,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ### Added
 - Lasting on/off switch for agents and accounts: `enabled = false` under `[agents.<x>]` or `[agents.<x>.accounts.<n>]` takes it out of `orq pick` (reason `disabled`) until turned back on, unlike `orq block`, which expires. `orq agent off|on <agent> [<account>]` writes it to your personal config.
-- `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click. The dashboard stays read-only.
+- `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click.
+- `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. The per-run token stays in memory after page load; actions also require a same-origin request. `--read-only` disables them. (#237)
 
 ## [0.32.1] — 2026-12-18
 
