@@ -456,10 +456,10 @@ export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
   return ro ? "review" : "impl";
 }
 
-/** -R warnings: the session is already large (a fresh session with a summary costs less than re-sending it every
- *  turn), and the follow-up names many files the run never touched (a separate agent may fit better). Read before
+/** -R warnings: the session's context is past the soft limit (keep -R) or at the hard one (start a fresh agent),
+ *  and the follow-up names many files the run never touched (a separate agent may fit better). Read before
  *  this launch overwrites the prefix's files. */
-function followUpWarnings(O: string, P: string, session: string, b: Budget): string[] {
+export function followUpWarnings(O: string, P: string, session: string, b: Budget): string[] {
   const out: string[] = [], prev = readMeter(O);
   let ctx = typeof prev?.context === "number" ? prev.context : undefined;
   if (ctx === undefined) {
@@ -468,10 +468,14 @@ function followUpWarnings(O: string, P: string, session: string, b: Budget): str
       if (f) { ctx = lastContext(f); break; }
     }
   }
-  const soft = b.context[0];
-  if (ctx !== undefined && soft > 0 && ctx >= soft)
-    out.push(m(`session ${session} re-sends ~${kfmt(ctx)} tokens of context every turn (policy.budget.context soft ${kfmt(soft)}): a fresh agent with a summary of the work costs less than -R`,
-      `a sessão ${session} reenvia ~${kfmt(ctx)} tokens de contexto a cada turno (policy.budget.context soft ${kfmt(soft)}): um agente novo com um resumo do trabalho custa menos que -R`));
+  // Below the hard limit -R stays right (the cache keeps the re-send cheap); at it the resumed run would stop on budget.
+  const [soft, hard] = b.context;
+  if (ctx !== undefined && hard > 0 && ctx >= hard)
+    out.push(m(`session ${session} re-sends ~${kfmt(ctx)} tokens of context, at policy.budget.context hard ${kfmt(hard)}: start a fresh agent instead (same pick, --fresh "context", the fix file plus a summary of the work so far)`,
+      `a sessão ${session} reenvia ~${kfmt(ctx)} tokens de contexto, no limite hard de policy.budget.context (${kfmt(hard)}): inicie um agente novo (mesmo pick, --fresh "context", o arquivo de correção mais um resumo do trabalho até aqui)`));
+  else if (ctx !== undefined && soft > 0 && ctx >= soft)
+    out.push(m(`session ${session} re-sends ~${kfmt(ctx)} tokens of context (policy.budget.context soft ${kfmt(soft)}); keep -R, a fresh agent only at the hard limit ${kfmt(hard)}`,
+      `a sessão ${session} reenvia ~${kfmt(ctx)} tokens de contexto (soft de policy.budget.context ${kfmt(soft)}); siga com -R, agente novo só no limite hard ${kfmt(hard)}`));
   if (b.scope_new_files > 0) {
     let earlier = "";
     try { earlier = readFileSync((JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job).prompt, "utf8"); } catch { /* first run on the prefix */ }
