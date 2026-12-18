@@ -109,7 +109,8 @@ Other agents get no readings (nothing is guessed), and a reading the stream does
 | the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop` |
 | N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop` |
 | a follow-up (`-R`) that names many files the run never touched | `scope_new_files = 6` | warning at launch: a separate agent may fit better |
-| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | warning at launch: a fresh agent with a summary costs less |
+| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | note at launch: keep `-R` |
+| `-R` on a session whose last turn re-sent more than the `context` hard limit | (the `context` hard limit) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary |
 | an answer naming repo files that don't exist | always | `refs-missing=N` in `.done` and the done line |
 | an answer saying the tests pass while `orq verify` fails on the same commit | always | `claimed-pass=<prefix>` in the verify's `.done`, its report and the done line |
 

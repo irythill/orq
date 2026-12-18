@@ -6715,3 +6715,15 @@ test("board: a TUI run killed before its state got a status ends from its .done,
     assert.deepEqual(endedRun(p, t(10), Infinity, false), { status: "ok", rc: 0, end: t(12) });
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("agent -R context band: soft keeps -R, hard asks for a fresh agent", async () => {
+  const { followUpWarnings } = await import("./commands/agent.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ctx-band-")), O = join(dir, "impl-api"), P = join(dir, "fix-1.md");
+  writeFileSync(P, "1. fix it\n");
+  const b = { context: [300_000, 600_000], scope_new_files: 0 } as never;
+  const at = (context: number) => { writeFileSync(`${O}.meter.json`, JSON.stringify({ context })); return followUpWarnings(O, P, "s-1", b).join("\n"); };
+  assert.equal(at(100_000), "");
+  assert.match(at(313_000), /keep -R/);
+  assert.doesNotMatch(at(313_000), /--fresh/);
+  assert.match(at(650_000), /--fresh "context"/);
+});

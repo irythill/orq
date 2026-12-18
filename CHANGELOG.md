@@ -10,6 +10,7 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 - `orq board` no longer floods PLANS with one line per unreviewed worktree: past five, it shows four and a `+N more unreviewed` count line.
 
 ### Fixed
+- Fix rounds no longer get contradictory advice on large sessions: below the `policy.budget.context` hard limit `orq agent -R` only notes the size and `/issue` keeps `-R`; at the hard limit it warns to start a fresh agent with `--fresh "context"`, which `/issue` now describes.
 - A review item that only mentions a tag as inline code (`` `[blocker]` is the tag for…``) no longer counts as a finding: the code-span tag counts only when the item names a bold title, a link or a `file:line`.
 - Reviews whose tags came as inline code (`` `[blocker]` ``, as Gemini on Antigravity writes them) were read as having no verdict, failing the run with `no-verdict` and blocking the agent; a code-span tag at the start of an item now counts. The `/issue` review prompt now asks for the plain tag.
 

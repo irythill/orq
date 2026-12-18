@@ -113,7 +113,8 @@ contra `[policy.budget]`. Os outros agentes ficam sem leituras (nada é estimado
 | o mesmo erro de ferramenta N vezes seguidas (números ignorados: um erro do tsc em outra linha conta igual) | `same_error = 6` | para, `reason=loop` |
 | N turnos sem mudança no worktree (execuções de escrita) | `no_progress_turns = 150` | para, `reason=loop` |
 | um follow-up (`-R`) que cita muitos arquivos que a execução nunca tocou | `scope_new_files = 6` | aviso no lançamento: um agente separado pode ser melhor |
-| `-R` numa sessão cujo último turno reenviou mais que o limite soft de `context` | (o soft de `context`) | aviso no lançamento: um agente novo com um resumo custa menos |
+| `-R` numa sessão cujo último turno reenviou mais que o limite soft de `context` | (o soft de `context`) | nota no lançamento: siga com `-R` |
+| `-R` numa sessão cujo último turno reenviou mais que o limite hard de `context` | (o hard de `context`) | aviso no lançamento: inicie um agente novo com `--fresh "context"`, o mesmo pick e um resumo |
 | uma resposta que cita arquivos do repo que não existem | sempre | `refs-missing=N` no `.done` e na linha de término |
 | uma resposta dizendo que os testes passam enquanto o `orq verify` falha no mesmo commit | sempre | `claimed-pass=<prefixo>` no `.done` do verify, no relatório e na linha de término |
 

@@ -335,6 +335,9 @@ pick; never a new `orq pick`, never `-a` alone — without `-m` the session resu
 loses the prompt cache and hands the work to a weaker model). `orq agent` enforces this across prefixes: if it says a
 finished write session already owns `$WT`, resume the named session with `-R`; do not evade the guard with a new prefix.
 If the user changes the scope enough to start a deliberate new front, pass `--fresh "<reason>"` and name the changed scope.
+Context: below the `policy.budget.context` hard limit keep `-R`, even when `orq agent` notes the soft limit. When it warns
+the session is at the hard limit, start a fresh fix on the same pick instead: `orq agent $(orq pick fix --same $O/impl-<repo>.pick) ... -o $O/impl-<repo> --fresh "context" -- $O/fix-<n>.md`,
+with `fix-<n>.md` opening with a summary of the work so far (the implementer's `## Decisions` and what earlier rounds fixed).
 `orq rounds $WT` lists output folders and fronts recorded for that worktree. `fix-<n>.md` = the numbered blockers + these rules: "fix these
 items at their cause, not only the line quoted: `git grep` the branch for the same pattern and fix every occurrence, listing
 them in your answer; don't refactor, rename or reformat code unrelated to the items; for
