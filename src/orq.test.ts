@@ -124,8 +124,8 @@ test("dash action API requires its token, accepted Host and same-origin JSON", a
     await new Promise<void>((resolveListen) => readonly.listen(0, "127.0.0.1", resolveListen));
     try {
       const ro = readonly.address(); assert.ok(ro && typeof ro !== "string");
-      const req = httpRequest({ hostname: "127.0.0.1", port: ro.port, method: "POST", path: "/api/action", headers: { host: `127.0.0.1:${ro.port}` } }, (res) => { res.resume(); assert.equal(res.statusCode, 405); });
-      req.end(); await new Promise<void>((resolveClose, reject) => readonly.close((err) => err ? reject(err) : resolveClose()));
+      const status = await new Promise<number>((ok, ko) => { const req = httpRequest({ hostname: "127.0.0.1", port: ro.port, method: "POST", path: "/api/action", headers: { host: `127.0.0.1:${ro.port}` } }, (res) => { res.resume(); ok(res.statusCode ?? 0); }); req.on("error", ko); req.end(); });
+      assert.equal(status, 405); await new Promise<void>((resolveClose, reject) => readonly.close((err) => err ? reject(err) : resolveClose()));
     } catch (error) { await new Promise<void>((resolveClose) => readonly.close(() => resolveClose())); throw error; }
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
