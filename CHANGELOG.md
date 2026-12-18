@@ -6,12 +6,14 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+### Added
+- `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. To release a claim from any pane, confirm the owner's name in the dashboard or run `orq claim -r <ID> --any`. The per-run token stays in memory after page load, and actions require a same-origin request. `--read-only` disables them. (#237)
+
 ## [0.33.0] — 2026-12-18
 
 ### Added
 - Lasting on/off switch for agents and accounts: `enabled = false` under `[agents.<x>]` or `[agents.<x>.accounts.<n>]` takes it out of `orq pick` (reason `disabled`) until turned back on, unlike `orq block`, which expires. `orq agent off|on <agent> [<account>]` writes it to your personal config.
 - `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click.
-- `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. To release a claim from any pane, confirm the owner's name in the dashboard or run `orq claim -r <ID> --any`. The per-run token stays in memory after page load, and actions require a same-origin request. `--read-only` disables them. (#237)
 
 ## [0.32.1] — 2026-12-18
 
