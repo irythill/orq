@@ -6,6 +6,8 @@ Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
+## [0.32.1] — 2026-12-18
+
 ### Changed
 - `orq board` no longer floods PLANS with one line per unreviewed worktree: past five, it shows four and a `+N more unreviewed` count line.
 
