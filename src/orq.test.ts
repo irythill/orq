@@ -4686,21 +4686,25 @@ test("rounds: a rejection verdict (VERDICT: CHANGES REQUESTED/REJECTED) counts a
     { assert.equal(hasVerdict(rejected), true, rejected); assert.equal(reviewApproved(rejected), false, rejected); }
   const changesRequested = `VERDICT: CHANGES REQUESTED
 
-1. **[blocker] src/a.ts:10 — missing null check**`;
+**1. [blocker]** text — file.ts:12`;
   assert.equal(hasVerdict(changesRequested), true);
   assert.equal(reviewApproved(changesRequested), false);
   assert.deepEqual(parseFindings(changesRequested, 0).map((f) => f.severity), ["blocker"]);
 });
 
 test("rounds: a numbered finding whose ordinal is itself bold is still parsed, tag in or out of the bold span", () => {
-  const tagInBold = parseFindings("**1. [blocker]** Null check missing — src/a.ts:12", 0);
+  const tagInBold = parseFindings("**1. [blocker]** text — file.ts:12", 0);
   assert.equal(tagInBold.length, 1);
   assert.equal(tagInBold[0].severity, "blocker");
-  assert.equal(tagInBold[0].file, "src/a.ts");
-  const tagAndTextBold = parseFindings("**1. [blocker] Null check missing** — src/a.ts:12", 0);
+  assert.equal(tagInBold[0].file, "file.ts");
+  const suggestionInBold = parseFindings("**1. [suggestion]** text — file.ts:12", 0);
+  assert.equal(suggestionInBold.length, 1);
+  assert.equal(suggestionInBold[0].severity, "suggestion");
+  assert.equal(suggestionInBold[0].file, "file.ts");
+  const tagAndTextBold = parseFindings("**1. [blocker] text** — file.ts:12", 0);
   assert.equal(tagAndTextBold.length, 1);
   assert.equal(tagAndTextBold[0].severity, "blocker");
-  assert.equal(tagAndTextBold[0].file, "src/a.ts");
+  assert.equal(tagAndTextBold[0].file, "file.ts");
 });
 
 test("review heads use completed verdicts in time order and keep each worktree's last approval", async (t) => {
