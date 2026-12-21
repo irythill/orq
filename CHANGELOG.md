@@ -7,6 +7,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ### Fixed
 - With per-file runner data, `orq verify` fails when a changed test file has no executed cases, including files omitted from the report.
+- `orq rounds` recognized a review's verdict only as an approval, missing an explicit `VERDICT: CHANGES REQUESTED` / `REJECTED` / `REQUEST CHANGES` line: such reviews were marked `no-verdict` with 0 findings. Also recognize a numbered finding whose ordinal is itself bold (`**1. [blocker]** ...` or `**1. [blocker] text** ...`), which `[tag]` matching previously missed. (#354)
 
 ## [0.34.1] — 2026-12-21
 
