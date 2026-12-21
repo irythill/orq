@@ -4686,7 +4686,7 @@ test("rounds: a rejection verdict (VERDICT: CHANGES REQUESTED/REJECTED) counts a
     { assert.equal(hasVerdict(rejected), true, rejected); assert.equal(reviewApproved(rejected), false, rejected); }
   const changesRequested = `VERDICT: CHANGES REQUESTED
 
-1. **[blocker]** src/a.ts:10 — missing null check`;
+1. **[blocker] src/a.ts:10 — missing null check**`;
   assert.equal(hasVerdict(changesRequested), true);
   assert.equal(reviewApproved(changesRequested), false);
   assert.deepEqual(parseFindings(changesRequested, 0).map((f) => f.severity), ["blocker"]);
