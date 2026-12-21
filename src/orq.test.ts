@@ -3625,6 +3625,12 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.equal(run("verify", "-w", ws).status, 2);
 });
 
+test("testrun: isTestFile — code extension plus a test convention; a fixture/data file is never a test", async () => {
+  const { isTestFile } = await import("./testrun.js");
+  for (const f of ["a.test.ts", "a.spec.jsx", "tests/a.js", "__tests__/a.mjs", "test_a.py", "a_test.py", "pkg/sub_test.go"]) assert.ok(isTestFile(f), f);
+  for (const f of ["tests/a.txt", "tests/a.json", "tests/a.snap", "__tests__/fixture.yaml", "a.test.txt", "README.md", "src/a.ts"]) assert.ok(!isTestFile(f), f);
+});
+
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {
   const { testCommand, expandCmd, words, junitFailures, detect } = await import("./testrun.js");
   const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
@@ -3887,8 +3893,8 @@ test("verify: a new or changed test file that never ran fails with reason=new-te
   mkdirSync(join(ws, ".orq"), { recursive: true });
   mkdirSync(join(repo, "tests"), { recursive: true });
   writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs --junit={report}"\n`);
-  // The fake runner: each tests/*.txt line "FAIL <name>" / "PASS <name>" is a test case; it only scans the "tests"
-  // folder, so a file placed elsewhere — or one with no such line — never produces a testcase in the report.
+  // The fake runner: each line "FAIL <name>" / "PASS <name>" in a file under "tests/" is a test case; it only scans
+  // that folder, so a file placed elsewhere — or one with no such line — never produces a testcase in the report.
   writeFileSync(join(repo, "runner.cjs"), `const fs = require("fs");
 const out = process.argv.find((x) => x.startsWith("--junit=")).slice(8);
 const files = fs.readdirSync("tests").map((f) => "tests/" + f);
@@ -3905,12 +3911,12 @@ fs.writeFileSync(out, "<testsuites><testsuite name='x'>" + cases.join("") + "</t
 
   // A new spec that never produces a single case (it crashed before any assertion ran): absent from the report.
   git("checkout", "-qb", "feat");
-  writeFileSync(join(repo, "tests", "b.test.txt"), "");
+  writeFileSync(join(repo, "tests", "b.test.js"), "");
   git("add", "."); git("commit", "-qm", "new spec that never runs");
   let r = verify();
   assert.equal(r.status, 1, r.stdout + r.stderr);
-  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run new-test-not-run=tests\/b\.test\.txt /);
-  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Never ran\ntests\/b\.test\.txt/);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run new-test-not-run=tests\/b\.test\.js /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Never ran\ntests\/b\.test\.js/);
 
   // A new spec outside the runner's own discovery (a folder it never scans): also never collected.
   git("checkout", "-q", "main"); git("checkout", "-qb", "feat2");
@@ -3923,7 +3929,7 @@ fs.writeFileSync(out, "<testsuites><testsuite name='x'>" + cases.join("") + "</t
 
   // A new spec that does run keeps the current behavior.
   git("checkout", "-q", "main"); git("checkout", "-qb", "feat3");
-  writeFileSync(join(repo, "tests", "d.test.txt"), "PASS new\n");
+  writeFileSync(join(repo, "tests", "d.test.js"), "PASS new\n");
   git("add", "."); git("commit", "-qm", "new spec that runs");
   r = verify();
   assert.equal(r.status, 0, r.stdout + r.stderr);

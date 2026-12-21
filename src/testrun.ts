@@ -22,8 +22,17 @@ import { stopWorktreeProcesses } from "./worktree-processes.js";
 
 export const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 
-/** A path that looks like a test file by common convention (a tests/__tests__ folder, .test./.spec., test_*, *_test), any language. */
-export const TEST_FILE = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+$|_test\.[^/]+$/;
+/** Source extensions of the presets above (JS/TS, Python, Go): the only languages the test-file heuristic below judges. */
+const CODE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go)$/;
+
+/**
+ * A path that looks like a test file by common convention — .test. or .spec., a test_ or _test name, or just
+ * sitting in a tests/__tests__ folder — for a language the presets above know (JS/TS, Python, Go). A fixture/data
+ * file (.txt, .json, a snapshot, …) never qualifies, even inside a tests/ folder: the convention alone isn't
+ * enough, the extension has to look like code too.
+ */
+export const isTestFile = (f: string): boolean => CODE_EXT.test(f)
+  && (/(?:^|\/)(?:tests?|__tests__)\//.test(f) || /\.(?:test|spec)\.[^/]+$/.test(f) || /(?:^|\/)test_[^/]+$/.test(f) || /_test\.[^/]+$/.test(f));
 
 export const git = (dir: string, ...a: string[]) => {
   const r = spawnSync("git", ["-C", dir, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });

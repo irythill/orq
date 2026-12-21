@@ -16,8 +16,8 @@ import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
-import { type Ctx, dropWorktree, expandCmd, git, inJob, launchJob, linkModules, runSuite, TEST_FILE, type TestCmd, testCap, testCommand, type TestJob,
-  today } from "../testrun.js";
+import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand,
+  type TestJob, today } from "../testrun.js";
 
 export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x]   tests of the diff, new vs pre-existing failures";
 
@@ -59,7 +59,7 @@ async function run(j: TestJob): Promise<number> {
     if (typeof tc === "string") throw new Error(tc);
     const files = changedFiles.filter((f) => tc.ext.test(f));
     const newTestFiles = (git(WT, "diff", "--name-only", "--diff-filter=AM", `origin/${B}...HEAD`) ?? "")
-      .split(/\r?\n/).filter(Boolean).filter((f) => tc.ext.test(f) && TEST_FILE.test(f));
+      .split(/\r?\n/).filter(Boolean).filter((f) => tc.ext.test(f) && isTestFile(f));
     const head = git(WT, "rev-parse", "--short", "HEAD") ?? "?";
     if (!files.length) {
       writeFileSync(`${O}.txt`, `# verify ${R} ${head}: no ${tc.what ? `${tc.what} ` : ""}file changed relative to origin/${B}\n`);
