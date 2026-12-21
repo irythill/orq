@@ -17,7 +17,7 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -487,6 +487,13 @@ test("legacy [tracker] config loads while tracker selection is no longer a defau
   assert.match(result.stdout, /"tracker"\s*:\s*\{\s*"kind"\s*:\s*"plane"\s*\}/);
   assert.equal("tracker" in DEFAULTS, false);
   rmSync(root, { recursive: true, force: true });
+});
+
+test("built-in children cannot reach outbound tools: Claude publishing tools denied, Codex apps off", () => {
+  for (const key of ["run", "resume", "tui", "tui_resume"] as const) {
+    assert.match(BUILTIN_AGENTS.claude[key]!, /--disallowedTools Artifact ArtifactComments ArtifactData ArtifactCheck DesignSync .*SendMessage /);
+    assert.match(BUILTIN_AGENTS.codex[key]!, /--disable apps/);
+  }
 });
 
 test("child MCP overrides disable every configured server except explicit opt-ins", () => {
