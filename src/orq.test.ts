@@ -3625,10 +3625,25 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.equal(run("verify", "-w", ws).status, 2);
 });
 
-test("testrun: isTestFile — code extension plus a test convention; a fixture/data file is never a test", async () => {
+test("testrun: isTestFile — a test convention in any language; a fixture/data file is never a test (#318)", async () => {
   const { isTestFile } = await import("./testrun.js");
-  for (const f of ["a.test.ts", "a.spec.jsx", "tests/a.js", "__tests__/a.mjs", "test_a.py", "a_test.py", "pkg/sub_test.go"]) assert.ok(isTestFile(f), f);
+  // Not only JS/TS/Python/Go: a custom runner's own `ext` (ANDed by the caller) is what narrows the language.
+  for (const f of ["a.test.ts", "a.spec.jsx", "tests/a.js", "__tests__/a.mjs", "test_a.py", "a_test.py", "pkg/sub_test.go", "tests/a.rs", "tests/a.erl"])
+    assert.ok(isTestFile(f), f);
   for (const f of ["tests/a.txt", "tests/a.json", "tests/a.snap", "__tests__/fixture.yaml", "a.test.txt", "README.md", "src/a.ts"]) assert.ok(!isTestFile(f), f);
+});
+
+test("testrun: failures()/junitFailures() ranFiles only counts cases that actually ran, not skipped/pending (#318)", async () => {
+  const { failures, junitFailures } = await import("./testrun.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ranfiles-"));
+  const report = join(dir, "r.json");
+  writeFileSync(report, JSON.stringify({ numTotalTests: 2, testResults: [{ name: join(dir, "a.test.js"),
+    assertionResults: [{ status: "skipped", fullName: "x" }, { status: "pending", fullName: "y" }] }] }));
+  assert.deepEqual(failures(report, dir)?.ranFiles, { "a.test.js": 0 });
+
+  const xml = `<testsuites><testsuite name="s"><testcase name="skip" classname="c" file="${dir}/b.test.js"><skipped message="todo"/></testcase></testsuite></testsuites>`;
+  assert.deepEqual(junitFailures(xml, dir).ranFiles, {});
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {
@@ -3934,6 +3949,16 @@ fs.writeFileSync(out, "<testsuites><testsuite name='x'>" + cases.join("") + "</t
   r = verify();
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
+
+  // Not only JS/TS/Python/Go: a custom runner for another language, named through repos.<repo>.test.ext, gets the
+  // same check — the runner here never looks at the extension, only repos.<repo>.test.ext decides what's "a test".
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node runner.cjs --junit={report}"\next = "\\\\.rs$"\n`);
+  git("checkout", "-q", "main"); git("checkout", "-qb", "feat4");
+  writeFileSync(join(repo, "tests", "e.rs"), "");
+  git("add", "."); git("commit", "-qm", "new rust spec that never runs");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run new-test-not-run=tests\/e\.rs /);
 });
 
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {

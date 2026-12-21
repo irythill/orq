@@ -22,16 +22,17 @@ import { stopWorktreeProcesses } from "./worktree-processes.js";
 
 export const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 
-/** Source extensions of the presets above (JS/TS, Python, Go): the only languages the test-file heuristic below judges. */
-const CODE_EXT = /\.(?:ts|tsx|js|jsx|mjs|cjs|mts|cts|py|go)$/;
+/** Extensions no runner's test cases are written in, whatever the language: fixtures, data, config, snapshots. */
+const NON_CODE_EXT = /\.(?:txt|json|ya?ml|md|markdown|snap|log|csv|xml|lock|toml|ini|cfg|conf|env|map)$/;
 
 /**
  * A path that looks like a test file by common convention — .test. or .spec., a test_ or _test name, or just
- * sitting in a tests/__tests__ folder — for a language the presets above know (JS/TS, Python, Go). A fixture/data
- * file (.txt, .json, a snapshot, …) never qualifies, even inside a tests/ folder: the convention alone isn't
- * enough, the extension has to look like code too.
+ * sitting in a tests/__tests__ folder — in any language: the caller ANDs this with the runner's own `ext` (a
+ * preset's, or a repos.<repo>.test.ext override) to narrow it further. A fixture/data file (.txt, .json, a
+ * snapshot, …) never qualifies, even inside a tests/ folder, so a command with no real `ext` (every file matches)
+ * doesn't flag them: the naming convention alone isn't enough, the extension can't be a telltale non-code one.
  */
-export const isTestFile = (f: string): boolean => CODE_EXT.test(f)
+export const isTestFile = (f: string): boolean => !NON_CODE_EXT.test(f)
   && (/(?:^|\/)(?:tests?|__tests__)\//.test(f) || /\.(?:test|spec)\.[^/]+$/.test(f) || /(?:^|\/)test_[^/]+$/.test(f) || /_test\.[^/]+$/.test(f));
 
 export const git = (dir: string, ...a: string[]) => {
@@ -224,9 +225,10 @@ export function failures(report: string, dir: string): { failed: string[]; loadE
   try { j = JSON.parse(text); } catch { return undefined; }
   const failed = new Set<string>(), ranFiles: Record<string, number> = {};
   for (const f of j.testResults ?? []) {
-    const file = relTo(dir, f.name);
-    ranFiles[file] = (ranFiles[file] ?? 0) + (f.assertionResults?.length ?? 0);
-    for (const a of f.assertionResults ?? []) if (a.status === "failed") failed.add(`${file} :: ${a.fullName}`);
+    const file = relTo(dir, f.name), assertions = f.assertionResults ?? [];
+    // skipped/pending/todo/disabled cases never ran: only passed/failed count towards "ran".
+    ranFiles[file] = (ranFiles[file] ?? 0) + assertions.filter((a) => a.status === "passed" || a.status === "failed").length;
+    for (const a of assertions) if (a.status === "failed") failed.add(`${file} :: ${a.fullName}`);
   }
   return { failed: [...failed].sort(), total: j.numTotalTests ?? 0, ranFiles };
 }
@@ -245,19 +247,19 @@ function attrs(s: string): Record<string, string> {
  * Failed test cases (a <failure> or <error> inside) of a JUnit XML report. The test's file: its own `file`, else the
  * nearest suite's; without one the line is the test name alone (no " :: "). Its name: the enclosing suites (describe
  * blocks; not the one named after the file) and its own; a single suite that differs from the classname (pytest's
- * "pytest", around "pkg.module.Class") gives way to the classname. `ranFiles`: cases run per resolved file (a load
- * error's synthetic testcase doesn't count as one).
+ * "pytest", around "pkg.module.Class") gives way to the classname. `ranFiles`: cases that actually ran (passed or
+ * failed) per resolved file — a <skipped> case and a load error's synthetic testcase don't count as one.
  */
 export function junitFailures(xml: string, dir: string): { failed: string[]; loadErrors: string[]; total: number; ranFiles: Record<string, number> } {
   const text = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
   const suites: Record<string, string>[] = [], failed = new Set<string>(), loadErrors = new Set<string>(), ranFiles: Record<string, number> = {};
-  let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean } | undefined;
+  let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean; skipped: boolean } | undefined;
   const done = (t: NonNullable<typeof tc>) => {
     const raw = t.a.file || [...t.in].reverse().find((s) => s.file)?.file;
     const file = raw ? relTo(dir, isAbsolute(raw) ? raw : join(dir, raw)) : undefined;
     const isLoadError = !!file && t.failed && t.a.classname === "test" && !!t.a.name
       && (t.a.name === raw || relTo(dir, isAbsolute(t.a.name) ? t.a.name : join(dir, t.a.name)) === file);
-    if (file && !isLoadError) ranFiles[file] = (ranFiles[file] ?? 0) + 1;
+    if (file && !isLoadError && !t.skipped) ranFiles[file] = (ranFiles[file] ?? 0) + 1;
     if (!t.failed) return;
     if (isLoadError) {
       loadErrors.add(file!);
@@ -270,15 +272,15 @@ export function junitFailures(xml: string, dir: string): { failed: string[]; loa
     const name = [...parts, t.a.name ?? "?"].join(" ");
     failed.add(file ? `${file} :: ${name}` : name);
   };
-  for (const x of text.matchAll(/<(\/?)(testsuite|testcase|failure|error)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
+  for (const x of text.matchAll(/<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
     const [, close, tag, rawAttrs, self] = x;
     if (tag === "testsuite") { if (close) suites.pop(); else if (!self) suites.push(attrs(rawAttrs)); }
     else if (tag === "testcase") {
       if (close) { if (tc) done(tc); tc = undefined; continue; }
       total++;
-      const t = { a: attrs(rawAttrs), in: [...suites], failed: false };
+      const t = { a: attrs(rawAttrs), in: [...suites], failed: false, skipped: false };
       if (self) done(t); else tc = t;
-    } else if (!close && tc) tc.failed = true;
+    } else if (!close && tc) { if (tag === "skipped") tc.skipped = true; else tc.failed = true; }
   }
   return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total, ranFiles };
 }
