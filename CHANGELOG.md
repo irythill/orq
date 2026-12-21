@@ -5,6 +5,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- `orq verify` no longer reports `status=ok new=0` when a test file the branch added or changed never actually ran (a load error before any case, a name the runner's test-file pattern doesn't match). It now compares the branch's added/modified test files against the run's report and fails as `reason=new-test-not-run` (`new-test-not-run=<files>` in `.done`) when one of them was never collected or ran zero cases. A command with no per-file report (`split=none`) skips the check and says so in `<prefix>.txt`. (#318)
+
 ## [0.34.1] — 2026-12-21
 
 ### Fixed

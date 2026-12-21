@@ -3661,19 +3661,21 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const node = `<?xml version="1.0"?><testsuites><testsuite name="grp"><testcase name="one" classname="grp" file="${dir}/sub/a.test.mjs">
 <failure message="1 == 2">Error &lt;testcase name="fake"&gt;</failure></testcase><testcase name="two" classname="grp" file="${dir}/sub/a.test.mjs"/></testsuite>
 <testcase name="top fails" classname="test" file="${dir}/sub/a.test.mjs"><failure message="x"/></testcase><!-- <testcase name="c"><failure/></testcase> --></testsuites>`;
-  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3 });
+  assert.deepEqual(junitFailures(node, dir),
+    { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3, ranFiles: { "sub/a.test.mjs": 3 } });
   const load = `<?xml version="1.0" encoding="utf-8"?><testsuites><testcase name="${dir}/src/orq.test.ts" time="0.1" classname="test" file="${dir}/src/orq.test.ts" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>`;
-  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1 });
+  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1, ranFiles: {} });
   // bun: a suite per file (dropped), nested describes, relative file.
   const bun = `<testsuites name="bun test"><testsuite name="sub/a.test.ts" file="sub/a.test.ts"><testsuite name="grp" file="sub/a.test.ts">
 <testsuite name="inner" file="sub/a.test.ts"><testcase name="one" classname="inner &gt; grp" file="sub/a.test.ts"><failure type="AssertionError"/></testcase>
 </testsuite><testcase name="two" classname="grp" file="sub/a.test.ts" /></testsuite><testcase name="top" classname="" file="sub/a.test.ts"><error/></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3 });
+  assert.deepEqual(junitFailures(bun, dir),
+    { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3, ranFiles: { "sub/a.test.ts": 3 } });
   // pytest (xunit1): the root suite "pytest" gives way to the classname. gotestsum: no file, the package as the name.
   const py = `<testsuites><testsuite name="pytest"><testcase classname="tests.test_x.TestA" name="test_y" file="tests/test_x.py"><failure/></testcase></testsuite></testsuites>`;
   assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
   const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
+  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1, ranFiles: {} });
 });
 
 test("setup repos: detects direct Git children and fills and safely extends the workspace map", async () => {
@@ -3870,6 +3872,59 @@ if (out) fs.writeFileSync(out, '<testsuites><testcase name="' + file + '" classn
 
   writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\nall = "node empty-runner.cjs --junit={report}"\nrelated = "node empty-runner.cjs {files} --junit={report}"\n`);
   writeFileSync(join(repo, "src.js"), "related run\n"); git("add", "."); git("commit", "-qm", "related");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
+});
+
+test("verify: a new or changed test file that never ran fails with reason=new-test-not-run (#318)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs --junit={report}"\n`);
+  // The fake runner: each tests/*.txt line "FAIL <name>" / "PASS <name>" is a test case; it only scans the "tests"
+  // folder, so a file placed elsewhere — or one with no such line — never produces a testcase in the report.
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("fs");
+const out = process.argv.find((x) => x.startsWith("--junit=")).slice(8);
+const files = fs.readdirSync("tests").map((f) => "tests/" + f);
+const cases = files.flatMap((f) => fs.readFileSync(f, "utf8").split(/\\r?\\n/).filter(Boolean).map((l) => {
+  const [s, n] = l.split(" ");
+  return '<testcase name="' + n + '" file="' + f + '">' + (s === "FAIL" ? "<failure/>" : "") + "</testcase>"; }));
+fs.writeFileSync(out, "<testsuites><testsuite name='x'>" + cases.join("") + "</testsuite></testsuites>");\n`);
+  writeFileSync(join(repo, "tests", "a.txt"), "PASS fine\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  const O = join(ws, ".orquestra", "X-1", "verify-api");
+  const verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+
+  // A new spec that never produces a single case (it crashed before any assertion ran): absent from the report.
+  git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "tests", "b.test.txt"), "");
+  git("add", "."); git("commit", "-qm", "new spec that never runs");
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run new-test-not-run=tests\/b\.test\.txt /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Never ran\ntests\/b\.test\.txt/);
+
+  // A new spec outside the runner's own discovery (a folder it never scans): also never collected.
+  git("checkout", "-q", "main"); git("checkout", "-qb", "feat2");
+  mkdirSync(join(repo, "spec"), { recursive: true });
+  writeFileSync(join(repo, "spec", "c.test.js"), "PASS ok\n");
+  git("add", "."); git("commit", "-qm", "new spec outside the include pattern");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run new-test-not-run=spec\/c\.test\.js /);
+
+  // A new spec that does run keeps the current behavior.
+  git("checkout", "-q", "main"); git("checkout", "-qb", "feat3");
+  writeFileSync(join(repo, "tests", "d.test.txt"), "PASS new\n");
+  git("add", "."); git("commit", "-qm", "new spec that runs");
   r = verify();
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);

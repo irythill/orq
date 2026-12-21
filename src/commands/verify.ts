@@ -16,8 +16,8 @@ import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
-import { type Ctx, dropWorktree, expandCmd, git, inJob, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
-  from "../testrun.js";
+import { type Ctx, dropWorktree, expandCmd, git, inJob, launchJob, linkModules, runSuite, TEST_FILE, type TestCmd, testCap, testCommand, type TestJob,
+  today } from "../testrun.js";
 
 export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x]   tests of the diff, new vs pre-existing failures";
 
@@ -44,10 +44,12 @@ export async function verify(argv: string[]): Promise<number> {
   return 0;
 }
 
+const encodeFiles = (files: string[]) => files.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",");
+
 async function run(j: TestJob): Promise<number> {
   const O = j.out, R = j.repo, B = j.base, WT = j.wt;
   const { cfg } = loadConfig(j.ws);
-  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [];
+  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [], notRunFiles: string[] = [];
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
     if (diff === undefined) throw new Error(m(`git diff against origin/${B} failed in ${WT}`, `o git diff contra origin/${B} falhou em ${WT}`));
@@ -56,6 +58,8 @@ async function run(j: TestJob): Promise<number> {
     const tc = testCommand(cfg, R, WT);
     if (typeof tc === "string") throw new Error(tc);
     const files = changedFiles.filter((f) => tc.ext.test(f));
+    const newTestFiles = (git(WT, "diff", "--name-only", "--diff-filter=AM", `origin/${B}...HEAD`) ?? "")
+      .split(/\r?\n/).filter(Boolean).filter((f) => tc.ext.test(f) && TEST_FILE.test(f));
     const head = git(WT, "rev-parse", "--short", "HEAD") ?? "?";
     if (!files.length) {
       writeFileSync(`${O}.txt`, `# verify ${R} ${head}: no ${tc.what ? `${tc.what} ` : ""}file changed relative to origin/${B}\n`);
@@ -71,6 +75,7 @@ async function run(j: TestJob): Promise<number> {
       split = false;
       if (mine.code !== 0) claims = falsePassClaims(dirname(O), git(WT, "rev-parse", "HEAD") ?? "", basename(O));
       const text = [`# verify ${R} ${head} ${today()}: tests ${scope}`, `# split: none — the test command writes no report ({report}); exit code ${mine.code}`,
+        ...(newTestFiles.length ? [`# new/changed test file(s) not checked: the command reports no per-file results (${newTestFiles.join(", ")})`] : []),
         "", mine.code === 0 ? "## Passed" : `## Failed: see the output in ${O}.log`,
         ...(claims.length ? ["", `## Answers that said the tests pass on this commit`, ...claims.map((c) => `${c}.out.md`)] : [])].join("\n") + "\n";
       writeFileSync(`${O}.txt`, text);
@@ -98,6 +103,16 @@ async function run(j: TestJob): Promise<number> {
       process.stdout.write(text);
       return false;
     }
+    if (newTestFiles.length) notRunFiles = newTestFiles.filter((f) => !((mine.ranFiles?.[f] ?? 0) > 0)).sort();
+    if (notRunFiles.length) {
+      NEW = notRunFiles.length;
+      reason = "new-test-not-run";
+      const text = [`# verify ${R} ${head} ${today()}: new/changed test file(s) never ran`, `# tests ${scope}`,
+        "", "## Never ran", ...notRunFiles].join("\n") + "\n";
+      writeFileSync(`${O}.txt`, text);
+      process.stdout.write(text);
+      return false;
+    }
     const failed = mine.failed;
     let baseFailed: string[] = [], baseInfo = "no failure on the branch: base not checked";
     if (failed.length) baseInfo = await onBase(j, c, tc, failed, cap, (f) => { baseFailed = f; });
@@ -114,7 +129,8 @@ async function run(j: TestJob): Promise<number> {
     return NEW === 0;
   }, (st) => {
     const f = `status=${st}${split ? ` new=${NEW}` : " split=none"}${reason ? ` reason=${reason}` : ""}`
-      + (loadErrors.length ? ` load-error=${loadErrors.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
+      + (loadErrors.length ? ` load-error=${encodeFiles(loadErrors)}` : "")
+      + (notRunFiles.length ? ` new-test-not-run=${encodeFiles(notRunFiles)}` : "")
       + (claims.length ? ` claimed-pass=${claims.join(",")}` : "");
     return { fields: f, notice: `verify ${R} ${f} answer: ${O}.txt` };
   });

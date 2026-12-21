@@ -22,6 +22,9 @@ import { stopWorktreeProcesses } from "./worktree-processes.js";
 
 export const JS_EXT = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 
+/** A path that looks like a test file by common convention (a tests/__tests__ folder, .test./.spec., test_*, *_test), any language. */
+export const TEST_FILE = /(?:^|\/)(?:tests?|__tests__)\/|\.(?:test|spec)\.[^/]+$|(?:^|\/)test_[^/]+$|_test\.[^/]+$/;
+
 export const git = (dir: string, ...a: string[]) => {
   const r = spawnSync("git", ["-C", dir, ...a], { encoding: "utf8", maxBuffer: 1 << 28 });
   return r.status === 0 ? r.stdout.trim() : undefined;
@@ -175,7 +178,7 @@ export function runTests(dir: string, argv: string[], cap: { cap?: number; mode:
 }
 
 /** Result of one run: exit code; failed/total from the report (undefined: no report, or the command writes none). */
-export interface SuiteRun { code: number; reported: boolean; failed?: string[]; loadErrors?: string[]; total?: number }
+export interface SuiteRun { code: number; reported: boolean; failed?: string[]; loadErrors?: string[]; total?: number; ranFiles?: Record<string, number> }
 
 /** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
 export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
@@ -200,17 +203,23 @@ export function relTo(dir: string, file: string): string {
   return file.split("\\").join("/");
 }
 
-/** Failed tests in a report — JUnit XML, or jest/vitest JSON — as sorted unique "<file> :: <test>" lines, plus the total. */
-export function failures(report: string, dir: string): { failed: string[]; loadErrors?: string[]; total: number } | undefined {
+/**
+ * Failed tests in a report — JUnit XML, or jest/vitest JSON — as sorted unique "<file> :: <test>" lines, plus the
+ * total and, per file that appears in the report, how many cases ran there (0 if the file is listed but ran none).
+ */
+export function failures(report: string, dir: string): { failed: string[]; loadErrors?: string[]; total: number; ranFiles: Record<string, number> } | undefined {
   let text: string;
   try { text = readFileSync(report, "utf8"); } catch { return undefined; }
   if (text.trimStart().startsWith("<")) return junitFailures(text, dir);
   let j: { numTotalTests?: number; testResults?: { name: string; assertionResults?: { status: string; fullName: string }[] }[] };
   try { j = JSON.parse(text); } catch { return undefined; }
-  const failed = new Set<string>();
-  for (const f of j.testResults ?? [])
-    for (const a of f.assertionResults ?? []) if (a.status === "failed") failed.add(`${relTo(dir, f.name)} :: ${a.fullName}`);
-  return { failed: [...failed].sort(), total: j.numTotalTests ?? 0 };
+  const failed = new Set<string>(), ranFiles: Record<string, number> = {};
+  for (const f of j.testResults ?? []) {
+    const file = relTo(dir, f.name);
+    ranFiles[file] = (ranFiles[file] ?? 0) + (f.assertionResults?.length ?? 0);
+    for (const a of f.assertionResults ?? []) if (a.status === "failed") failed.add(`${file} :: ${a.fullName}`);
+  }
+  return { failed: [...failed].sort(), total: j.numTotalTests ?? 0, ranFiles };
 }
 
 const unxml = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (_, e: string) =>
@@ -227,20 +236,23 @@ function attrs(s: string): Record<string, string> {
  * Failed test cases (a <failure> or <error> inside) of a JUnit XML report. The test's file: its own `file`, else the
  * nearest suite's; without one the line is the test name alone (no " :: "). Its name: the enclosing suites (describe
  * blocks; not the one named after the file) and its own; a single suite that differs from the classname (pytest's
- * "pytest", around "pkg.module.Class") gives way to the classname.
+ * "pytest", around "pkg.module.Class") gives way to the classname. `ranFiles`: cases run per resolved file (a load
+ * error's synthetic testcase doesn't count as one).
  */
-export function junitFailures(xml: string, dir: string): { failed: string[]; loadErrors: string[]; total: number } {
+export function junitFailures(xml: string, dir: string): { failed: string[]; loadErrors: string[]; total: number; ranFiles: Record<string, number> } {
   const text = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
-  const suites: Record<string, string>[] = [], failed = new Set<string>(), loadErrors = new Set<string>();
+  const suites: Record<string, string>[] = [], failed = new Set<string>(), loadErrors = new Set<string>(), ranFiles: Record<string, number> = {};
   let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean } | undefined;
   const done = (t: NonNullable<typeof tc>) => {
-    if (!t.failed) return;
     const raw = t.a.file || [...t.in].reverse().find((s) => s.file)?.file;
     const file = raw ? relTo(dir, isAbsolute(raw) ? raw : join(dir, raw)) : undefined;
-    if (file && t.a.classname === "test" && t.a.name
-      && (t.a.name === raw || relTo(dir, isAbsolute(t.a.name) ? t.a.name : join(dir, t.a.name)) === file)) {
-      loadErrors.add(file);
-      failed.add(file);
+    const isLoadError = !!file && t.failed && t.a.classname === "test" && !!t.a.name
+      && (t.a.name === raw || relTo(dir, isAbsolute(t.a.name) ? t.a.name : join(dir, t.a.name)) === file);
+    if (file && !isLoadError) ranFiles[file] = (ranFiles[file] ?? 0) + 1;
+    if (!t.failed) return;
+    if (isLoadError) {
+      loadErrors.add(file!);
+      failed.add(file!);
       return;
     }
     let parts = t.in.map((s) => s.name ?? "").filter((n) => n && n !== file && !(raw && n === raw) && !t.in.some((s) => s.file === n));
@@ -259,7 +271,7 @@ export function junitFailures(xml: string, dir: string): { failed: string[]; loa
       if (self) done(t); else tc = t;
     } else if (!close && tc) tc.failed = true;
   }
-  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total };
+  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total, ranFiles };
 }
 
 /** node_modules of the main clone into a temporary worktree (a junction on Windows: no admin rights needed). */
