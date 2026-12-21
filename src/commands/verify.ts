@@ -5,7 +5,9 @@
 // to a herdr tab, a tmux window or the background (src/terminal.ts); -x runs it here, in the foreground.
 //   output: <prefix>.txt — NEW failures and failures that already exist on the base; <prefix>.done "status=ok|fail new=N"
 //   ("status=ok|fail split=none" for a command that writes no report: its exit code alone).
-//   load errors and zero-test reports fail with reason=load-error|no-tests; load errors also add load-error=<files> to .done.
+//   load errors and empty whole-suite reports fail with reason=load-error|no-tests.
+//   Reports with per-file data also fail with reason=new-test-not-run for changed test files with no executed cases.
+//   load errors and unrun files are listed in .done as load-error=<files> and not-run=<files>.
 //   On-demand base check: only if an assertion fails, the SAME test files run in a
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
 // Same protocol as orq agent: `orq wait <prefix>`, or "[HERDR-AGENT DONE] verify <repo> ..." in the conductor's herdr pane.
@@ -16,7 +18,7 @@ import { getPath, loadConfig } from "../config.js";
 import { m } from "../i18n.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
-import { type Ctx, dropWorktree, expandCmd, git, inJob, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
+import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
   from "../testrun.js";
 
 export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x]   tests of the diff, new vs pre-existing failures";
@@ -47,7 +49,7 @@ export async function verify(argv: string[]): Promise<number> {
 async function run(j: TestJob): Promise<number> {
   const O = j.out, R = j.repo, B = j.base, WT = j.wt;
   const { cfg } = loadConfig(j.ws);
-  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [];
+  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [], notRun: string[] = [];
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
     if (diff === undefined) throw new Error(m(`git diff against origin/${B} failed in ${WT}`, `o git diff contra origin/${B} falhou em ${WT}`));
@@ -56,16 +58,18 @@ async function run(j: TestJob): Promise<number> {
     const tc = testCommand(cfg, R, WT);
     if (typeof tc === "string") throw new Error(tc);
     const files = changedFiles.filter((f) => tc.ext.test(f));
+    const changedTests = changedFiles.filter((f) => isTestFile(tc, f));
     const head = git(WT, "rev-parse", "--short", "HEAD") ?? "?";
-    if (!files.length) {
+    if (!files.length && !changedTests.length) {
       writeFileSync(`${O}.txt`, `# verify ${R} ${head}: no ${tc.what ? `${tc.what} ` : ""}file changed relative to origin/${B}\n`);
       return true;
     }
     const cap = testCap(cfg);
     // The tests related to the diff when the runner can tell them; else the whole suite.
     const mode = tc.related ? "related" : "all";
-    const mine = await runSuite(WT, tc, mode, mode === "related" ? files : [], cap, c);
-    const scope = mode === "related" ? `related to ${files.length} changed files` : `of the whole suite (${tc.name}; ${files.length} changed files)`;
+    const selected = mode === "related" ? [...new Set([...files, ...changedTests])] : [];
+    const mine = await runSuite(WT, tc, mode, selected, cap, c);
+    const scope = mode === "related" ? `related to ${selected.length} changed files` : `of the whole suite (${tc.name}; ${files.length} changed files)`;
     if (!mine.reported) {
       // No report to read: the exit code alone decides, with no new vs pre-existing split.
       split = false;
@@ -90,10 +94,21 @@ async function run(j: TestJob): Promise<number> {
       process.stdout.write(text);
       return false;
     }
+    if (mine.perFile) notRun = changedTests.filter((f) => (mine.fileCounts?.[f] ?? 0) === 0);
+    if (notRun.length) {
+      reason = "new-test-not-run";
+      NEW = notRun.length;
+      const text = [`# verify ${R} ${head} ${today()}: changed test files did not run`, `# tests ${scope}`, "", "## Not run", ...notRun].join("\n") + "\n";
+      writeFileSync(`${O}.txt`, text);
+      process.stdout.write(text);
+      return false;
+    }
+    const reportNote = mine.perFile ? [] : ["# The runner report has no per-file data, so unrun tests can't be detected."];
     // A related run may rightly find no test for the diff; the whole suite with none means nothing ran.
     if (mode === "all" && mine.total === 0) {
       reason = "no-tests";
-      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# tests ${scope}`, "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
+      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# tests ${scope}`, ...reportNote,
+        "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
       writeFileSync(`${O}.txt`, text);
       process.stdout.write(text);
       return false;
@@ -105,7 +120,7 @@ async function run(j: TestJob): Promise<number> {
     NEW = newList.length;
     // An answer that said the tests pass on this very commit: flagged now, not only in orq stats later.
     if (NEW) claims = falsePassClaims(dirname(O), git(WT, "rev-parse", "HEAD") ?? "", basename(O));
-    const text = [`# verify ${R} ${head} ${today()}: ${mine.total} tests ${scope}`, `# base: ${baseInfo}`,
+    const text = [`# verify ${R} ${head} ${today()}: ${mine.total} tests ${scope}`, `# base: ${baseInfo}`, ...reportNote,
       "", `## New failures (${NEW})`, ...(newList.length ? newList : ["none"]),
       "", `## Already failing on origin/${B}`, ...(oldList.length ? oldList : ["none"]),
       ...(claims.length ? ["", `## Answers that said the tests pass on this commit`, ...claims.map((c) => `${c}.out.md`)] : [])].join("\n") + "\n";
@@ -115,6 +130,7 @@ async function run(j: TestJob): Promise<number> {
   }, (st) => {
     const f = `status=${st}${split ? ` new=${NEW}` : " split=none"}${reason ? ` reason=${reason}` : ""}`
       + (loadErrors.length ? ` load-error=${loadErrors.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
+      + (notRun.length ? ` not-run=${notRun.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
       + (claims.length ? ` claimed-pass=${claims.join(",")}` : "");
     return { fields: f, notice: `verify ${R} ${f} answer: ${O}.txt` };
   });
