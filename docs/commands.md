@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/commands.md)
-
 # Commands
 
 The `-T` start check reads screen output on herdr and tmux, so a turn can show progress without editing files.

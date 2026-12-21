@@ -2,12 +2,14 @@
 
 What changed in orq, newest first. Dates are when it landed on `main`. Format inspired by
 [Keep a Changelog](https://keepachangelog.com/); versions follow `package.json`.
-Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
 
 ### Added
 - `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. To release a claim from any pane, confirm the owner's name in the dashboard or run `orq claim -r <ID> --any`. The per-run token stays in memory after page load, and actions require a same-origin request. `--read-only` disables them. (#237)
+
+### Changed
+- Docs and the changelog are English only: `docs/pt-BR/` and `CHANGELOG.pt-BR.md` are gone and `README.pt-BR.md` points to the English docs. The CLI itself still speaks Portuguese (`orq lang pt`).
 
 ## [0.33.0] — 2026-12-18
 

@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/trackers.md)
-
 # Tracker setup examples
 
 The `/issue` playbook uses these workspace verbs: **read issue** (including comments), **comment**, **set state**, **create issue / sub-issue**, and **link / relate** when the tracker supports it. Tool and call names depend on the MCP server and version; these examples show the mapping shape. Confirm the available calls in the MCP server you use.
