@@ -5,6 +5,11 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.34.1] — 2026-12-21
+
+### Fixed
+- Claude children no longer get the built-in tools that publish or act outside the machine (Artifact and its companions, DesignSync, SendToProject, RemoteTrigger, PushNotification, Cron, SendMessage): `--strict-mcp-config` never covered them, and a child published an internal doc to claude.ai. Codex children run with ChatGPT apps off.
+
 ## [0.34.0] — 2026-12-21
 
 ### Added

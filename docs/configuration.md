@@ -154,7 +154,9 @@ continues to find issue IDs in existing names, including legacy `plane-<id>` bra
 
 Codex, Copilot and OpenCode children start with none of the MCP servers in their CLI's own config enabled; add server
 names to `policy.child_mcp` to let children use them. Claude children always start with an empty MCP config
-(`--strict-mcp-config`), and Antigravity children still load their MCP config (#238). Custom `agents.<name>.run`
+(`--strict-mcp-config`) and without the built-in tools that publish or act outside the machine (Artifact,
+DesignSync, SendToProject, RemoteTrigger, PushNotification, Cron, SendMessage); Codex children run with ChatGPT apps
+(`--disable apps`) off. Antigravity children still load their MCP config (#238). Custom `agents.<name>.run`
 templates remain under the user's control.
 
 The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
