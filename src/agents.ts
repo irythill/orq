@@ -121,9 +121,16 @@ export const commitMessage = (answer: string, fallback: string) =>
 export const useThrowaway = (def: Pick<AgentDef, "throwaway">, ro: boolean, resume: boolean, inGit: boolean) =>
   Boolean(def.throwaway && ro && !resume && inGit);
 
-const CODEX_MCP = "{codex_mcp}";
-const CLAUDE = "claude -p --strict-mcp-config --output-format stream-json --verbose [--model {model}] --effort {effort:low}";
-const CLAUDE_TUI = "claude --strict-mcp-config [--model {model}] --effort {effort:low}";
+// ChatGPT apps are account connectors (mail, drive...): outside what a child may reach, like a disabled MCP server.
+const CODEX_MCP = "{codex_mcp} --disable apps";
+/**
+ * Claude built-in tools that publish or act outside the machine; --strict-mcp-config does not cover them, since they
+ * are not MCP servers. A child once published an internal doc to claude.ai with Artifact.
+ */
+const CLAUDE_OUTBOUND = "--disallowedTools Artifact ArtifactComments ArtifactData ArtifactCheck DesignSync SendToProject " +
+  "SendToProjectContext RemoteTrigger PushNotification CronCreate CronDelete CronList SendMessage";
+const CLAUDE = `claude -p --strict-mcp-config ${CLAUDE_OUTBOUND} --output-format stream-json --verbose [--model {model}] --effort {effort:low}`;
+const CLAUDE_TUI = `claude --strict-mcp-config ${CLAUDE_OUTBOUND} [--model {model}] --effort {effort:low}`;
 const OPENCODE ="opencode run --standalone --format json [-m {model}]"; // v2: effort goes in the model, "provider/model#variant"
 const AGY = "agy --output-format stream-json --sandbox [--model {model}] [--effort {effort}]";
 const COPILOT = "-s -C {dir} --disable-builtin-mcps {copilot_mcp} --allow-tool 'shell(git diff:*)' " +
