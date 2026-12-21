@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.34.0] — 2026-12-21
+
 ### Added
 - `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. To release a claim from any pane, confirm the owner's name in the dashboard or run `orq claim -r <ID> --any`. The per-run token stays in memory after page load, and actions require a same-origin request. `--read-only` disables them. (#237)
 
