@@ -4681,6 +4681,28 @@ No new blocker or suggestion found in the fix diff.
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
 });
 
+test("rounds: a rejection verdict (VERDICT: CHANGES REQUESTED/REJECTED) counts as a verdict, never an approval", () => {
+  for (const rejected of ["VERDICT: CHANGES REQUESTED", "**VERDICT: CHANGES REQUESTED**", "Verdict: Rejected", "VERDICT: REQUEST CHANGES"])
+    { assert.equal(hasVerdict(rejected), true, rejected); assert.equal(reviewApproved(rejected), false, rejected); }
+  const changesRequested = `VERDICT: CHANGES REQUESTED
+
+1. **[blocker]** src/a.ts:10 — missing null check`;
+  assert.equal(hasVerdict(changesRequested), true);
+  assert.equal(reviewApproved(changesRequested), false);
+  assert.deepEqual(parseFindings(changesRequested, 0).map((f) => f.severity), ["blocker"]);
+});
+
+test("rounds: a numbered finding whose ordinal is itself bold is still parsed, tag in or out of the bold span", () => {
+  const tagInBold = parseFindings("**1. [blocker]** Null check missing — src/a.ts:12", 0);
+  assert.equal(tagInBold.length, 1);
+  assert.equal(tagInBold[0].severity, "blocker");
+  assert.equal(tagInBold[0].file, "src/a.ts");
+  const tagAndTextBold = parseFindings("**1. [blocker] Null check missing** — src/a.ts:12", 0);
+  assert.equal(tagAndTextBold.length, 1);
+  assert.equal(tagAndTextBold[0].severity, "blocker");
+  assert.equal(tagAndTextBold[0].file, "src/a.ts");
+});
+
 test("review heads use completed verdicts in time order and keep each worktree's last approval", async (t) => {
   const { root } = sandbox();
   t.after(() => rmSync(root, { recursive: true, force: true }));
