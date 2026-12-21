@@ -1,14 +1,17 @@
 /** Serves a read only local web view of the board snapshot. */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { Snapshot } from "./board.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
 
-export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open]   read-only local web dashboard";
+export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
 const DEFAULT_PORT = 4747;
+const ACTION_MAX_BYTES = 16 * 1024;
 
 /**
  * Quota level from a reading string ("82%", "-", "?"): same thresholds as the TUI board's meter.
@@ -167,6 +170,8 @@ th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:
 .issue-card{padding:10px 0;border-top:1px solid var(--line)}.issue-card:first-child{border-top:0}.issue-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.issue-meta,.front-meta{font-size:12px;color:var(--mut)}
 .front-row{margin:8px 0 0 12px;padding:8px;background:var(--panel2);border-left:3px solid var(--line2);min-width:0}.front-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.front-details{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px}.level-ok{color:var(--ok)}.level-warn{color:var(--warn)}.level-stop{color:var(--err)}.issue-answer{margin-top:8px}.issue-answer summary{cursor:pointer;color:var(--accent-bright)}.issue-answer pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:var(--panel);padding:8px;font:12px/1.5 ui-monospace,monospace}
 .flash{animation:pulse .9s ease-out}
+.action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}.avail-actions{display:flex;gap:4px;flex-wrap:wrap}
+#toast{position:fixed;right:16px;bottom:16px;z-index:5;max-width:min(520px,90vw);background:var(--panel);border:2px solid var(--line2);padding:10px 14px;white-space:pre-wrap;display:none;box-shadow:0 4px 18px var(--shadow)}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
@@ -176,7 +181,7 @@ th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:
 export const DASH_HTML = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>orq dashboard</title><link rel="icon" href="${faviconDataUri()}">
-<style>${CSS}</style></head><body>
+<style>${CSS}</style></head><body data-actions="enabled">
 <header>
 <div class="brand"><div id="mascot" data-pose="idle">${mascotSvgs()}</div><h1 class="pixel">orq dashboard</h1></div>
 <div class="summary">
@@ -195,7 +200,9 @@ export const DASH_HTML = `<!doctype html>
 <section id="availability" class="wide pixel-box"><div class="frame"><h2>Availability · orq pick</h2><div class="cards"></div></div></section>
 <section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
 <section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
+<section id="tools" class="wide pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
 </main>
+<div id="toast" role="status" aria-live="polite"></div>
 <script>
 ${dur}
 ${quotaLevel}
@@ -207,7 +214,17 @@ ${liveSecs}
 ${scoreCols}
 ${rosterStatus}
 let endedOpen=false,online=true,lastSnapshot=null;
+let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
+function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
+async function action(name,args={}){if(!actionToken){toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();toast(data.output||data.error||'Done');if(r.ok){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{toast('Action failed · dashboard offline');return null}}
+function actionButton(label,name,args,confirmation){
+  const b=el('button','action',label);
+  b.type='button';b.disabled=!actionToken;
+  b.title=actionToken?label:'Open the token URL printed by this orq dash run to enable actions';
+  b.addEventListener('click',()=>{if(!confirmation||confirm(confirmation))action(name,args)});
+  return b;
+}
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
 const prevState=new Map(), prevLevel=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
@@ -274,7 +291,10 @@ function renderAvailability(s){const c=box('availability');c.replaceChildren();c
   const when=t=>new Date(t*1000).toLocaleString([],{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
   for(const e of list){const r=el('div','row avail'+(e.account?' avail-acct':'')),cmd=el('code','avail-cmd',e.command,'Click to copy');
     cmd.onclick=()=>{navigator.clipboard?.writeText(e.command).then(()=>flash(cmd),()=>{})};
-    r.append(el('b','trunc',e.account?e.account:e.agent),el('span',e.state==='disabled'?'text-err':e.state==='blocked'?'level-warn':'level-ok',rosterStatus(e,when)),cmd);c.append(r)}
+    const actions=el('span','avail-actions');const target=e.account?{agent:e.agent,account:e.account}:{agent:e.agent};
+    if(e.state==='disabled')actions.append(actionButton('On','agent.on',target));else actions.append(actionButton('Off','agent.off',target));
+    if(e.state==='blocked')actions.append(actionButton('Unblock','unblock',{name:e.name}));else{actions.append(actionButton('Block 1 day','block',{name:e.name,days:1}));actions.append(actionButton('Until quota reset','block',{name:e.name,quota:true}))}
+    r.append(el('b','trunc',e.account?e.account:e.agent),el('span',e.state==='disabled'?'text-err':e.state==='blocked'?'level-warn':'level-ok',rosterStatus(e,when)),cmd,actions);c.append(r)}
   if(!list.length)c.append(el('div','muted','No agents configured'))}
 
 function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
@@ -303,6 +323,8 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
 function renderIssues(payload){const c=box('issues');c.replaceChildren();const issues=payload.issues||[],keep=(payload.retentionHours||24)*3600000;
   const visible=issues.filter(i=>!i.ended||(i.age||0)<=keep);if(!visible.length){c.append(el('div','muted','No issues'));return}
   for(const issue of visible){const card=el('div','issue-card'),head=el('div','issue-head');head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)),el('span','issue-meta',issue.owner?'Owner · '+issue.owner:''));
+    if(issue.owner)head.append(actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
+      'Release '+issue.name+' in '+shortWorkspace(issue.workspace)+'? Current owner: '+issue.owner));
     const age=issue.age?dur(issue.age/1000)+' ago':'';if(age)head.append(el('span','issue-meta',age));card.append(head);
     if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
     const pending=(issue.plan&&issue.plan.pendingDecisions)||[];if(pending.length)card.append(el('div','pill unreviewed','Decisions · '+pending.length));
@@ -352,6 +374,7 @@ async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store
 async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
 setInterval(()=>{if(online&&lastSnapshot)renderAgents(lastSnapshot)},1000);
 poll();pollStats();pollIssues();
+document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
 </script></body></html>`;
 
 export interface DashServerOptions {
@@ -359,6 +382,105 @@ export interface DashServerOptions {
   getStats?: () => Promise<unknown>;
   getIssues?: () => Promise<unknown>;
   workspaces?: string[];
+  token?: string;
+  readOnly?: boolean;
+}
+
+type DashAction = { action: string; [key: string]: unknown };
+
+/** Runs the existing CLI entry point with an argv array, preserving command validation without invoking a shell. */
+function runCli(args: string[], cwd?: string): { code: number; output: string } {
+  const cli = fileURLToPath(new URL("../cli.js", import.meta.url));
+  const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: "utf8", timeout: 60_000, maxBuffer: 1024 * 1024 });
+  return { code: result.status ?? 1, output: [result.stdout, result.stderr].filter(Boolean).join("").trim() || (result.error?.message ?? "Command failed") };
+}
+
+/** Validates a browser action against the current dashboard data before calling the corresponding CLI command. */
+async function performAction(action: DashAction, options: DashServerOptions): Promise<{ ok: boolean; output: string }> {
+  const board = await options.getBoard();
+  const roster = board.roster ?? [];
+  const only = (...keys: string[]) => Object.keys(action).every((key) => key === "action" || keys.includes(key));
+  if (action.action === "agent.on" || action.action === "agent.off") {
+    if (!only("agent", "account")) return { ok: false, output: "Unexpected agent action argument" };
+    if (typeof action.agent !== "string" || (action.account !== undefined && typeof action.account !== "string")) return { ok: false, output: "Invalid agent target" };
+    const row = roster.find((e) => e.agent === action.agent && (e.account ?? undefined) === action.account);
+    if (!row) return { ok: false, output: "Unknown agent or account" };
+    const args = ["agent", action.action === "agent.on" ? "on" : "off", action.agent];
+    if (action.account) args.push(action.account);
+    const result = runCli(args);
+    return { ok: result.code === 0, output: result.output };
+  }
+  if (action.action === "block" || action.action === "unblock") {
+    if (action.action === "unblock" ? !only("name") : !only("name", "days", "quota", "reason")) return { ok: false, output: "Unexpected block action argument" };
+    if (typeof action.name !== "string" || !roster.some((e) => e.name === action.name)) return { ok: false, output: "Unknown agent or account" };
+    if (action.action === "unblock") {
+      const result = runCli(["block", "-r", action.name]);
+      return { ok: result.code === 0, output: result.output };
+    }
+    const args = ["block", action.name];
+    if (action.quota === true && action.days === undefined) args.push("--quota");
+    else if (action.days === 1 && action.quota !== true) args.push("--days", "1");
+    else return { ok: false, output: "Choose a one day block or quota reset" };
+    if (action.reason !== undefined) {
+      if (typeof action.reason !== "string" || action.reason.length > 500) return { ok: false, output: "Invalid reason" };
+      args.push("--reason", action.reason);
+    }
+    const result = runCli(args);
+    return { ok: result.code === 0, output: result.output };
+  }
+  if (action.action === "claim.release") {
+    if (!only("id", "workspace")) return { ok: false, output: "Unexpected claim action argument" };
+    if (typeof action.id !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(action.id)) return { ok: false, output: "Invalid issue ID" };
+    if (action.workspace !== undefined && typeof action.workspace !== "string") return { ok: false, output: "Invalid workspace" };
+    const payload = options.getIssues ? await options.getIssues() : [];
+    const issues = Array.isArray(payload) ? payload : (payload as { issues?: { id: string; workspace: string }[] })?.issues ?? [];
+    const matches = issues.filter((issue) => issue?.id === action.id && typeof issue.workspace === "string" &&
+      (action.workspace === undefined || issue.workspace === action.workspace));
+    if (!matches.length) return { ok: false, output: "Unknown issue ID or workspace" };
+    if (matches.length > 1) return { ok: false, output: "Specify the issue's workspace" };
+    const result = runCli(["claim", "-w", matches[0].workspace, "-r", action.id, "--any"]);
+    return { ok: result.code === 0, output: result.output };
+  }
+  if (action.action === "gc") {
+    if (!only("confirm")) return { ok: false, output: "Unexpected GC action argument" };
+    if (action.confirm !== undefined && action.confirm !== true) return { ok: false, output: "GC confirmation required" };
+    const args = ["gc"];
+    if (action.confirm === true) args.push("--yes");
+    const targets = options.workspaces?.length ? options.workspaces : [process.cwd()];
+    const outputs = targets.map((ws) => runCli([...args, "-w", ws]));
+    return { ok: outputs.every((r) => r.code === 0), output: outputs.map((r) => r.output).filter(Boolean).join("\n\n") };
+  }
+  return { ok: false, output: "Unknown action" };
+}
+
+function jsonReply(res: ServerResponse, status: number, value: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
+  res.end(JSON.stringify(value));
+}
+
+/** Reads a capped JSON request body. */
+async function actionBody(req: IncomingMessage): Promise<{ value?: DashAction; status?: number }> {
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers["content-type"] ?? "")) return { status: 403 };
+  const chunks: Buffer[] = [];
+  let size = 0;
+  try {
+    // Keep the socket open on an early return so the client can receive the 413.
+    for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buffer.length;
+      if (size > ACTION_MAX_BYTES) return { status: 413 };
+      chunks.push(buffer);
+    }
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    if (!value || typeof value !== "object" || Array.isArray(value) || typeof (value as DashAction).action !== "string") return { status: 400 };
+    return { value: value as DashAction };
+  } catch { return { status: 400 }; }
+}
+
+function validToken(candidate: string | undefined, token: string): boolean {
+  const received = Buffer.from(candidate ?? "", "utf8"), expected = Buffer.from(token, "utf8");
+  const equal = received.length === expected.length ? timingSafeEqual(received, expected) : timingSafeEqual(Buffer.alloc(expected.length), expected);
+  return Boolean(candidate) && equal;
 }
 
 function loopbackHost(req: IncomingMessage): boolean {
@@ -378,14 +500,38 @@ function scrub(value: unknown): unknown {
   return value;
 }
 
-/** Creates the GET-only handler used by the dashboard server. */
+/** Creates the dashboard handler with token and same-origin authorization for its small action API. */
 export function createDashHandler(options: DashServerOptions) {
   let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
-    if (req.method !== "GET") { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
     if (!loopbackHost(req)) { res.writeHead(403); res.end("Forbidden"); return; }
     const path = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`).pathname;
-    if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" }); res.end(DASH_HTML); return; }
+    if (path === "/api/action") {
+      if (req.method !== "POST") { res.writeHead(405, { Allow: options.readOnly ? "GET" : "POST" }); res.end("Method Not Allowed"); return; }
+      if (options.readOnly || !options.token) { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
+      const expectedOrigin = `http://${req.headers.host}`;
+      const tokenHeader = req.headers["x-orq-token"];
+      if (!validToken(typeof tokenHeader === "string" ? tokenHeader : undefined, options.token) || !req.headers.origin || req.headers.origin !== expectedOrigin ||
+          (req.headers["sec-fetch-site"] !== undefined && req.headers["sec-fetch-site"] !== "same-origin")) {
+        jsonReply(res, 403, { error: "Action not authorized" }); return;
+      }
+      const body = await actionBody(req);
+      if (body.status === 413) {
+        res.setHeader("Connection", "close");
+        res.once("finish", () => req.destroy());
+        jsonReply(res, 413, { error: "Action body too large" });
+        return;
+      }
+      if (body.status) { jsonReply(res, body.status, { error: body.status === 400 ? "Invalid JSON action" : "JSON required" }); return; }
+      try {
+        const result = await performAction(body.value!, options);
+        if (result.ok) { issuesValue = undefined; issuesAt = 0; statsValue = undefined; statsAt = 0; }
+        jsonReply(res, result.ok ? 200 : 400, result.ok ? { ok: true, output: result.output } : { ok: false, output: result.output });
+      } catch { jsonReply(res, 400, { ok: false, output: "Action failed" }); }
+      return;
+    }
+    if (req.method !== "GET") { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
+    if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'", "X-Frame-Options": "DENY" }); res.end(options.readOnly ? DASH_HTML.replace('data-actions="enabled"', 'data-actions="disabled"') : DASH_HTML); return; }
     const answerRoute = /^\/api\/issues\/([^/]+)\/answer$/.exec(path);
     if (answerRoute) {
       const query = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`);
@@ -436,13 +582,14 @@ function launch(url: string): void {
 
 export async function dash(argv: string[]): Promise<number> {
   const workspaces: string[] = [];
-  let port = DEFAULT_PORT, host = "127.0.0.1", open = false;
+  let port = DEFAULT_PORT, host = "127.0.0.1", open = false, readOnly = false;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-w") workspaces.push(resolve(argv[++i] ?? "."));
     else if (a === "--port") { const n = Number(argv[++i]); if (!Number.isInteger(n) || n < 0 || n > 65535) { console.error(USAGE); return 2; } port = n; }
     else if (a === "--host") { host = argv[++i] ?? ""; if (!host) { console.error(USAGE); return 2; } }
     else if (a === "--open") open = true;
+    else if (a === "--read-only") readOnly = true;
     else if (a === "-h" || a === "--help") { console.log(USAGE); return 0; }
     else { console.error(USAGE); return 2; }
   }
@@ -450,7 +597,8 @@ export async function dash(argv: string[]): Promise<number> {
   if (!loopback) console.warn(`orq dash: warning: binding to non-loopback host ${host}; the Host guard still only answers requests addressed to localhost`);
   let latest: Snapshot | undefined;
   const scope = () => boardScope(workspaces, !workspaces.length);
-  const server = createDashServer({ workspaces: scope(), getBoard: async () => latest = await snapshot(scope()),
+  const token = readOnly ? undefined : randomBytes(32).toString("base64url");
+  const server = createDashServer({ workspaces: scope(), token, readOnly, getBoard: async () => latest = await snapshot(scope()),
     getIssues: async () => { const board = latest ?? (latest = await snapshot(scope())); return { issues: assembleIssues(scope(), board), retentionHours: retentionHours() }; },
     getStats: async () => latest?.scoreboard ?? (await snapshot(scope())).scoreboard });
   return await new Promise<number>((resolveExit) => {
@@ -460,7 +608,7 @@ export async function dash(argv: string[]): Promise<number> {
     server.listen(port, host, () => {
       const address = server.address(); if (!address || typeof address === "string") return;
       const urlHost = address.family === "IPv6" ? `[${address.address}]` : address.address;
-      const url = `http://${urlHost}:${address.port}/`;
+      const url = `http://${urlHost}:${address.port}/${token ? `?token=${token}` : ""}`;
       console.log(`orq dash listening at ${url}`);
       if (open) launch(url);
     });

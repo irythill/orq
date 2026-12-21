@@ -2,9 +2,9 @@
 // Release helper for CI (not shipped in the package). The version is derived from Conventional Commits since the last v* tag:
 // feat → minor, fix/perf → patch, `type!:` or BREAKING CHANGE → major (minor while on 0.x); anything else → no release.
 //   node scripts/release.mjs next    {"last","next","bump"} as JSON (next = null when nothing to release)
-//   node scripts/release.mjs check   fails unless package.json, package-lock.json and both changelogs carry `next`
+//   node scripts/release.mjs check   fails unless package.json, package-lock.json and the changelog carry `next`
 //   node scripts/release.mjs notes   markdown body for the dev → main PR
-//   node scripts/release.mjs bump    writes `next` into package.json, package-lock.json and both changelogs
+//   node scripts/release.mjs bump    writes `next` into package.json, package-lock.json and the changelog
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
@@ -58,7 +58,7 @@ export function problems(version, files) {
   const out = [];
   if (files.pkg.version !== version) out.push(`package.json has ${files.pkg.version}, expected ${version}`);
   if (files.lock.version !== version) out.push(`package-lock.json has ${files.lock.version}, expected ${version}`);
-  for (const [name, text] of [["CHANGELOG.md", files.en], ["CHANGELOG.pt-BR.md", files.pt]]) {
+  for (const [name, text] of [["CHANGELOG.md", files.en]]) {
     if (!text.includes(`## [${version}]`)) out.push(`${name} has no "## [${version}]" section`);
     const unreleased = /## \[Unreleased\]\n([\s\S]*?)\n## \[/.exec(text)?.[1] ?? "";
     if (/\S/.test(unreleased)) out.push(`${name}: [Unreleased] is not empty (move it under ${version})`);
@@ -94,13 +94,13 @@ export function intoVersion(text, version, date) {
 }
 
 /** The release files with `version` applied: package and lock versions, and [Unreleased] moved under
- *  `## [<version>] — <date>` in each changelog (see intoVersion). */
+ *  `## [<version>] — <date>` in the changelog (see intoVersion). */
 export function bumped(version, date, files) {
   const json = (o) => JSON.stringify(o, null, 2) + "\n";
   const lock = { ...files.lock, version };
   if (lock.packages?.[""]) lock.packages = { ...lock.packages, "": { ...lock.packages[""], version } };
   const log = (t) => intoVersion(t, version, date);
-  return { pkg: json({ ...files.pkg, version }), lock: json(lock), en: log(files.en), pt: log(files.pt) };
+  return { pkg: json({ ...files.pkg, version }), lock: json(lock), en: log(files.en) };
 }
 
 function main(cmd) {
@@ -110,7 +110,7 @@ function main(cmd) {
     if (!n.next) { console.log(`nothing to release since ${last ?? "the start"} (only chore/test/docs commits)`); return 0; }
     const read = (f) => readFileSync(f, "utf8");
     const p = problems(n.next, { pkg: JSON.parse(read("package.json")), lock: JSON.parse(read("package-lock.json")),
-      en: read("CHANGELOG.md"), pt: read("CHANGELOG.pt-BR.md") });
+      en: read("CHANGELOG.md") });
     if (!p.length) { console.log(`ready: ${last ?? "-"} → v${n.next} (${n.bump})`); return 0; }
     console.error(`release v${n.next} (${n.bump} since ${last ?? "the start"}) is not ready:\n- ${p.join("\n- ")}`);
     return 1;
@@ -130,9 +130,9 @@ function main(cmd) {
     if (!n.next) { console.log(`nothing to release since ${last ?? "the start"}`); return 0; }
     const read = (f) => readFileSync(f, "utf8");
     const out = bumped(n.next, new Date().toISOString().slice(0, 10), { pkg: JSON.parse(read("package.json")),
-      lock: JSON.parse(read("package-lock.json")), en: read("CHANGELOG.md"), pt: read("CHANGELOG.pt-BR.md") });
+      lock: JSON.parse(read("package-lock.json")), en: read("CHANGELOG.md") });
     writeFileSync("package.json", out.pkg); writeFileSync("package-lock.json", out.lock);
-    writeFileSync("CHANGELOG.md", out.en); writeFileSync("CHANGELOG.pt-BR.md", out.pt);
+    writeFileSync("CHANGELOG.md", out.en);
     console.log(n.next);
     return 0;
   }

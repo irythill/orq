@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/install.md)
-
 # Install: details
 
 ## What `orq setup` does

@@ -2,15 +2,22 @@
 
 What changed in orq, newest first. Dates are when it landed on `main`. Format inspired by
 [Keep a Changelog](https://keepachangelog.com/); versions follow `package.json`.
-Português: [CHANGELOG.pt-BR.md](CHANGELOG.pt-BR.md).
 
 ## [Unreleased]
+
+## [0.34.0] — 2026-12-21
+
+### Added
+- `orq dash` adds token-protected actions for availability, claim release and safe GC reporting. To release a claim from any pane, confirm the owner's name in the dashboard or run `orq claim -r <ID> --any`. The per-run token stays in memory after page load, and actions require a same-origin request. `--read-only` disables them. (#237)
+
+### Changed
+- Docs and the changelog are English only: `docs/pt-BR/` and `CHANGELOG.pt-BR.md` are gone and `README.pt-BR.md` points to the English docs. The CLI itself still speaks Portuguese (`orq lang pt`).
 
 ## [0.33.0] — 2026-12-18
 
 ### Added
 - Lasting on/off switch for agents and accounts: `enabled = false` under `[agents.<x>]` or `[agents.<x>.accounts.<n>]` takes it out of `orq pick` (reason `disabled`) until turned back on, unlike `orq block`, which expires. `orq agent off|on <agent> [<account>]` writes it to your personal config.
-- `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click. The dashboard stays read-only.
+- `orq dash` has an Availability panel: every agent and account as on, off or blocked until a date (with the reason), and the command that changes it, copied with a click.
 
 ## [0.32.1] — 2026-12-18
 
