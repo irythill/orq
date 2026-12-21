@@ -6,7 +6,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ## [Unreleased]
 
 ### Fixed
-- `orq verify` fails when a changed test file has no executed cases, including files omitted from the runner's report.
+- With per-file runner data, `orq verify` fails when a changed test file has no executed cases, including files omitted from the report.
 
 ## [0.34.1] — 2026-12-21
 

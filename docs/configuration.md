@@ -208,10 +208,11 @@ ext = "\\.(py|toml)$"                      # changed files that call for a run (
 - A command without `{report}` is judged by its exit code alone: `.done` says `status=ok|fail split=none`, with no new vs
   pre-existing split. `orq baseline` needs a report.
 - Reported runs fail with `reason=load-error` when the runner reports a test-file load error, or with
-  `reason=new-test-not-run` when a changed test file has no executed cases (`not-run=<files>` in `.done`). Test files
-  follow the runner's usual names (`*.test.*`, `*.spec.*`, test directories; pytest and Go use their own conventions).
-  In related mode, changed test files are included among the selected paths. With no report, verify can only use the
-  command's exit code.
+  `reason=new-test-not-run` when the report has per-file data and a changed test file has no executed cases
+  (`not-run=<files>` in `.done`). Verify recognizes test files by name (`*.test.*`, `*.spec.*`, and `*_test.*` for JS/TS,
+  `test_*.py` and `*_test.py` for pytest, and `*_test.go` for Go). In related mode, changed test files are included
+  among the selected paths. Reports without per-file data add a note in `<out>.txt`. Commands without a report use
+  the exit code alone.
 
 ## Design rubric
 

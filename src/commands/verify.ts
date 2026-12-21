@@ -5,7 +5,8 @@
 // to a herdr tab, a tmux window or the background (src/terminal.ts); -x runs it here, in the foreground.
 //   output: <prefix>.txt — NEW failures and failures that already exist on the base; <prefix>.done "status=ok|fail new=N"
 //   ("status=ok|fail split=none" for a command that writes no report: its exit code alone).
-//   load errors, changed test files with no cases, and empty whole-suite reports fail with reason=load-error|new-test-not-run|no-tests.
+//   load errors and empty whole-suite reports fail with reason=load-error|no-tests.
+//   Reports with per-file data also fail with reason=new-test-not-run for changed test files with no executed cases.
 //   load errors and unrun files are listed in .done as load-error=<files> and not-run=<files>.
 //   On-demand base check: only if an assertion fails, the SAME test files run in a
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
@@ -93,7 +94,7 @@ async function run(j: TestJob): Promise<number> {
       process.stdout.write(text);
       return false;
     }
-    notRun = changedTests.filter((f) => (mine.fileCounts?.[f] ?? 0) === 0);
+    if (mine.perFile) notRun = changedTests.filter((f) => (mine.fileCounts?.[f] ?? 0) === 0);
     if (notRun.length) {
       reason = "new-test-not-run";
       NEW = notRun.length;
@@ -102,10 +103,12 @@ async function run(j: TestJob): Promise<number> {
       process.stdout.write(text);
       return false;
     }
+    const reportNote = mine.perFile ? [] : ["# The runner report has no per-file data, so unrun tests can't be detected."];
     // A related run may rightly find no test for the diff; the whole suite with none means nothing ran.
     if (mode === "all" && mine.total === 0) {
       reason = "no-tests";
-      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# tests ${scope}`, "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
+      const text = [`# verify ${R} ${head} ${today()}: no tests ran`, `# tests ${scope}`, ...reportNote,
+        "", "## Could not verify", "The report contained zero tests."].join("\n") + "\n";
       writeFileSync(`${O}.txt`, text);
       process.stdout.write(text);
       return false;
@@ -117,7 +120,7 @@ async function run(j: TestJob): Promise<number> {
     NEW = newList.length;
     // An answer that said the tests pass on this very commit: flagged now, not only in orq stats later.
     if (NEW) claims = falsePassClaims(dirname(O), git(WT, "rev-parse", "HEAD") ?? "", basename(O));
-    const text = [`# verify ${R} ${head} ${today()}: ${mine.total} tests ${scope}`, `# base: ${baseInfo}`,
+    const text = [`# verify ${R} ${head} ${today()}: ${mine.total} tests ${scope}`, `# base: ${baseInfo}`, ...reportNote,
       "", `## New failures (${NEW})`, ...(newList.length ? newList : ["none"]),
       "", `## Already failing on origin/${B}`, ...(oldList.length ? oldList : ["none"]),
       ...(claims.length ? ["", `## Answers that said the tests pass on this commit`, ...claims.map((c) => `${c}.out.md`)] : [])].join("\n") + "\n";
