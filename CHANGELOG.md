@@ -5,6 +5,14 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Changed
+- `/issue` skill: a fix round never leaves a design choice to the implementer; the conductor picks the direction (or
+  asks the user) before dispatching. Two fixes in a row that each open a new hole in the same mechanism are treated as a
+  design problem and go out as a fresh fix (`--fresh "redesign"`) with the decided rules, not another `-R`. On a
+  `reason=loop` stop the conductor saves the uncommitted change and checks the prompt for an open choice first. The
+  diagnosis's `INSTRUCTION:` line asks for one concrete direction. Prompted by a fix round that rewrote one file 40
+  times while choosing between two strategies.
+
 ## [0.35.0] — 2026-12-22
 
 ### Fixed
