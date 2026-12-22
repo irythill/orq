@@ -5,17 +5,15 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
-### Fixed
-
-- The deps-mismatch install test no longer fails on macOS, where the temp dir sits behind the `/var` → `/private/var`
-  symlink: it checks that the worktree's `node_modules` is not a link instead of comparing resolved paths.
-
 ## [0.35.0] — 2026-12-22
 
 ### Fixed
+- The deps-mismatch install test no longer fails on macOS, where the temp dir sits behind the `/var` → `/private/var`
+  symlink: it checks that the worktree's `node_modules` is not a link instead of comparing resolved paths.
 - `orq setup` migrating a legacy `CLAUDE.md` into `ORQ.md` now also fills the repository table with detected repos
   (adding a `## Repositories` section if the legacy file had none), instead of skipping that step on the migration
   path. (#294)
+- Claude screens pre-accept trust only for their registered workspace or orq-managed worktree. Read-only Claude screens no longer stop for plan approval, and cross-account `-T -R` starts a fresh session from `.orquestra/<ID>/` instead of prompting for an account; headless resume behavior is unchanged. (#348)
 
 ### Added
 - `orq setup --check [-w <folder>]`: read-only setup diagnostics. Writes nothing and starts no agent; reports the
@@ -43,9 +41,6 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   agent) gets a generic-fallback notice instead of a guessed path. A config that fails to load (e.g. a broken
   workspace config found while searching up from the current folder) installs nothing rather than guessing Claude.
   (#124)
-
-### Fixed
-- Claude screens pre-accept trust only for their registered workspace or orq-managed worktree. Read-only Claude screens no longer stop for plan approval, and cross-account `-T -R` starts a fresh session from `.orquestra/<ID>/` instead of prompting for an account; headless resume behavior is unchanged. (#348)
 
 ## [0.34.2] — 2026-12-21
 
