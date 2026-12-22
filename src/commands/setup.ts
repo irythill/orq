@@ -1,22 +1,23 @@
 // orq setup — guided first configuration: detect agent CLIs, ask what the user knows, suggest roles (src/suggest.ts),
-// and do what a fresh `npm i -g @irythill/orq` still needs (src/install.ts): skills for Claude Code, a conductor workspace.
+// and do what a fresh `npm i -g @irythill/orq` still needs (src/install.ts): skills for each configured harness, a
+// conductor workspace.
 //   orq setup                               interactive, in any terminal
 //   orq setup --detect                      installed agent CLIs, as JSON (for a conductor driving the setup)
 //   orq setup --answers <file|-> [--write]  proposal from answers JSON (see Answers in src/suggest.ts); --write saves it
-//   orq setup --install                     no questions: what orq found, and the skills linked for Claude Code
+//   orq setup --install                     no questions: what orq found, and the skills linked per configured harness
 //   orq setup --workspace <dir> [--conductor <agent>]   .orquestra, ORQ.md map, /issue playbook in its format
 //   --preset economy|quality|single-agent
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
-import { homedir, totalmem } from "node:os";
+import { totalmem } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { onPath } from "../agents.js";
+import { agentDisplayName, onPath } from "../agents.js";
 import { writeAtomic } from "../fsutil.js";
 import { banner, infoLines } from "../banner.js";
-import { getPath, loadConfig } from "../config.js";
+import { getPath, loadConfig, type Obj } from "../config.js";
 import { m } from "../i18n.js";
-import { environment, installSkills, prepareWorkspace } from "../install.js";
+import { configuredHarnesses, environment, installSkills, prepareWorkspace, skillRoots } from "../install.js";
 import { expand, userConfigFile } from "../paths.js";
 import { setTomlString } from "../toml-set.js";
 import { type Answers, type Plan, suggestRoles, toToml } from "../suggest.js";
@@ -109,7 +110,7 @@ async function interactive(preset?: Answers["preset"]): Promise<number> {
       return 1;
     }
     console.log(m(`written: ${write(toml)}`, `gravado: ${write(toml)}`));
-    if (names.includes("claude") || existsSync(join(homedir(), ".claude"))) skills();
+    skills();
     const ws = await ask(m("Folder that groups your repos, for the conductor (empty = later: orq setup --workspace <dir>)",
       "Pasta que agrupa seus repos, para o conductor (vazio = depois: orq setup --workspace <pasta>)"));
     if (ws) workspace(ws, conductor);
@@ -129,9 +130,28 @@ function env(): void {
   for (const l of environment(cfg)) console.log(l);
 }
 
+/** Links orq's skills into every configured harness's own documented folder (src/skill-support.ts); a harness with
+ *  none gets a one-line notice instead — front b wires it up with AGENTS.md instructions. A config that fails to
+ *  load installs nothing (never silently falls back to Claude): which harness is actually configured is exactly
+ *  what's unknown then. */
 function skills(): void {
-  console.log(m("Skills for Claude Code (/issue, /orq-setup, /orq-status)", "Skills do Claude Code (/issue, /orq-setup, /orq-status)"));
-  for (const l of installSkills()) console.log(l);
+  let cfg: Obj;
+  try { cfg = loadConfig().cfg; } catch (e) {
+    console.log(m(`Skills: config failed to load (${(e as Error).message}) — run \`orq config\` to see why; nothing installed`,
+      `Skills: falha ao carregar o config (${(e as Error).message}) — rode \`orq config\` para ver por quê; nada instalado`));
+    return;
+  }
+  for (const agent of configuredHarnesses(cfg)) {
+    const roots = skillRoots(agent);
+    const name = agentDisplayName(cfg, agent);
+    if (!roots.length) {
+      console.log(m(`Skills for ${name}: no documented skills folder — generic fallback (AGENTS.md instructions)`,
+        `Skills do ${name}: sem pasta de skills documentada — fallback genérico (instruções no AGENTS.md)`));
+      continue;
+    }
+    console.log(m(`Skills for ${name} (/issue, /orq-setup, /orq-status)`, `Skills do ${name} (/issue, /orq-setup, /orq-status)`));
+    for (const l of installSkills(roots)) console.log(l);
+  }
 }
 
 /** claude → .claude/skills/issue/SKILL.md; any other conductor → AGENTS.md. */

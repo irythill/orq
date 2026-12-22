@@ -4075,6 +4075,63 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")));
 });
 
+test("setup --install is harness-aware: Codex and OpenCode get their own documented skills folder, never ~/.claude", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq");
+  mkdirSync(cfgDir, { recursive: true });
+
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  let r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for codex/);
+  assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  r = run("setup", "--install"); // idempotent re-run: nothing re-linked
+  assert.match(r.stdout, /ok +\S+issue/);
+  assert.doesNotMatch(r.stdout, /link /);
+
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { opencode: {} }, roles: { conductor: { agent: "opencode" } } }));
+  r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for opencode/);
+  assert.match(readFileSync(join(home, ".config", "opencode", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+
+  // Claude re-enters the mix (as a reviewer agent, not the conductor): now ~/.claude gets written too, alongside codex.
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { claude: {}, codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(home, ".claude", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+});
+
+test("setup --install: a harness with no documented skills folder gets the generic fallback notice, not a guessed path", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { mycustom: {} }, roles: { conductor: { agent: "mycustom" } } }));
+  const r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for mycustom: no documented skills folder — generic fallback/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  assert.equal(existsSync(join(home, ".agents")), false);
+  assert.equal(existsSync(join(home, ".config", "opencode")), false);
+});
+
+test("setup --install: a config that fails to load installs nothing, never falls back to Claude", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), ws = join(root, "ws");
+  mkdirSync(cfgDir, { recursive: true });
+  // The personal config picks Codex; a broken *workspace* config (found by searching up from cwd) still fails the
+  // whole load, so which harness is actually configured is unknown — this must not default to installing Claude.
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), "[ui\n");
+  const r = spawnSync(process.execPath, [CLI, "setup", "--install"], { env, cwd: ws, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills: config failed to load/);
+  assert.doesNotMatch(r.stdout, /Skills for/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  assert.equal(existsSync(join(home, ".agents")), false);
+});
+
 test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
   const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
   mkdirSync(claude); mkdirSync(codex);

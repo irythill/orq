@@ -1,22 +1,22 @@
 // What a fresh `npm i -g @irythill/orq` still needs, done by `orq setup` on any OS (install.sh is a Linux extra):
-//   skills      orq's skills (skills/*/SKILL.md, shipped in the package) linked into ~/.claude/skills and each Claude
-//               account's skills folder — a junction on Windows (no admin rights), a copy if linking fails. A real
-//               folder, or a link to another live copy (a clone of the repo), is never touched.
+//   skills      orq's skills (skills/*/SKILL.md, shipped in the package) linked into each configured harness's own
+//               documented skills folder (src/skill-support.ts) — a junction on Windows (no admin rights), a copy
+//               if linking fails. A real folder, or a link to another live copy (a clone of the repo), is never
+//               touched. A harness with no documented skills folder gets no install (generic AGENTS.md fallback).
 //   workspace   <folder>/.orquestra, .worktrees, ORQ.md map, pointers and the /issue playbook
 //               in the conductor's format (orq instructions)
 //   environment what orq found: git, terminal host, memory cap, keyring, the shell's completion line
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeAccounts } from "./accounts.js";
-import { loadConfig, type Obj } from "./config.js";
+import { getPath, loadConfig, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
 import { capabilities, strategyText } from "./harness.js";
 import { m } from "./i18n.js";
 import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
+import { skillSupport } from "./skill-support.js";
 import { detectHost } from "./terminal.js";
 import { appendMissingRepos, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
 
@@ -25,13 +25,21 @@ const SKILLS = join(PKG, "skills");
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return undefined; } };
 
-/** Skill folders of every Claude account (~/.claude always, like install.sh). */
-export function skillRoots(): string[] {
-  return [...new Set([join(homedir(), ".claude"), ...claudeAccounts().map((a) => a.dir)].map((d) => join(d, "skills")))];
+/** Harnesses to install skills for: every `[agents.*]` plus the conductor (default "claude", same as `orq
+ *  instructions`'s fallback, for a config that hasn't set one yet). */
+export function configuredHarnesses(cfg: Obj): string[] {
+  const agents = new Set(Object.keys((cfg.agents ?? {}) as Obj));
+  agents.add(String(getPath(cfg, "roles.conductor.agent") ?? "claude"));
+  return [...agents];
+}
+
+/** Skill folders to install into, per configured harness: a documented root when supported, else none. */
+export function skillRoots(agent: string): string[] {
+  return skillSupport(agent).supported ? skillSupport(agent).roots() : [];
 }
 
 /** Link each of orq's skills into each root; one line per skill and root. */
-export function installSkills(roots = skillRoots()): string[] {
+export function installSkills(roots: string[]): string[] {
   const out: string[] = [];
   const skills = readdirSync(SKILLS).filter((s) => existsSync(join(SKILLS, s, "SKILL.md")));
   for (const root of roots) for (const s of skills) {
