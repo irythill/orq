@@ -6,6 +6,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ## [Unreleased]
 
 ### Changed
+- Docs and scripts are English-only; `README.pt-BR.md` removed (#379).
 - `/issue` skill: a fix round never leaves a design choice to the implementer; the conductor picks the direction (or
   asks the user) before dispatching. Two fixes in a row that each open a new hole in the same mechanism are treated as a
   design problem and go out as a fresh fix (`--fresh "redesign"`) with the decided rules, not another `-R`. On a

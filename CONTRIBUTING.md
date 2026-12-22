@@ -11,6 +11,7 @@
   (`fix(pick): …`, `feat(agent): …`): it becomes the squash commit, and the release version is derived from it.
 - Add a line to `CHANGELOG.md` under `[Unreleased]` for any user-visible change.
 - Comments: JSDoc on modules and important functions; inline comments only where the code is hard to follow.
+- CLI text is English-only.
 
 ## CI
 `ci` runs on every pull request: build, tests and an install from the packed tarball.
