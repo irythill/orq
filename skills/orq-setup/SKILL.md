@@ -15,7 +15,8 @@ user where to put them.
 ## 0. Preflight
 - `command -v orq` missing → tell the user to run `npm i -g @irythill/orq` and stop.
 - `orq setup --install`: shows what orq found (git, terminal host, memory cap, keyring, shell completion) and links
-  the skills for Claude Code. `git` missing → stop: it is required. herdr is optional (tabs per child; on Linux,
+  skills into each configured harness's documented skill folder. Unsupported harnesses get no guessed install path;
+  workspace instructions include their workflows directly. `git` missing → stop: it is required. herdr is optional (tabs per child; on Linux,
   `$ORQ/install.sh` adds it as a service): without it children run in tmux windows or in the background.
 - Existing `~/.config/orq/config.toml` (or `config.json`)? Show it in short and ask: start over, or adjust it.
 
@@ -101,8 +102,9 @@ Explain simply, then suggest the example's values and ask if they want to change
 ## 6. Workspace
 - Ask for the folder that groups their repos (e.g. `~/Code/acme-platform`). After the OK:
   `orq setup --workspace <folder> --conductor <the conductor agent>` — `.orquestra/`, `.worktrees/`, the map
-  `<folder>/ORQ.md` from the template (never overwrites one) and the `/issue` playbook in the conductor's format
-  (`.claude/skills/issue/SKILL.md` for Claude Code, `AGENTS.md` for the others). Conductor in herdr (clone only):
+  `<folder>/ORQ.md` from the template (never overwrites one) and `.orquestra-conductor.md` with issue, status and
+  setup entry points. Installed native skills are referenced; missing or unsupported skills are embedded there.
+  Codex and OpenCode also get a marked pointer block in `AGENTS.md`. Conductor in herdr (clone only):
   `$ORQ/setup/new-conductor.sh <name> <folder>` also writes its instructions and permissions.
 - Fill the repo table in `<folder>/ORQ.md` by inspecting each git repo inside it:
   - base branch: `git -C <repo> symbolic-ref --short refs/remotes/origin/HEAD` (strip `origin/`); ask if the team
@@ -129,8 +131,9 @@ Explain simply, then suggest the example's values and ask if they want to change
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,
 tracker ok/pending (MCP, or the file tracker with nothing left to configure), anything skipped. Then how to start:
 ```bash
-cd <folder> && claude                     # any terminal (or codex, opencode… reading AGENTS.md)
+cd <folder> && orq conductor              # opens the configured harness with the generated entry points
 cd <folder> && herdr-conductor            # or inside a herdr pane (clone + install.sh)
 ```
-and in the conductor: `/issue DEMO-123`. `orq board` in another tab shows everything; shell completion:
+In Claude Code, enter `/issue DEMO-123`; other harnesses follow the issue entry point by skill name or embedded
+playbook. `orq board` in another tab shows everything; shell completion:
 `orq completion bash|zsh|fish|powershell` (the line to add is in `orq setup --install`).

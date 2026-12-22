@@ -100,7 +100,7 @@ export function launch(cfg: Obj, a: Args, ws: string, file: string, name = "") {
   const vars: Record<string, string | string[]> = { dir: ws, instructions: file, name: sessionName(ws, name), session: a.resume,
     account: account === "-" ? "" : account, model: def.models[model] ?? model,
     writable_dirs: agent === "codex" ? codexWritableDirs(cfg, ws) : [],
-    prompt_text: `Read ${JSON.stringify(file)} for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.` };
+    prompt_text: `Read ${JSON.stringify(file)} for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.` };
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of Object.entries(def.env ?? {})) env[k] = expandString(v, vars);
   if (account && account !== "-") {

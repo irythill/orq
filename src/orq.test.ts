@@ -2596,20 +2596,53 @@ test("cli: --version is plain when piped; bare orq without a terminal keeps exit
   assert.equal(run().status, 2);
 });
 
-test("instructions: SKILL.md for Claude, an AGENTS.md block that keeps the user's text", () => {
-  const { root, run } = sandbox();
+test("instructions: fallback entry points preserve user text, refresh owned blocks and stay idempotent", () => {
+  const { root, env, run } = sandbox();
   const ws = join(root, "ws");
-  assert.equal(run("instructions", "claude", "-w", ws).status, 0);
-  assert.match(readFileSync(join(ws, ".claude", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  const initial = run("instructions", "claude", "-w", ws);
+  assert.equal(initial.status, 0);
+  assert.match(initial.stdout, /missing native skill issue for claude/);
+  assert.match(initial.stdout, /missing .*\.orquestra-conductor\.md/);
+  const claude = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+  assert.match(claude, /## Entry points/);
+  assert.match(claude, /## Issue playbook/);
+  assert.match(claude, /## Status workflow/);
+  assert.match(claude, /## Setup workflow/);
+  assert.doesNotMatch(claude, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.equal(existsSync(join(env.HOME!, ".claude")), false);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "AGENTS.md"), "# Mine\nkeep me\n");
-  assert.equal(run("instructions", "agents", "-w", ws).status, 0);
-  assert.equal(run("instructions", "agents", "-w", ws).status, 0);
+  assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
   const a = readFileSync(join(ws, "AGENTS.md"), "utf8");
-  assert.match(a, /^# Mine\nkeep me\n\n<!-- orq:issue begin/);
-  assert.equal(a.split("orq:issue begin").length, 2); // replaced, not appended twice
-  assert.doesNotMatch(a, /^name: issue/m);
-  assert.match(a, /orq wait/);
+  assert.match(a, /^# Mine\nkeep me\n\n<!-- orq:entrypoints begin/);
+  assert.match(a, /\.orquestra-conductor\.md/);
+  const before = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+  assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
+  assert.equal(readFileSync(join(ws, "AGENTS.md"), "utf8"), a);
+  assert.equal(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), before);
+  writeFileSync(join(ws, "AGENTS.md"), a.replace("Read `.orquestra-conductor.md`", "STALE"));
+  const refreshed = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(refreshed.stdout, /refreshed .*AGENTS\.md/);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /^# Mine\nkeep me\n\n<!-- orq:entrypoints begin/);
+  const mainFile = join(ws, ".orquestra-conductor.md"), customText = "# Mine\nKeep this note\n\n";
+  writeFileSync(mainFile, customText + readFileSync(mainFile, "utf8"));
+  const preserved = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(preserved.stdout, /ok +.*\.orquestra-conductor\.md/);
+  assert.match(readFileSync(mainFile, "utf8"), /^# Mine\nKeep this note\n\n<!-- orq:conductor begin/);
+  writeFileSync(mainFile, readFileSync(mainFile, "utf8").replace("## Entry points", "## Stale entry points"));
+  const stale = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(stale.stdout, /refreshed .*\.orquestra-conductor\.md/);
+  assert.match(readFileSync(mainFile, "utf8"), /^# Mine\nKeep this note\n\n<!-- orq:conductor begin/);
+  assert.doesNotMatch(readFileSync(mainFile, "utf8"), /## Stale entry points/);
+  assert.match(readFileSync(mainFile, "utf8"), /## Issue playbook/);
+  const custom = join(root, "custom-ws");
+  assert.equal(run("setup", "--workspace", custom, "--conductor", "custom").status, 0);
+  const generated = readFileSync(join(custom, ".orquestra-conductor.md"), "utf8");
+  assert.match(generated, /## Issue playbook/);
+  assert.match(generated, /## Status workflow/);
+  assert.match(generated, /## Setup workflow/);
+  assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.equal(existsSync(join(custom, "AGENTS.md")), false);
   assert.equal(run("instructions", "nope").status, 2);
 });
 
@@ -4063,7 +4096,7 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   const ws = join(root, "ws");
   mkdirSync(ws);
   assert.equal(run("setup", "--workspace", ws, "--conductor", "codex").status, 0);
-  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:issue begin/);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:entrypoints begin/);
   assert.match(readFileSync(join(ws, "ORQ.md"), "utf8"), new RegExp(`ws ecosystem \\(${ws.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\)`));
   assert.equal(existsSync(join(ws, "CLAUDE.md")), false);
   assert.equal(existsSync(join(ws, ".orquestra")), false);
@@ -4071,8 +4104,9 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   assert.equal(run("config", "-w", ws, "get", "roles.conductor.agent").stdout.trim(), "codex");
   writeFileSync(join(ws, "CLAUDE.md"), "mine\n");
   assert.equal(run("setup", "--workspace", ws, "--conductor", "claude").status, 0);
-  assert.equal(readFileSync(join(ws, "CLAUDE.md"), "utf8"), "mine\n"); // never overwritten
-  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")));
+  assert.match(readFileSync(join(ws, "CLAUDE.md"), "utf8"), /^mine\n\n<!-- orq:entrypoints begin/);
+  assert.ok(existsSync(join(ws, ".orquestra-conductor.md")));
+  assert.equal(existsSync(join(ws, ".claude")), false);
 });
 
 test("setup --install is harness-aware: Codex and OpenCode get their own documented skills folder, never ~/.claude", () => {
@@ -4088,6 +4122,14 @@ test("setup --install is harness-aware: Codex and OpenCode get their own documen
   r = run("setup", "--install"); // idempotent re-run: nothing re-linked
   assert.match(r.stdout, /ok +\S+issue/);
   assert.doesNotMatch(r.stdout, /link /);
+  const issueSkill = join(home, ".agents", "skills", "issue");
+  rmSync(issueSkill, { recursive: true, force: true });
+  mkdirSync(issueSkill, { recursive: true });
+  writeFileSync(join(issueSkill, "SKILL.md"), "stale\n");
+  writeFileSync(join(issueSkill, ".orq-copy"), "owned\n");
+  r = run("setup", "--install");
+  assert.match(r.stdout, /refreshed .*\.agents\/skills\/issue/);
+  assert.notEqual(readFileSync(join(issueSkill, "SKILL.md"), "utf8"), "stale\n");
 
   writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { opencode: {} }, roles: { conductor: { agent: "opencode" } } }));
   r = run("setup", "--install");
@@ -4104,13 +4146,51 @@ test("setup --install is harness-aware: Codex and OpenCode get their own documen
   assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
 });
 
-test("setup --install: a harness with no documented skills folder gets the generic fallback notice, not a guessed path", () => {
+test("workspace instruction fixtures expose issue, status and setup natively or as embedded workflows", () => {
+  for (const agent of ["claude", "codex", "opencode", "custom"]) {
+    const { root, env, run } = sandbox(), home = join(root, "home"), configDir = join(env.XDG_CONFIG_HOME!, "orq");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      agents: { [agent]: {} }, roles: { conductor: { agent } },
+    }));
+    const installed = run("setup", "--install");
+    assert.equal(installed.status, 0, installed.stderr);
+    const ws = join(root, "workspace");
+    const prepared = run("setup", "--workspace", ws, "--conductor", agent);
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const generated = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+    const hasNative = agent !== "custom";
+    assert.match(generated, /## Entry points/);
+    if (hasNative) {
+      assert.doesNotMatch(generated, /## (?:Issue playbook|Status workflow|Setup workflow)/);
+      if (agent === "claude") {
+        for (const skill of ["issue <ID>", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
+      } else {
+        for (const skill of ["issue", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
+        assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      }
+      if (agent === "codex" || agent === "opencode") assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /\.orquestra-conductor\.md/);
+      if (agent !== "claude") assert.equal(existsSync(join(home, ".claude")), false);
+    } else {
+      assert.match(generated, /## Issue playbook/);
+      assert.match(generated, /## Status workflow/);
+      assert.match(generated, /## Setup workflow/);
+      assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      assert.equal(existsSync(join(ws, "AGENTS.md")), false);
+      assert.equal(existsSync(join(home, ".claude")), false);
+      assert.equal(existsSync(join(home, ".agents")), false);
+      assert.equal(existsSync(join(home, ".config", "opencode")), false);
+    }
+  }
+});
+
+test("setup --install: a harness without native skills gets no guessed install path", () => {
   const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq");
   mkdirSync(cfgDir, { recursive: true });
   writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { mycustom: {} }, roles: { conductor: { agent: "mycustom" } } }));
   const r = run("setup", "--install");
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /Skills for mycustom: no documented skills folder — generic fallback/);
+  assert.match(r.stdout, /Skills for mycustom: no native skill folder — conductor instructions include the workflows/);
   assert.equal(existsSync(join(home, ".claude")), false);
   assert.equal(existsSync(join(home, ".agents")), false);
   assert.equal(existsSync(join(home, ".config", "opencode")), false);
@@ -4132,18 +4212,21 @@ test("setup --install: a config that fails to load installs nothing, never falls
   assert.equal(existsSync(join(home, ".agents")), false);
 });
 
-test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
+test("setup --workspace creates selected conductor entry points and leaves workspace data dirs lazy", () => {
   const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
   mkdirSync(claude); mkdirSync(codex);
   let r = run("setup", "--workspace", claude, "--conductor", "claude");
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(claude, "CLAUDE.md")));
   assert.equal(existsSync(join(claude, "AGENTS.md")), false);
+  assert.ok(existsSync(join(claude, ".orquestra-conductor.md")));
+  assert.equal(existsSync(join(claude, ".claude")), false);
   assert.equal(existsSync(join(claude, ".orquestra")), false);
   assert.equal(existsSync(join(claude, ".worktrees")), false);
   r = run("setup", "--workspace", codex, "--conductor", "codex");
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(codex, "AGENTS.md")));
+  assert.ok(existsSync(join(codex, ".orquestra-conductor.md")));
   assert.equal(existsSync(join(codex, "CLAUDE.md")), false);
   assert.equal(existsSync(join(codex, ".orquestra")), false);
   assert.equal(existsSync(join(codex, ".worktrees")), false);
@@ -4170,7 +4253,8 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   r = run("setup", "--workspace", ws);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(join(ws, "ORQ.md"), "utf8"), "Updated map\n");
-  assert.equal((readFileSync(join(ws, "AGENTS.md"), "utf8").match(/orq:issue begin/g) ?? []).length, 1);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /^My instructions\n/);
+  assert.equal((readFileSync(join(ws, "AGENTS.md"), "utf8").match(/orq:entrypoints begin/g) ?? []).length, 1);
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
 });
 
@@ -5618,7 +5702,7 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     }
     assert.equal(resume[1], "resume");
     const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
-    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;
@@ -6854,7 +6938,7 @@ test("harness: wait strategy follows capabilities, not background-process suppor
   assert.equal(strategy(capabilities("claude", { agents: { claude: { conductor: { capabilities: { foreground_wait: false } } } } })), "background-task");
 });
 
-test("instructions: strategy diagnostics and per-conductor AGENTS.md block (#119)", () => {
+test("instructions: strategy diagnostics follow capabilities in conductor instructions (#119)", () => {
   const { root, run } = sandbox();
   const ws = join(root, "ws");
   mkdirSync(ws, { recursive: true });
@@ -6864,11 +6948,13 @@ test("instructions: strategy diagnostics and per-conductor AGENTS.md block (#119
   assert.equal(JSON.parse(run("instructions", "strategy", "-w", ws, "--conductor", "claude", "--json").stdout).strategy, "background-task");
   assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
   const a = readFileSync(join(ws, "AGENTS.md"), "utf8");
-  assert.match(a, /Waiting strategy: foreground loop \(codex\)/);
-  assert.doesNotMatch(a, /Waiting strategy: background task/);
-  // without --conductor, a Claude default must not leak the background wake-up into AGENTS.md
+  assert.match(a, /\.orquestra-conductor\.md/);
+  assert.doesNotMatch(a, /Waiting strategy/);
+  assert.match(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), /Waiting strategy: foreground loop \(codex\)/);
+  // without --conductor, an unknown harness gets its conservative strategy and no stale AGENTS block.
   assert.equal(run("instructions", "agents", "-w", ws).status, 0);
-  assert.doesNotMatch(readFileSync(join(ws, "AGENTS.md"), "utf8"), /Waiting strategy: background task/);
+  assert.equal(existsSync(join(ws, "AGENTS.md")), false);
+  assert.match(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), /Waiting strategy: foreground loop \(unknown\)/);
 });
 
 test("release: a squash release excludes already published commits when calculating the next version", async () => {

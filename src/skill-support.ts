@@ -6,7 +6,7 @@
 //   opencode   ~/.config/opencode/skills (opencode.ai/docs/skills; it also reads ~/.claude and ~/.agents for
 //              compatibility, but orq installs into its own native root)
 // A harness with no such documented, verified directory (including any custom/unknown agent) reports `supported:
-// false`: no skill install for it, a generic AGENTS.md fallback instead (front b, `orq instructions agents`).
+// false`; workspace instructions then include the workflows directly.
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { claudeAccounts } from "./accounts.js";

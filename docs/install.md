@@ -3,20 +3,21 @@
 ## What `orq setup` does
 
 `orq setup` shows what it found (git, terminal, how memory is capped, keyring, your shell), links orq's skills into
-each configured agent's own documented skills folder (Claude: `~/.claude/skills/` and each account folder in
+each configured agent's documented skill folder (Claude: `~/.claude/skills/` and each account folder in
 `claude-accounts`; Codex: `~/.agents/skills/`; OpenCode: `~/.config/opencode/skills/`; a junction on Windows; never
-over a folder of yours) — a harness with no documented skills folder (including any custom/unknown agent) gets a
-generic fallback instead of a guessed path, and `~/.claude` is only written when Claude is among the configured
-agents or conductor — asks about your agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml` on Windows)
-and prepares the folder that groups your repos for the conductor: the map `ORQ.md`, the launch instructions, and the
-`/issue` playbook in the chosen conductor's format (`CLAUDE.md` for Claude, `AGENTS.md` otherwise). It leaves the
-workspace root tidy: `.orquestra/` and `.worktrees/` are created only when first needed. It scans direct child folders for Git repos, fills the repo table with
-their branch and package scripts, and configures the file tracker (`orq issue`) by default. On later runs it keeps
-`ORQ.md` intact and appends rows for repos that are missing from the table. Pieces on their own: `orq setup --install`
-(no questions), `orq setup --workspace <folder> --conductor <agent>`. Inside Claude, **`/orq-setup`** does the same
-as a conversation. To reach the first issue, run `orq issue new "First task"`, then `orq conductor`, then enter
-`/issue <ID>` with the printed ID. Tracker
-examples, including the file tracker: [docs/trackers.md](trackers.md); Plane setup: [docs/plane.md](plane.md).
+over a folder of yours), asks about agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml`
+on Windows), and prepares the conductor workspace. It generates `.orquestra-conductor.md` with entry points for the
+issue playbook, status and setup. Installed native skills are referenced by name; missing skill instructions are
+embedded in that file. Claude Code uses slash skills when installed. Other harnesses use their native skill names or
+follow the generated sections without slash commands. Codex and OpenCode also get a marked pointer block in
+`AGENTS.md`; user text outside that block stays intact. `~/.claude` is only written when Claude is among the
+configured agents or conductor. The workspace map `ORQ.md` is preserved on later runs, with missing repo rows added.
+The workspace root stays tidy: `.orquestra/` and `.worktrees/` are created only when first needed. Pieces on their
+own: `orq setup --install` (no questions), `orq setup --workspace <folder> --conductor <agent>`. When installed in
+Claude, **`/orq-setup`** calls the setup workflow. To reach the first issue, run `orq issue new "First task"`, then
+`orq conductor`; Claude Code can enter `/issue <ID>`, while other harnesses follow the issue entry point in
+`.orquestra-conductor.md`. Tracker examples, including the file tracker: [docs/trackers.md](trackers.md); Plane setup:
+[docs/plane.md](plane.md).
 
 ## Memory cap and keyring
 

@@ -2,17 +2,15 @@
 //   skills      orq's skills (skills/*/SKILL.md, shipped in the package) linked into each configured harness's own
 //               documented skills folder (src/skill-support.ts) — a junction on Windows (no admin rights), a copy
 //               if linking fails. A real folder, or a link to another live copy (a clone of the repo), is never
-//               touched. A harness with no documented skills folder gets no install (generic AGENTS.md fallback).
-//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map, pointers and the /issue playbook
-//               in the conductor's format (orq instructions)
+//               touched. A harness with no documented skill folder gets generated workflow instructions.
+//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map and entry points for issue, status and setup
 //   environment what orq found: git, terminal host, memory cap, keyring, the shell's completion line
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { getPath, loadConfig, type Obj } from "./config.js";
+import { getPath, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { capabilities, strategyText } from "./harness.js";
 import { m } from "./i18n.js";
 import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
@@ -24,6 +22,18 @@ export const PKG = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = join(PKG, "skills");
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return undefined; } };
+
+/** Compare an orq-owned copied skill with its source, ignoring the copy marker. */
+function sameSkillCopy(src: string, dst: string): boolean {
+  const names = (dir: string) => readdirSync(dir).filter((name) => name !== ".orq-copy").sort();
+  const a = names(src), b = names(dst);
+  if (a.length !== b.length || a.some((name, i) => name !== b[i])) return false;
+  return a.every((name) => {
+    const left = join(src, name), right = join(dst, name), ls = lstatSync(left), rs = lstatSync(right);
+    if (ls.isDirectory() && rs.isDirectory()) return sameSkillCopy(left, right);
+    return ls.isFile() && rs.isFile() && readFileSync(left).equals(readFileSync(right));
+  });
+}
 
 /** Harnesses to install skills for: every `[agents.*]` plus the conductor (default "claude", same as `orq
  *  instructions`'s fallback, for a config that hasn't set one yet). */
@@ -45,32 +55,35 @@ export function installSkills(roots: string[]): string[] {
   for (const root of roots) for (const s of skills) {
     const src = join(SKILLS, s), dst = join(root, s);
     let st;
+    let staleCopy = false;
     try { st = lstatSync(dst); } catch { /* missing */ }
     if (st && !st.isSymbolicLink()) {
-      // A copy made by an earlier `orq setup` (no links on this system) is refreshed; anything else is the user's.
-      if (existsSync(join(dst, ".orq-copy"))) { rmSync(dst, { recursive: true, force: true }); st = undefined; }
+      if (existsSync(join(dst, ".orq-copy"))) {
+        if (sameSkillCopy(src, dst)) { out.push(`  ok      ${dst}`); continue; }
+        rmSync(dst, { recursive: true, force: true }); st = undefined; staleCopy = true;
+      }
       else { out.push(`  ${m("skip", "pulei")}    ${dst} ${m("(a real folder, not a link: move it away to install)", "(uma pasta de verdade, não um link: tire-a do caminho para instalar)")}`); continue; }
     }
     if (st) {
       const to = real(dst);
       if (to === real(src)) { out.push(`  ok      ${dst}`); continue; }
       if (to && existsSync(join(to, "SKILL.md"))) { out.push(`  ${m("keep", "mantive")}  ${dst} → ${readlinkSync(dst)}`); continue; }
-      rmSync(dst, { force: true }); // dangling (e.g. an old node version's global folder)
+      rmSync(dst, { force: true });
     }
     mkdirSync(root, { recursive: true });
     try {
       symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
-      out.push(`  link    ${dst} → ${src}`);
+      out.push(m(`  ${staleCopy ? "refreshed" : "missing"} ${dst} → ${src}`, `  ${staleCopy ? "atualizado" : "faltava"} ${dst} → ${src}`));
     } catch {
       cpSync(src, dst, { recursive: true });
-      writeAtomic(join(dst, ".orq-copy"), m("copied by orq setup; refreshed on every run\n", "copiado pelo orq setup; atualizado a cada execução\n"));
-      out.push(`  ${m("copy", "cópia")}    ${dst}`);
+      writeAtomic(join(dst, ".orq-copy"), m("copied by orq setup; refreshed when the source changes\n", "copiado pelo orq setup; atualizado quando a origem muda\n"));
+      out.push(m(`  ${staleCopy ? "refreshed" : "missing"} ${dst} — copied`, `  ${staleCopy ? "atualizado" : "faltava"} ${dst} — cópia criada`));
     }
   }
   return out;
 }
 
-/** Prepare a conductor's workspace folder; `fmt` = claude (SKILL.md) | agents (AGENTS.md). */
+/** Prepare the workspace map and generate entry points for the selected conductor harness. */
 export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = basename(resolve(dir)), conductor = fmt === "claude" ? "claude" : "unknown"): string[] {
   const ws = resolve(dir), out: string[] = [];
   const map = join(ws, "ORQ.md"), legacy = join(ws, "CLAUDE.md");
@@ -88,20 +101,11 @@ export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = b
     out.push(m(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`,
       `  ok      ${map} (mantido${result.added.length ? `; repos adicionados: ${result.added.join(", ")}` : ""})`));
   }
-  if (fmt === "claude" && !existsSync(legacy)) writeAtomic(legacy, "# orq workspace\n\nRead `ORQ.md` for the workspace map and orchestration settings.\n");
-  // The conductor's instructions (what `orq conductor` looks for): regenerated on every run.
-  const ci = join(ws, ".orquestra-conductor.md");
-  const t = readFileSync(join(PKG, "templates", "conductor.instructions.md"), "utf8");
-  let cfg: Obj = {};
-  try { cfg = loadConfig(ws).cfg; } catch { /* no config yet */ }
-  const waiting = strategyText(conductor, capabilities(conductor, cfg, process.env));
-  writeAtomic(ci, t.split("{{WORKSPACE}}").join(ws).split("{{NAME}}").join(name).split("{{WAIT_STRATEGY}}").join(waiting));
-  out.push(`  ${m("wrote", "escrevi")}   ${ci}`);
   const format = fmt === "claude" ? "claude" : "agents";
   const r = spawnSync(process.execPath, [join(PKG, "dist", "cli.js"), "instructions", format, "-w", ws,
-    ...(conductor !== "claude" && conductor !== "unknown" ? ["--conductor", conductor] : [])], { encoding: "utf8" });
+    "--conductor", conductor, "--name", name], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(r.stderr || `orq instructions ${format} failed`);
-  out.push(`  ${r.stdout.trim()}`);
+  if (r.stdout.trim()) out.push(...r.stdout.trimEnd().split(/\r?\n/));
   return out;
 }
 
