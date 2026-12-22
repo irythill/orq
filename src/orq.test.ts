@@ -7089,6 +7089,23 @@ test("deps-check: records a lockfile hash at link time and flags a worktree whos
   rmSync(root, { recursive: true, force: true });
 });
 
+test("deps-check: a marker that parses to non-object JSON (null, a number, an array) refuses instead of throwing", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
+  for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
+    writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
+    const mismatch = depsMismatch(wt);
+    assert.equal(mismatch?.file, "package-lock.json", malformed);
+    assert.match(mismatch!.message, /package-lock\.json/, malformed);
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_modules", async () => {
   const { depsMismatch } = await import("./deps-check.js");
   const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));

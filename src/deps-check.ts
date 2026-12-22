@@ -11,6 +11,12 @@ import { m } from "./i18n.js";
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
 const MARKER = ".orq-deps-lock.json";
 
+/** A parsed JSON value is only usable as a `{ file: hash }` record when it's a plain object — `null`, a number, a
+ *  string or an array parse fine as JSON but would throw (or silently miss) on property access otherwise. */
+function isStringRecord(v: unknown): v is Record<string, string> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
 function lockHashes(dir: string): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of LOCKFILES) {
@@ -153,7 +159,10 @@ export function depsMismatch(worktree: string): DepsMismatch | undefined {
   const markerPath = join(real, MARKER);
   if (existsSync(markerPath)) {
     let installed: Record<string, string> = {};
-    try { installed = JSON.parse(readFileSync(markerPath, "utf8")) as Record<string, string>; } catch { /* every file below is then flagged */ }
+    try {
+      const parsed: unknown = JSON.parse(readFileSync(markerPath, "utf8"));
+      if (isStringRecord(parsed)) installed = parsed;
+    } catch { /* unreadable or malformed marker: every file below is then flagged */ }
     for (const [file, hash] of Object.entries(current)) if (installed[file] !== hash) return refuse(file, worktree, mainRepo, true);
     return undefined;
   }
