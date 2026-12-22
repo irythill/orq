@@ -4,7 +4,7 @@
 SRC="$HOME/.local/state/omarchy/current/theme/herdr.toml"
 CFG="$HOME/.config/herdr/config.toml"
 BEGIN="# >>> omarchy theme (generated, do not edit)"
-OLD_BEGIN="# >>> omarchy theme (gerado, não edite)"   # marker written by older versions
+OLD_BEGIN=$(printf '# >>> omarchy theme (gerado, n\303\243o edite)') # marker written by older versions
 END="# <<< omarchy theme"
 [[ -f $SRC && -f $CFG ]] || exit 0
 tmp=$(mktemp)

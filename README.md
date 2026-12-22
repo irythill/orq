@@ -99,7 +99,7 @@ Every command and flag: [docs/commands.md](docs/commands.md).
 
 ## Docs
 
-- [Configuration](docs/configuration.md): your config vs. the team's, a commented example, language and theme
+- [Configuration](docs/configuration.md): your config vs. the team's, a commented example and theme
 - [How orq picks agents](docs/pick.md): scores, quota and the runtime guard
 - [Daily use](docs/daily-use.md): conductors, the board, notices, several issues at once
 - [Commands](docs/commands.md): full reference
