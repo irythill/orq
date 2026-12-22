@@ -14,8 +14,10 @@ export function seedClaudeTrust(configDir: string, paths: string[], warn: (messa
       config = parsed as Record<string, unknown>;
     } catch (error) { warn(`orq: leaving invalid Claude config untouched at ${file}: ${(error as Error).message}`); return; }
   }
-  const projects = config.projects && typeof config.projects === "object" && !Array.isArray(config.projects)
-    ? config.projects as Record<string, unknown> : {};
+  if (config.projects !== undefined && (!config.projects || typeof config.projects !== "object" || Array.isArray(config.projects))) {
+    warn(`orq: leaving Claude config untouched at ${file}: "projects" is not an object`); return;
+  }
+  const projects = (config.projects ?? {}) as Record<string, unknown>;
   for (const path of paths) {
     const key = resolve(path);
     const project = projects[key] && typeof projects[key] === "object" && !Array.isArray(projects[key])

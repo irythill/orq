@@ -59,6 +59,10 @@ test("Claude screen trust seeds only owned workspace/worktree paths and preserve
     seedClaudeTrust(bad, [ws], (warning) => warnings.push(warning));
     assert.equal(readFileSync(join(bad, ".claude.json"), "utf8"), "{broken");
     assert.equal(warnings.length, 1);
+    const odd = join(root, "odd"); mkdirSync(odd); writeFileSync(join(odd, ".claude.json"), '{"projects":[]}');
+    seedClaudeTrust(odd, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(odd, ".claude.json"), "utf8"), '{"projects":[]}');
+    assert.equal(warnings.length, 2);
     const empty = join(root, "empty");
     seedClaudeTrust(empty, [ws]);
     assert.deepEqual(JSON.parse(readFileSync(join(empty, ".claude.json"), "utf8")), { projects: { [ws]: { hasTrustDialogAccepted: true } } });

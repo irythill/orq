@@ -326,7 +326,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       const old = resume;
       resume = "";
       const workspace = cfg._workspace as string | undefined;
-      const context = workspace ? join(resolve(workspace), ".orquestra", basename(dirname(O))) : ".orquestra/<ID>/";
+      const context = workspace ? join(resolve(workspace), ".orquestra", basename(dirname(O))) : resolve(dirname(O));
       writeFileSync(P, `${readFileSync(P, "utf8")}\n\nThe requested session ${old} belongs to Claude account ${source.name}, so this is a fresh session on account ${acc}. Continue the work from ${context}; inspect its current files and status first.\n`);
       console.log(m(`[orq agent] session ${old} belongs to account ${source.name}; starting a fresh screen session on ${acc} from ${context}`,
         `[orq agent] a sessão ${old} pertence à conta ${source.name}; iniciando uma nova sessão de tela em ${acc} a partir de ${context}`));
