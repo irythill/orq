@@ -5,7 +5,6 @@
 //   orq lock status [verify] [--json]                        holders and waiters, in order
 import { spawnSync } from "node:child_process";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { acquire, release, status } from "../lock.js";
 
 export const USAGE = `orq lock wait|release <name> [--pid P] [--label text]   test queue (slots = machine.test_slots)
@@ -25,8 +24,7 @@ export async function lock(argv: string[]): Promise<number> {
     else if (opts[i] === "--json") json = true;
     else { console.error(USAGE); return 2; }
   }
-  const waitMsg = () => console.log(m("another verification is running; waiting for my turn...",
-    "outra verificação em andamento; aguardando a vez..."));
+  const waitMsg = () => console.log("another verification is running; waiting for my turn...");
   switch (sub) {
     case "wait": await acquire(name, pid, label, slots(), waitMsg); return 0;
     case "release": release(name, pid); return 0;
@@ -40,8 +38,8 @@ export async function lock(argv: string[]): Promise<number> {
       const s = status(name);
       if (json) { console.log(JSON.stringify(s)); return 0; }
       for (const e of s.holders) console.log(`▶ ${e.pid} ${e.label} (${since(e.at)})`);
-      s.waiters.forEach((e, i) => console.log(`${i + 1}. ${e.pid} ${e.label} (${m("waiting", "aguardando")} ${since(e.at)})`));
-      if (!s.holders.length && !s.waiters.length) console.log(m("queue empty", "fila vazia"));
+      s.waiters.forEach((e, i) => console.log(`${i + 1}. ${e.pid} ${e.label} (${"waiting"} ${since(e.at)})`));
+      if (!s.holders.length && !s.waiters.length) console.log("queue empty");
       return 0;
     }
     default: console.error(USAGE); return 2;

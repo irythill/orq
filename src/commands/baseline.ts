@@ -7,7 +7,6 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, type TestJob, today } from "../testrun.js";
 
 export const USAGE = "orq baseline -w <workspace> -r <repo> -b <base> [-g group] [-x]   tests already failing on origin/<base> (full suite)";
@@ -26,14 +25,14 @@ export async function baseline(argv: string[]): Promise<number> {
     else if (/^-[pwrbg]$/.test(a) && i + 1 < argv.length) o[a[1]] = argv[++i];
     else { console.error(USAGE); return 2; }
   }
-  for (const f of "wrb") if (!o[f]) { console.error(`${m("missing", "faltou")} -${f}\n${USAGE}`); return 2; }
+  for (const f of "wrb") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
   const ws = resolve(o.w), repo = join(ws, o.r), dir = join(ws, ".orquestra", "baseline"), out = join(dir, `${o.r}-${o.b}.txt`);
   mkdirSync(dir, { recursive: true });
   const j = { cmd: "baseline" as const, title: `baseline ${o.r} ${o.b}`, ws, repo: o.r, wt: join(ws, ".worktrees", `baseline-${o.r}`), base: o.b, out };
   if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
-  if (git(repo, "fetch", "-q", "origin", o.b) === undefined) { console.error(m(`fetching origin/${o.b} failed`, `o fetch de origin/${o.b} falhou`)); return 1; }
+  if (git(repo, "fetch", "-q", "origin", o.b) === undefined) { console.error(`fetching origin/${o.b} failed`); return 1; }
   const sha = git(repo, "rev-parse", "--short", `origin/${o.b}`) ?? "";
-  if (current(out, sha)) { console.log(`${m("baseline already up to date", "baseline já está atual")} (${sha}): ${out}`); return 0; }
+  if (current(out, sha)) { console.log(`${"baseline already up to date"} (${sha}): ${out}`); return 0; }
   rmSync(`${out}.done`, { force: true });
   console.log(`[orq baseline] ${j.title} → ${launchJob(loadConfig(ws).cfg, j, o.g || "agents")}`);
   return 0;
@@ -48,26 +47,25 @@ async function run(j: TestJob): Promise<number> {
     // An identical baseline may have finished while this one waited: check again before running the full suite.
     git(REPO, "fetch", "-q", "origin", B);
     sha = git(REPO, "rev-parse", "--short", `origin/${B}`) ?? sha;
-    if (current(OUT, sha)) { c.say(`${m("baseline already up to date", "baseline já está atual")} (${sha})`); return true; }
+    if (current(OUT, sha)) { c.say(`${"baseline already up to date"} (${sha})`); return true; }
     const drop = () => dropWorktree(REPO, WT);
     drop();
     mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
     if (git(REPO, "worktree", "add", "-q", "--detach", WT, `origin/${B}`) === undefined)
-      throw new Error(m(`could not create a worktree at origin/${B}`, `não consegui criar um worktree em origin/${B}`));
+      throw new Error(`could not create a worktree at origin/${B}`);
     c.cleanup.push(drop);
     linkModules(REPO, WT);
     const tc = testCommand(cfg, R, WT);
     if (typeof tc === "string") throw new Error(tc);
     if (!tc.all.includes("{report}"))
-      throw new Error(m(`the test command writes no report ({report}): a baseline needs one (${tc.all})`,
-        `o comando de testes não grava relatório ({report}): o baseline precisa de um (${tc.all})`));
+      throw new Error(`the test command writes no report ({report}): a baseline needs one (${tc.all})`);
     const r = await runSuite(WT, tc, "all", [], testCap(cfg), c, false); // full suite: too loud for the log
-    if (!r.failed) throw new Error(m("no test report", "sem relatório de testes"));
+    if (!r.failed) throw new Error("no test report");
     const deps = git(REPO, "diff", "--quiet", "HEAD", `origin/${B}`, "--", "package.json", "package-lock.json", "bun.lock") === undefined
       ? ` (WARNING: the main clone's node_modules is behind origin/${B})` : "";
     writeFileSync(`${OUT}.tmp`, [`# sha ${sha} ${today()} — tests already failing on origin/${B}${deps}`, ...r.failed].join("\n") + "\n");
     renameSync(`${OUT}.tmp`, OUT);
-    c.say(`${r.failed.length} ${m("tests failing on the base", "testes falhando na base")}`);
+    c.say(`${r.failed.length} ${"tests failing on the base"}`);
     return true;
   }, (st) => ({ fields: `status=${st} sha=${sha}`, notice: `baseline ${R} ${B} status=${st} sha=${sha} answer: ${OUT}` }));
 }

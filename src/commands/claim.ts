@@ -10,7 +10,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { writeAtomic } from "../fsutil.js";
-import { m } from "../i18n.js";
 import { acquire, release } from "../lock.js";
 import { handoffFile } from "../notice.js";
 
@@ -162,10 +161,10 @@ export async function claim(argv: string[]): Promise<number> {
       return pane !== me && (names.some((n) => n.toLowerCase().includes(q)) || pane.toLowerCase().includes(q))
         ? [{ id: d, f, pane, name, alive }] : [];
     });
-    if (!hits.length) { console.log(m(`no issue owned by a conductor matching "${from}"`, `nenhuma issue de um conductor que bata com "${from}"`)); return 1; }
+    if (!hits.length) { console.log(`no issue owned by a conductor matching "${from}"`); return 1; }
     const owners = [...new Set(hits.map((h) => h.pane))];
     if (owners.length > 1) {
-      console.log(m(`"${from}" matches more than one conductor; be more specific:`, `"${from}" bate com mais de um conductor; seja mais específico:`));
+      console.log(`"${from}" matches more than one conductor; be more specific:`);
       for (const o of owners) console.log(`  ${hits.find((h) => h.pane === o)!.name || o} (${o})`);
       return 3;
     }
@@ -173,10 +172,10 @@ export async function claim(argv: string[]): Promise<number> {
     if (mode !== "force") return 0;
     await acquire("claims", process.pid, `claim --from ${from}`);
     try { for (const h of hits) { rmSync(join(O, h.id, "last-owner"), { force: true }); writeAtomic(h.f, ownerLine()); } } finally { release("claims", process.pid); }
-    console.log(m(`taken over: ${hits.map((h) => h.id).join(" ")} (now ${myName || me})`, `assumidas: ${hits.map((h) => h.id).join(" ")} (agora ${myName || me})`));
+    console.log(`taken over: ${hits.map((h) => h.id).join(" ")} (now ${myName || me})`);
     return 0;
   }
-  if (!id) { console.error(m("give the issue ID", "informe o ID da issue")); return 2; }
+  if (!id) { console.error("give the issue ID"); return 2; }
   mkdirSync(join(O, id), { recursive: true });
   const F = join(O, id, "owner");
   await acquire("claims", process.pid, `claim ${id}`); // one claim at a time
@@ -184,21 +183,20 @@ export async function claim(argv: string[]): Promise<number> {
     const cur = existsSync(F) ? readFileSync(F, "utf8").trim() : "";
     const owner = field(cur, "pane");
     if (mode === "release") {
-      if (cur && !anyOwner && owner !== me) { console.log(m(`${id} belongs to ${owner}; not releasing it`, `${id} é de ${owner}; não libero`)); return 1; }
+      if (cur && !anyOwner && owner !== me) { console.log(`${id} belongs to ${owner}; not releasing it`); return 1; }
       if (cur) writeAtomic(join(O, id, "last-owner"), `${cur}\n`);
-      rmSync(F, { force: true }); console.log(m(`${id} released`, `${id} liberada`)); return 0;
+      rmSync(F, { force: true }); console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {
       if (aliveOwner(cur)) {
-        console.log(m(`${id} is owned by another conductor (${cur}). Do not run it; tell the user (-f only with their OK).`,
-          `${id} já está com outro conductor (${cur}). Não execute; avise o usuário (-f só com o OK dele).`));
+        console.log(`${id} is owned by another conductor (${cur}). Do not run it; tell the user (-f only with their OK).`);
         return 1;
       }
-      console.log(m(`previous owner (${owner}) is gone; taking over ${id}`, `o dono anterior (${owner}) não existe mais; assumindo ${id}`));
+      console.log(`previous owner (${owner}) is gone; taking over ${id}`);
     }
     rmSync(join(O, id, "last-owner"), { force: true });
     writeAtomic(F, ownerLine());
-    console.log(cur && owner === me && mode === "claim" ? m(`${id} is already yours`, `${id} já é sua`) : m(`${id} is yours (${me})`, `${id} é sua (${me})`));
+    console.log(cur && owner === me && mode === "claim" ? `${id} is already yours` : `${id} is yours (${me})`);
     return 0;
   } finally { release("claims", process.pid); }
 }

@@ -6,7 +6,6 @@
 // Claude Code: run it as a background task; it wakes the conductor when it exits.
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { m } from "../i18n.js";
 import { alive } from "../lock.js";
 import { ackPrefix } from "../notice.js";
 import { doneStatus, readableDeniedField } from "../process.js";
@@ -27,7 +26,7 @@ export function doneLine(prefix: string): { line: string; ok: boolean } | undefi
   if (done === undefined) {
     const pid = Number(read(`${prefix}.pid`));
     if (!pid || alive(pid) || existsSync(`${prefix}.done`)) return undefined;
-    done = `status=died ${m("(the runner exited without writing .done)", "(o runner saiu sem escrever .done)")}`;
+    done = `status=died ${"(the runner exited without writing .done)"}`;
   } else if (tentative(prefix)) return undefined;
   let title = basename(prefix);
   try { title = JSON.parse(read(`${prefix}.job.json`) ?? "").title || title; } catch { /* verify/baseline: no job */ }
@@ -64,10 +63,9 @@ export async function wait(argv: string[]): Promise<number> {
     if (!pending.length) return failed ? 1 : 0;
     if (Date.now() > end) {
       const t = pending.filter(tentative), note = t.length
-        ? m(` (no end-of-turn hook yet, screen quiet; tentative answer in <prefix>.out.md: ${t.join(" ")})`,
-          ` (sem hook de fim de turno ainda, tela quieta; resposta provisória em <prefixo>.out.md: ${t.join(" ")})`)
+        ? ` (no end-of-turn hook yet, screen quiet; tentative answer in <prefix>.out.md: ${t.join(" ")})`
         : "";
-      console.log(m(`still running: ${pending.join(" ")}${note}`, `ainda rodando: ${pending.join(" ")}${note}`));
+      console.log(`still running: ${pending.join(" ")}${note}`);
       return 124;
     }
     await new Promise((r) => setTimeout(r, 1000));

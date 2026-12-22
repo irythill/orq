@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# orq-lang → `orq lang` (TypeScript CLI in src/, built to dist/ by install.sh). Kept so existing callers keep working.
-exec node "$(dirname "$(realpath "$0")")/../dist/cli.js" lang "$@"

@@ -101,5 +101,5 @@ pane, and a few extras:
   also get a herdr notification with sound, and a CI run turning red or green pops one too.
 - `orq quota --line` fits herdr's tab bar (a `tab_bar_right` command entry,
   [above](#quota-in-the-tab-bar)).
-- A key for the language: `install.sh` links the `orq` herdr plugin; bind its `orq.lang-toggle` action (snippet in
-  `herdr-plugin/herdr-plugin.toml`) — e.g. `prefix+shift+l` — and `orq.board` to open the board as an overlay.
+- `install.sh` links the `orq` herdr plugin; bind its `orq.board` action (snippet in
+  `herdr-plugin/herdr-plugin.toml`) to open the board as an overlay.

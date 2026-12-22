@@ -7,16 +7,12 @@ import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
 import { ALIASES, onPath } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
-import { m } from "../i18n.js";
 import { alive } from "../lock.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
 import { parseArgs, findWorkspace, USAGE as CONDUCTOR_USAGE } from "./conductor.js";
 import { dur } from "./board.js";
 
-export const USAGE = m(
-  "orq up [<workspace>] [agent] [account|-] [model] [--print]   open a conductor workspace in tmux",
-  "orq up [<workspace>] [agente] [conta|-] [modelo] [--print]   abre um workspace de conductor no tmux",
-);
+export const USAGE = "orq up [<workspace>] [agent] [account|-] [model] [--print]   open a conductor workspace in tmux";
 
 const cliPath = fileURLToPath(new URL("../cli.js", import.meta.url));
 
@@ -140,11 +136,11 @@ export async function openAnswer(pane = "", session = ""): Promise<number> {
   }
   const menu = recentAnswers(answers, workspace, Date.now());
   if (!menu.length) {
-    console.error(m("orq up: no agent answers recorded for this workspace", "orq up: nenhuma resposta de agente registrada para este workspace"));
+    console.error("orq up: no agent answers recorded for this workspace");
     return 1;
   }
   console.log(menu.map((item) => item.label).join("\n"));
-  process.stdout.write(m("Answer number (Enter to close): ", "Número da resposta (Enter para fechar): "));
+  process.stdout.write("Answer number (Enter to close): ");
   const input = createInterface({ input: process.stdin });
   try {
     for await (const choice of input) {
@@ -155,7 +151,7 @@ export async function openAnswer(pane = "", session = ""): Promise<number> {
         process.stdin.pause();
         return pageAnswer(file);
       }
-      process.stdout.write(m("Choose a number from the list: ", "Escolha um número da lista: "));
+      process.stdout.write("Choose a number from the list: ");
     }
   } finally { input.close(); }
   return 0;
@@ -201,7 +197,7 @@ export async function up(argv: string[]): Promise<number> {
   const cwd = process.cwd();
   const ws = a.workspaceArg ? resolve(cwd, a.workspaceArg) : findWorkspace(cwd, process.env);
   if (!ws) {
-    console.error(m("no .orquestra-conductor.md here: cd into a workspace or set CONDUCTOR_WS", "não há .orquestra-conductor.md aqui: entre num workspace ou defina CONDUCTOR_WS"));
+    console.error("no .orquestra-conductor.md here: cd into a workspace or set CONDUCTOR_WS");
     return 2;
   }
   const cfg = loadConfig(ws).cfg;
@@ -210,12 +206,12 @@ export async function up(argv: string[]): Promise<number> {
   const p = plan(ws, a.rest);
   if (a.print) { console.log([...p.commands.map((c) => `tmux ${c.map(shq).join(" ")}`), `tmux ${p.attach.map(shq).join(" ")}`].join("\n")); return 0; }
   if (process.platform === "win32" || !onPath("tmux")) {
-    console.error(m("orq up requires tmux on PATH; use orq conductor in a terminal instead", "orq up precisa do tmux no PATH; use orq conductor em um terminal"));
+    console.error("orq up requires tmux on PATH; use orq conductor in a terminal instead");
     return 2;
   }
   const has = tmux(["has-session", "-t", p.session]);
   if (has.status === 0) {
-    if (a.rest.length) console.log(m(`orq up: session ${p.session} already exists; extra arguments ignored`, `orq up: a sessão ${p.session} já existe; argumentos extras ignorados`));
+    if (a.rest.length) console.log(`orq up: session ${p.session} already exists; extra arguments ignored`);
   } else {
     for (const planned of p.commands) {
       const command = planned[0] === "bind-key" ? bindingWithFallback(planned) : planned;

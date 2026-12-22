@@ -11,7 +11,6 @@ import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPath, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { m } from "./i18n.js";
 import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
 import { skillSupport } from "./skill-support.js";
@@ -62,22 +61,22 @@ export function installSkills(roots: string[]): string[] {
         if (sameSkillCopy(src, dst)) { out.push(`  ok      ${dst}`); continue; }
         rmSync(dst, { recursive: true, force: true }); st = undefined; staleCopy = true;
       }
-      else { out.push(`  ${m("skip", "pulei")}    ${dst} ${m("(a real folder, not a link: move it away to install)", "(uma pasta de verdade, não um link: tire-a do caminho para instalar)")}`); continue; }
+      else { out.push(`  ${"skip"}    ${dst} ${"(a real folder, not a link: move it away to install)"}`); continue; }
     }
     if (st) {
       const to = real(dst);
       if (to === real(src)) { out.push(`  ok      ${dst}`); continue; }
-      if (to && existsSync(join(to, "SKILL.md"))) { out.push(`  ${m("keep", "mantive")}  ${dst} → ${readlinkSync(dst)}`); continue; }
+      if (to && existsSync(join(to, "SKILL.md"))) { out.push(`  ${"keep"}  ${dst} → ${readlinkSync(dst)}`); continue; }
       rmSync(dst, { force: true });
     }
     mkdirSync(root, { recursive: true });
     try {
       symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
-      out.push(m(`  ${staleCopy ? "refreshed" : "missing"} ${dst} → ${src}`, `  ${staleCopy ? "atualizado" : "faltava"} ${dst} → ${src}`));
+      out.push(`  ${staleCopy ? "refreshed" : "missing"} ${dst} → ${src}`);
     } catch {
       cpSync(src, dst, { recursive: true });
-      writeAtomic(join(dst, ".orq-copy"), m("copied by orq setup; refreshed when the source changes\n", "copiado pelo orq setup; atualizado quando a origem muda\n"));
-      out.push(m(`  ${staleCopy ? "refreshed" : "missing"} ${dst} — copied`, `  ${staleCopy ? "atualizado" : "faltava"} ${dst} — cópia criada`));
+      writeAtomic(join(dst, ".orq-copy"), "copied by orq setup; refreshed when the source changes\n");
+      out.push(`  ${staleCopy ? "refreshed" : "missing"} ${dst} — copied`);
     }
   }
   return out;
@@ -93,19 +92,16 @@ export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = b
     if (existsSync(legacy)) {
       const migrated = appendRepoSection(readFileSync(legacy, "utf8"), repos);
       writeAtomic(map, migrated.contents);
-      out.push(m(`  created ${map} — migrated from ${legacy}${migrated.added.length ? `; added repos: ${migrated.added.join(", ")}` : ""}`,
-        `  criado ${map} — migrado de ${legacy}${migrated.added.length ? `; repos adicionados: ${migrated.added.join(", ")}` : ""}`));
+      out.push(`  created ${map} — migrated from ${legacy}${migrated.added.length ? `; added repos: ${migrated.added.join(", ")}` : ""}`);
     } else {
       const t = fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
       writeAtomic(map, t);
-      out.push(m(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`,
-        `  criado ${map}${repos.length ? ` — detectei ${repos.length} repos` : ""}`));
+      out.push(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`);
     }
   } else {
     const current = readFileSync(map, "utf8"), result = appendMissingRepos(current, repos);
     if (result.added.length) writeAtomic(map, result.contents);
-    out.push(m(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`,
-      `  ok      ${map} (mantido${result.added.length ? `; repos adicionados: ${result.added.join(", ")}` : ""})`));
+    out.push(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`);
   }
   const format = fmt === "claude" ? "claude" : "agents";
   const r = spawnSync(process.execPath, [join(PKG, "dist", "cli.js"), "instructions", format, "-w", ws,
@@ -129,7 +125,7 @@ export function userShell(): Shell | undefined {
 /** The line that turns completion on, per shell. */
 export const completionLine = (s: Shell) => ({
   bash: `echo 'eval "$(orq completion bash)"' >> ~/.bashrc`,
-  zsh: `echo 'eval "$(orq completion zsh)"' >> ~/.zshrc   # ${m("after compinit", "depois do compinit")}`,
+  zsh: `echo 'eval "$(orq completion zsh)"' >> ~/.zshrc   # ${"after compinit"}`,
   fish: "orq completion fish > ~/.config/fish/completions/orq.fish",
   powershell: "Add-Content $PROFILE 'orq completion powershell | Out-String | Invoke-Expression'",
 }[s]);
@@ -144,13 +140,13 @@ export function environment(cfg: Obj): string[] {
   const kb = backend(), sh = userShell();
   return [
     row("node", process.version),
-    row("git", has("git") ? "ok" : m("MISSING — required (worktrees, diffs, tests): install git", "FALTANDO — obrigatório (worktrees, diffs, testes): instale o git")),
-    row("terminal", `${host} ${m("(children: herdr tab, tmux window or background; machine.terminal)", "(filhos: aba do herdr, janela do tmux ou segundo plano; machine.terminal)")}`),
-    row(m("memory", "memória"), mode === "off" ? "off" : mode === "watchdog" || !hasKernelCap()
-      ? m("watchdog (samples the process tree; machine.mem_enforce)", "vigia (amostra a árvore de processos; machine.mem_enforce)")
-      : m("kernel (systemd scope)", "kernel (scope do systemd)")),
-    row("keyring", kb === "native" ? "ok" : kb === "cli" ? m("OS command (native module did not load)", "comando do SO (o módulo nativo não carregou)")
-      : m("none — Antigravity/macOS Claude quota shows ?", "nenhum — a cota do Antigravity/Claude no macOS mostra ?")),
-    row("shell", sh ? `${sh} — ${m("completion", "autocompletar")}: ${completionLine(sh)}` : m("unknown — orq completion bash|zsh|fish|powershell", "desconhecido — orq completion bash|zsh|fish|powershell")),
+    row("git", has("git") ? "ok" : "MISSING — required (worktrees, diffs, tests): install git"),
+    row("terminal", `${host} ${"(children: herdr tab, tmux window or background; machine.terminal)"}`),
+    row("memory", mode === "off" ? "off" : mode === "watchdog" || !hasKernelCap()
+      ? "watchdog (samples the process tree; machine.mem_enforce)"
+      : "kernel (systemd scope)"),
+    row("keyring", kb === "native" ? "ok" : kb === "cli" ? "OS command (native module did not load)"
+      : "none — Antigravity/macOS Claude quota shows ?"),
+    row("shell", sh ? `${sh} — ${"completion"}: ${completionLine(sh)}` : "unknown — orq completion bash|zsh|fish|powershell"),
   ];
 }

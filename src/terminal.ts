@@ -8,7 +8,6 @@ import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
 import type { Obj } from "./config.js";
-import { m } from "./i18n.js";
 import { stateDir } from "./paths.js";
 
 export type Host = "herdr" | "tmux" | "plain";
@@ -16,7 +15,7 @@ export type Host = "herdr" | "tmux" | "plain";
 export function detectHost(cfg: Obj): Host {
   const want = String(process.env.ORQ_TERMINAL || ((cfg.machine ?? {}) as Obj).terminal || "auto");
   if (want === "herdr" || want === "tmux" || want === "plain") return want;
-  if (want !== "auto") throw new Error(m(`unknown terminal: ${want} (auto | herdr | tmux | plain)`, `terminal desconhecido: ${want} (auto | herdr | tmux | plain)`));
+  if (want !== "auto") throw new Error(`unknown terminal: ${want} (auto | herdr | tmux | plain)`);
   if (process.env.HERDR_PANE_ID && spawnSync("herdr", ["status", "server"], { stdio: "ignore" }).status === 0) return "herdr";
   if (process.env.TMUX) return "tmux";
   return "plain";
@@ -44,7 +43,7 @@ export function launch(host: Host, l: Launch): string {
   const line = l.argv.map(shq).join(" ");
   if (host === "herdr") {
     if (spawnSync("herdr", ["status", "server"], { stdio: "ignore" }).status !== 0)
-      throw new Error(m("the herdr server is not running (systemctl --user start herdr)", "o servidor do herdr não está rodando (systemctl --user start herdr)"));
+      throw new Error("the herdr server is not running (systemctl --user start herdr)");
     const ws = ((herdr(["workspace", "list"]).result as Obj)?.workspaces ?? []) as Obj[];
     const w = ws.find((x) => x.label === l.group)?.workspace_id as string | undefined;
     let r: Obj;
@@ -53,7 +52,7 @@ export function launch(host: Host, l: Launch): string {
       spawnSync("herdr", ["tab", "rename", String((r?.tab as Obj)?.tab_id), title], { stdio: "ignore" });
     } else r = herdr(["tab", "create", "--workspace", w, "--cwd", l.dir, "--label", title, "--no-focus"]).result as Obj;
     const pane = (r?.root_pane as Obj)?.pane_id as string | undefined;
-    if (!pane) throw new Error(m("herdr returned no pane", "o herdr não devolveu um pane"));
+    if (!pane) throw new Error("herdr returned no pane");
     spawnSync("herdr", ["pane", "rename", pane, title], { stdio: "ignore" });
     herdr(["pane", "run", pane, line]);
     return pane;

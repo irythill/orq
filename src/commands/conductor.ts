@@ -11,7 +11,6 @@ import { claudeAccounts } from "../accounts.js";
 import { seedClaudeTrust } from "../claude-trust.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
-import { m } from "../i18n.js";
 import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
 import { claim, herdrName, sessionName } from "./claim.js";
@@ -70,7 +69,7 @@ export function parseArgs(argv: string[], names = Object.keys(CONDUCTORS), accou
       out.agent = ALIASES[v] ?? v;
     } else if (a === "-r" || a === "--resume") {
       const v = argv[++i];
-      if (!v || v.startsWith("-")) { out.error = m("give the session id", "informe o id da sessão"); return out; }
+      if (!v || v.startsWith("-")) { out.error = "give the session id"; return out; }
       out.resume = v;
     } else if (a === "-h" || a === "--help") out.help = true;
     else pos.push(a);
@@ -160,12 +159,11 @@ export async function conductor(argv: string[]): Promise<number> {
   if (a.help) { console.log(USAGE); return 0; }
   if (a.error) { console.error(a.error); return 2; }
   if (!ws) {
-    console.error(m("no .orquestra-conductor.md here: cd into a workspace (orq setup --workspace <dir>) or set CONDUCTOR_WS",
-      "não há .orquestra-conductor.md aqui: entre num workspace (orq setup --workspace <pasta>) ou defina CONDUCTOR_WS"));
+    console.error("no .orquestra-conductor.md here: cd into a workspace (orq setup --workspace <dir>) or set CONDUCTOR_WS");
     return 2;
   }
   const file = instructionsFile(ws, process.env);
-  if (!existsSync(file)) { console.error(`${m("conductor instructions not found", "instruções do conductor não encontradas")}: ${file}`); return 2; }
+  if (!existsSync(file)) { console.error(`${"conductor instructions not found"}: ${file}`); return 2; }
 
   const name = (process.env.HERDR_PANE_ID ? herdrName(process.env.HERDR_PANE_ID) : "") || process.env.ORQ_CONDUCTOR_ID || "";
   let command;

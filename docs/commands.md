@@ -28,10 +28,9 @@ If the screen cannot be read, this check only warns; it does not fail the run as
 | `orq setup` | First configuration and install: environment, skills for configured harnesses, config, conductor workspace and generated instruction entry points |
 | `orq setup --check [-w <workspace>]` | Read-only setup diagnostics — writes nothing, starts no agent. Reports the selected conductor; its instruction files and how it discovers them; native skill install state per configured harness (`ok`/`stale`/`missing`/generic fallback); the continuation strategy ([conductor-continuation.md](conductor-continuation.md)); the identity/event transport (herdr/tmux/plain, `ORQ_CONDUCTOR_ID`); worker/conductor-launch/unattended-continuation support per configured harness; and any unsupported capability with a remediation |
 | `orq completion bash\|zsh\|fish\|powershell` | Prints the shell completion script (see Install) |
-| `orq <config\|set\|lang\|block\|quota>` | The cross-platform CLI (TypeScript); the `orq-*` and `agent-quota` names below call it |
+| `orq <config\|set\|block\|quota>` | The cross-platform CLI (TypeScript); the `orq-*` and `agent-quota` names below call it |
 | `agent-quota` | Current quota of each agent and account; on a failed reading, the last good one until its window resets |
 | `orq-config` · `orq-pick` · `orq-stats` · `orq-block` | Configuration, agent pick, scoreboard, manual blocks |
-| `orq-lang` | Shows or switches the language of orq's messages (English only) |
 | `orq-set <section> <key> <value>` | Writes one value into your orq config (e.g. `orq-set ui theme lcd`) |
 
 Agent rows in `orq board`, `orq dash` and `orq stats` use the optional `agents.<name>.display_name` when configured.

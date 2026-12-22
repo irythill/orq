@@ -8,7 +8,6 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
-import { m } from "../i18n.js";
 import { acquire, release } from "../lock.js";
 import { conductorIdentity } from "./claim.js";
 
@@ -31,13 +30,13 @@ const lockName = (ws: string) => `issue-new-${sanitize(resolve(ws))}`;
 const issueLockName = (ws: string, id: string) => `issue-${sanitize(resolve(ws))}-${sanitize(id)}`;
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const usageErr = () => { console.error(USAGE); return 2; };
-const unknownIssue = (id: string) => { console.error(m(`unknown issue: ${id}`, `issue desconhecida: ${id}`)); return 1; };
+const unknownIssue = (id: string) => { console.error(`unknown issue: ${id}`); return 1; };
 
 // A safe single path segment: no "/", no leading dot (so no ".." either) — an ID (or the configured prefix) can
 // never climb out of .orquestra when joined into a path.
 const ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
 const validId = (s: string) => ID_RE.test(s) && !s.includes("..");
-const invalidId = (id: string) => { console.error(m(`invalid issue id: ${id}`, `id de issue inválido: ${id}`)); return 2; };
+const invalidId = (id: string) => { console.error(`invalid issue id: ${id}`); return 2; };
 
 function serialize(issue: Issue): string {
   const front = [`id: ${issue.id}`, `title: ${issue.title}`, `state: ${issue.state}`];
@@ -105,7 +104,7 @@ async function newIssue(ws: string, args: string[]): Promise<number> {
   if (!title) return usageErr();
   if (parent !== undefined && !validId(parent)) return invalidId(parent);
   const prefix = (getPath(loadConfig(ws).cfg, "tracker.id_prefix") as string) || "LOCAL";
-  if (!validId(prefix)) { console.error(m(`invalid tracker.id_prefix: ${prefix}`, `tracker.id_prefix inválido: ${prefix}`)); return 2; }
+  if (!validId(prefix)) { console.error(`invalid tracker.id_prefix: ${prefix}`); return 2; }
   mkdirSync(join(ws, ".orquestra"), { recursive: true });
   let id = "";
   await acquire(lockName(ws), process.pid, "issue new", 1, undefined, 50);
@@ -126,9 +125,9 @@ function show(ws: string, id: string): number {
   const f = issueFile(ws, id);
   if (!existsSync(f)) return unknownIssue(id);
   console.log(readFileSync(f, "utf8").trimEnd());
-  console.log(`\n## ${m("Log", "Histórico")}\n`);
+  console.log(`\n## ${"Log"}\n`);
   const lf = logFile(ws, id);
-  console.log(existsSync(lf) ? readFileSync(lf, "utf8").trimEnd() : m("(no log entries yet)", "(sem entradas no histórico)"));
+  console.log(existsSync(lf) ? readFileSync(lf, "utf8").trimEnd() : "(no log entries yet)");
   return 0;
 }
 
@@ -136,7 +135,7 @@ function comment(ws: string, id: string, text: string): number {
   if (!validId(id)) return invalidId(id);
   if (!existsSync(issueFile(ws, id))) return unknownIssue(id);
   const body = resolveText(text);
-  if (!body) { console.error(m("empty comment", "comentário vazio")); return 2; }
+  if (!body) { console.error("empty comment"); return 2; }
   appendLog(ws, id, body);
   return 0;
 }
@@ -146,11 +145,11 @@ async function setState(ws: string, id: string, raw: string): Promise<number> {
   const f = issueFile(ws, id);
   if (!existsSync(f)) return unknownIssue(id);
   const next = STATES.find((s) => s.toLowerCase() === raw.toLowerCase());
-  if (!next) { console.error(m(`invalid state: ${raw} (use ${STATES.join(", ")})`, `estado inválido: ${raw} (use ${STATES.join(", ")})`)); return 2; }
+  if (!next) { console.error(`invalid state: ${raw} (use ${STATES.join(", ")})`); return 2; }
   await acquire(issueLockName(ws, id), process.pid, "issue state", 1, undefined, 50);
   try {
     const issue = parse(readFileSync(f, "utf8"));
-    if (issue.state === next) { console.log(m(`${id} is already ${next}`, `${id} já está em ${next}`)); return 0; }
+    if (issue.state === next) { console.log(`${id} is already ${next}`); return 0; }
     const prev = issue.state;
     issue.state = next;
     writeAtomic(f, serialize(issue));
@@ -164,7 +163,7 @@ function list(ws: string, stateFilter?: string): number {
   let canonical: string | undefined;
   if (stateFilter) {
     canonical = STATES.find((s) => s.toLowerCase() === stateFilter.toLowerCase());
-    if (!canonical) { console.error(m(`invalid state: ${stateFilter} (use ${STATES.join(", ")})`, `estado inválido: ${stateFilter} (use ${STATES.join(", ")})`)); return 2; }
+    if (!canonical) { console.error(`invalid state: ${stateFilter} (use ${STATES.join(", ")})`); return 2; }
   }
   const O = join(ws, ".orquestra");
   const dirs = existsSync(O) ? readdirSync(O).filter((d) => existsSync(join(O, d, "issue.md"))).sort() : [];

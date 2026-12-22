@@ -6,7 +6,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { configDir, expand } from "./paths.js";
-import { m } from "./i18n.js";
 
 export type Obj = Record<string, unknown>;
 
@@ -45,7 +44,7 @@ export const DEFAULTS: Obj = {
       scope_new_files: 6, // -R: files the follow-up names that the run never touched
     },
   },
-  ui: { lang: "auto", theme: "gunmetal", desktop_notify: true, board_hide_hours: 6, board_retention_hours: 24 }, // board_retention_hours: ended agent registry entries older than this leave the board and are eligible for `orq gc` · board_hide_hours: finished/dead agents older than this are folded in terminal output · lang: auto | en | pt · theme: gunmetal | chrome | lcd | terminal · desktop_notify: desktop popup for failures (Linux, notify-send)
+  ui: { theme: "gunmetal", desktop_notify: true, board_hide_hours: 6, board_retention_hours: 24 }, // board_retention_hours: ended agent registry entries older than this leave the board and are eligible for `orq gc` · board_hide_hours: finished/dead agents older than this are folded in terminal output · theme: gunmetal | chrome | lcd | terminal · desktop_notify: desktop popup for failures (Linux, notify-send)
   // Where quota comes from, per agent: "builtin" | "none" | false | { command = "..." } (see src/quota.ts).
   // "claude" covers every account in claude-accounts.
   quota: { claude: "builtin", codex: "builtin", opencode: "builtin", antigravity: "builtin", copilot: "builtin" },
@@ -77,8 +76,7 @@ export function loadFile(path: string): Obj {
   try {
     return (path.endsWith(".json") ? JSON.parse(text) : parseToml(text)) as Obj;
   } catch (e) {
-    throw new ConfigError(m(`orq config: error reading ${path}: ${(e as Error).message}`,
-      `orq config: erro lendo ${path}: ${(e as Error).message}`));
+    throw new ConfigError(`orq config: error reading ${path}: ${(e as Error).message}`);
   }
 }
 
