@@ -28,8 +28,9 @@ import { encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, 
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
+import { depsMismatch, installLocalDeps } from "../deps-check.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
@@ -126,6 +127,7 @@ export async function agent(argv: string[]): Promise<number> {
 async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
   let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", fresh = "", level = "", role = "", implAgent = "", implVendor = "";
+  let depsMismatchMode = "";
   let classification: PickClassification | undefined;
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -139,12 +141,16 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     else if (x === "--fresh") fresh = v().replace(/\s+/g, " ").trim();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (x === "--classification") classification = decodeLevelSuggestion(v());
+    else if (x === "--deps-mismatch") depsMismatchMode = v();
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
     else { console.error(USAGE); return 2; }
   }
   if (!prompt) { console.error(m("give the prompt file", "informe o arquivo de prompt")); return 2; }
   if (!ROUND_REASONS.includes(reason)) { console.error(m(`--reason must be one of ${ROUND_REASONS.join("|")}`, `--reason deve ser ${ROUND_REASONS.join("|")}`)); return 2; }
   if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(m(`--role must be one of ${PICK_ROLES.join("|")}`, `--role deve ser ${PICK_ROLES.join("|")}`)); return 2; }
+  if (depsMismatchMode && !["ignore", "install"].includes(depsMismatchMode)) {
+    console.error(m("--deps-mismatch must be ignore or install", "--deps-mismatch deve ser ignore ou install")); return 2;
+  }
   if (reason !== "review" && !resume) { console.error(m("--reason only applies to a follow-up (-R)", "--reason só vale para um follow-up (-R)")); return 2; }
   if (fresh && (ro || resume)) { console.error(m("--fresh only applies to a new write run", "--fresh só vale para uma nova execução de escrita")); return 2; }
   if (argv.includes("--fresh") && !fresh) { console.error(m("--fresh needs a reason", "--fresh precisa de um motivo")); return 2; }
@@ -282,6 +288,19 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   let P = resolve(prompt);
   if (!existsSync(repo)) { console.error(m(`no folder ${repo}`, `pasta ${repo} não existe`)); return 2; }
   if (!existsSync(P)) { console.error(m(`no prompt file ${P}`, `arquivo de prompt ${P} não existe`)); return 2; }
+  // A write run into a worktree whose linked node_modules doesn't match its own lockfile would silently run
+  // with the wrong dependencies; a read-only review never writes, so it's never at risk.
+  if (!ro) {
+    const mismatch = depsMismatch(repo);
+    if (mismatch && depsMismatchMode === "install") {
+      console.log(`[orq agent] ${mismatch.file}: ${m("installing dependencies locally in", "instalando dependências localmente em")} ${basename(repo)} (--deps-mismatch install)...`);
+      const { cmd, status } = installLocalDeps(repo);
+      if (status !== 0) { console.error(`${cmd.join(" ")}: exit ${status}`); return 1; }
+    } else if (mismatch && depsMismatchMode !== "ignore") {
+      console.error(mismatch.message);
+      return 3;
+    }
+  }
   mkdirSync(dirname(O), { recursive: true });
   const budget = budgetFor((cfg.policy ?? {}) as Obj, ro ? "review" : "impl", level || undefined);
   if (resume && budget) for (const w of followUpWarnings(O, P, resume, budget)) console.error(`[orq agent] ${w}`);
