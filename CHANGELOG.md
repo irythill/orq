@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-22
+
 ### Fixed
 - `orq setup` migrating a legacy `CLAUDE.md` into `ORQ.md` now also fills the repository table with detected repos
   (adding a `## Repositories` section if the legacy file had none), instead of skipping that step on the migration
