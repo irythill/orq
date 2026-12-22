@@ -4128,7 +4128,7 @@ test("setup --install is harness-aware: Codex and OpenCode get their own documen
   writeFileSync(join(issueSkill, "SKILL.md"), "stale\n");
   writeFileSync(join(issueSkill, ".orq-copy"), "owned\n");
   r = run("setup", "--install");
-  assert.match(r.stdout, /refreshed .*\.agents\/skills\/issue/);
+  assert.ok(r.stdout.includes(`refreshed ${issueSkill}`), r.stdout);
   assert.notEqual(readFileSync(join(issueSkill, "SKILL.md"), "utf8"), "stale\n");
 
   writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { opencode: {} }, roles: { conductor: { agent: "opencode" } } }));
