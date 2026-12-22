@@ -6,6 +6,7 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { installer, recordDepsLock } from "../deps-check.js";
 import { m } from "../i18n.js";
 import { acquire, release } from "../lock.js";
 
@@ -13,13 +14,7 @@ export const USAGE = "orq deps -r <main repo> -b <base> -w <worktree>   link nod
 
 const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8" });
 
-export function installer(repo: string): string[] {
-  const has = (f: string) => existsSync(join(repo, f));
-  if (has("bun.lock") || has("bun.lockb")) return ["bun", "install"];
-  if (has("pnpm-lock.yaml")) return ["pnpm", "install"];
-  if (has("yarn.lock")) return ["yarn", "install"];
-  return ["npm", "install"];
-}
+export { installer };
 
 export function link(target: string, at: string): void {
   try { if (lstatSync(at)) rmSync(at, { recursive: true, force: true }); } catch { /* not there */ }
@@ -58,6 +53,7 @@ export async function deps(argv: string[]): Promise<number> {
       const r = spawnSync(cmd[0], cmd.slice(1), { cwd: R, stdio: "ignore", shell: process.platform === "win32" });
       if (r.status !== 0) { console.error(`${cmd.join(" ")}: exit ${r.status}`); return 1; }
     }
+    recordDepsLock(R);
     link(join(R, "node_modules"), join(WT, "node_modules"));
     console.log(`ok: ${join(WT, "node_modules")} -> ${join(R, "node_modules")}`);
     return 0;
