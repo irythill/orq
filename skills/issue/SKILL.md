@@ -3,7 +3,7 @@ name: issue
 description: Runs an issue from the workspace's tracker end to end by orchestrating coding agents in herdr or any terminal (orq agent + orq wait) — implementer and cross-vendor reviewer picked by orq pick, tests by orq verify, comments and state changes through the tracker. Use when the user says "/issue <ID>", "take issue X", "run ABC-123", or asks to check/create issues in the conductor's ecosystem.
 ---
 
-# /issue <ID> — conductor playbook
+# Issue playbook
 
 You are the **orchestrator**: you plan, dispatch, follow up and report. **Do not implement an issue's code yourself** (it
 burns the conductor's model); a `trivial` task (step 2) you do yourself, since a child costs more than the task. Talk to the user in the user's language.

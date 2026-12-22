@@ -22,17 +22,14 @@ const LEGACY_END = "<!-- orq:issue end -->";
 
 type SkillName = typeof SKILLS[number];
 
-/** Read the canonical shipped skill body without its discovery metadata. */
+/** Read the shared skill prose. The generated section supplies its own title. */
 function skillBody(name: SkillName): string {
   const file = fileURLToPath(new URL(`../../skills/${name}/SKILL.md`, import.meta.url));
-  return readFileSync(file, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
-}
-
-/** Remove slash-command assumptions from fallback prose for harnesses without that interaction. */
-function genericSkillBody(name: SkillName): string {
-  return skillBody(name).replace(/\/(?:issue|orq-status|orq-setup)\b/g, (command) => ({
-    "/issue": "issue playbook", "/orq-status": "status workflow", "/orq-setup": "setup workflow",
-  } as Record<string, string>)[command]);
+  return readFileSync(file, "utf8")
+    .replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "")
+    .trimStart()
+    .replace(/^# [^\r\n]*\r?\n/, "")
+    .trim();
 }
 
 /** Check for current or stale orq-owned skills in documented roots, ignoring user folders with the same name. */
@@ -118,7 +115,7 @@ function renderWorkspaceInstructions(ws: string, agent: string, cfg: Obj, name =
   const sections = fallback.map((name) => {
     const title = name === "issue" ? "Issue playbook" : name === "orq-status" ? "Status workflow" : "Setup workflow";
     const ptTitle = name === "issue" ? "Manual de issues" : name === "orq-status" ? "Fluxo de status" : "Fluxo de configuração";
-    return `## ${m(title, ptTitle)}\n\n${genericSkillBody(name)}`;
+    return `## ${m(title, ptTitle)}\n\n${skillBody(name)}`;
   }).join("\n\n");
   const waiting = strategyText(agent, capabilities(agent, cfg, process.env));
   const template = readFileSync(TEMPLATE, "utf8");

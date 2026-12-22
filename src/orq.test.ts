@@ -4172,10 +4172,14 @@ test("workspace instruction fixtures expose issue, status and setup natively or 
       if (agent === "codex" || agent === "opencode") assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /\.orquestra-conductor\.md/);
       if (agent !== "claude") assert.equal(existsSync(join(home, ".claude")), false);
     } else {
-      assert.match(generated, /## Issue playbook/);
-      assert.match(generated, /## Status workflow/);
-      assert.match(generated, /## Setup workflow/);
+      assert.match(generated, /^## Issue playbook\r?\n\r?\nYou are the \*\*orchestrator\*\*/m);
+      assert.match(generated, /^## Status workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
+      assert.match(generated, /^## Setup workflow\r?\n\r?\nYou are setting up orq/m);
       assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      assert.doesNotMatch(generated, /issue playbook <ID>|status workflow 30|issue playbook DEMO-123|In Claude Code/);
+      assert.match(generated, /show status for the last 30 days/);
+      assert.match(generated, /take issue DEMO-123/);
+      assert.doesNotMatch(readFileSync(join(ws, "ORQ.md"), "utf8"), /\/issue\b/);
       assert.equal(existsSync(join(ws, "AGENTS.md")), false);
       assert.equal(existsSync(join(home, ".claude")), false);
       assert.equal(existsSync(join(home, ".agents")), false);

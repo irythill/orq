@@ -3,7 +3,7 @@
 This folder groups the ecosystem's repositories. Each repo has its own `CLAUDE.md`/`AGENTS.md` with commands and
 rules — read the repo's own before touching it. This file only holds the map and the orchestration settings.
 
-## Orchestration (read by the `/issue` skill)
+## Orchestration
 - **Workspace:** `{{WORKSPACE}}`
 - **Conductor:** opened with `orq conductor [agent] [account|-] [model] [-r <session-id>]` in this folder, in any terminal (inside a
   herdr pane too). Instructions in `.orquestra-conductor.md`; the **Group** in the table below is the herdr workspace
@@ -20,7 +20,7 @@ rules — read the repo's own before touching it. This file only holds the map a
   and wait for the user's confirmation before the first write dispatch; a single clear change skips planning. This applies
   to ad-hoc jobs, investigations and councils too; a tracker issue is not required. List every user request/decision,
   the work, front, user-input dependency, fronts and order. Put anything unasked-for in Proposals, and keep statuses
-  current. Follow the `/issue` plan format. A front is identified by an issue ID or a free label and gets one PR.
+  current. Use the plan format from the issue playbook. A front is identified by an issue ID or a free label and gets one PR.
 - Reviews hitting `policy.max_rounds`, repeated findings or the implementer asking to change scope mean it was too big:
   stop and split the remainder instead of forcing more rounds. `orq rounds <ID> --diagnose` asks an independent agent why
   (advisory); `orq agent -R -F` past `max_rounds` needs that diagnosis (`-F -F` skips it, only on the user's word);
@@ -41,8 +41,8 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Branch prefix:** read the developer's `git.branch_prefix` with `orq config get git.branch_prefix` (defaults to empty).
   One branch per issue `<prefix><lowercase-id>`. Worktrees in `{{WORKSPACE}}/.worktrees/<repo>-<lowercase-id>`.
 - Commit/PR conventions live **in each repo** (`.claude|.agents/skills/commit-conventions`,
-  `.github/pull_request_template.md`, `commitlint`) — don't copy them here; the `/issue` skill tells the implementer
-  to follow them.
+  `.github/pull_request_template.md`, `commitlint`). Keep that guidance in each repo. The issue playbook tells the
+  implementer to follow it.
 - **Never** merge, push to the base/`main` or deploy unless the user asks.
 
 ## Tracker
