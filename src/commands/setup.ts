@@ -197,6 +197,7 @@ function check(ws: string): string[] {
   else out.push(m(`  ${conductor} has no documented native discovery file — point it at .orquestra-conductor.md yourself (its own system prompt or launch command)`,
     `  ${conductor} não tem arquivo de descoberta nativo documentado — aponte-o para .orquestra-conductor.md você mesmo (no system prompt ou comando de início dele)`));
 
+  const remedies: string[] = [];
   out.push(m("Native skills (per configured harness)", "Skills nativas (por harness configurado)"));
   for (const agent of configuredHarnesses(cfg)) {
     if (!skillSupport(agent).supported) {
@@ -205,10 +206,14 @@ function check(ws: string): string[] {
       continue;
     }
     const state = skillState(agent);
+    let needsInstall = false;
     for (const skillName of SKILLS) {
       const status = state.installed.has(skillName) ? "ok" : state.stale.includes(skillName) ? "stale" : "missing";
+      if (status !== "ok") needsInstall = true;
       out.push(`  ${agent}/${skillName}: ${status}`);
     }
+    if (needsInstall) remedies.push(m(`  ${agent}: missing or stale native skills — run \`orq setup --install\` to link or refresh them.`,
+      `  ${agent}: skills nativas faltando ou desatualizadas — rode \`orq setup --install\` para linká-las ou atualizá-las.`));
   }
 
   const caps = capabilities(conductor, cfg, process.env), s = strategy(caps);
@@ -226,18 +231,27 @@ function check(ws: string): string[] {
   out.push(m("Support levels — worker / conductor launch / unattended continuation (per configured harness)",
     "Níveis de suporte — worker / início como conductor / continuação sem intervenção (por harness configurado)"));
   for (const agent of configuredHarnesses(cfg)) {
-    let worker: string;
-    try { agentDef(cfg, agent); worker = missingBinary(cfg, agent) ? m("binary missing", "binário ausente") : "ok"; }
-    catch { worker = m("no agent definition (agents.<agent>.run)", "sem definição de agente (agents.<agent>.run)"); }
+    let hasDef = true;
+    try { agentDef(cfg, agent); } catch { hasDef = false; }
+    const workerBinMissing = hasDef && Boolean(missingBinary(cfg, agent));
+    const worker = !hasDef ? m("no agent definition (agents.<agent>.run)", "sem definição de agente (agents.<agent>.run)")
+      : workerBinMissing ? m("binary missing", "binário ausente") : "ok";
     const hasLaunch = Boolean(CONDUCTORS[agent] || getPath(cfg, `agents.${agent}.conductor.run`));
+    const launchBinMissing = hasLaunch && Boolean(missingBinary(cfg, agent));
     const launch = !hasLaunch ? m("no launch template (agents.<agent>.conductor.run)", "sem modelo de início (agents.<agent>.conductor.run)")
-      : missingBinary(cfg, agent) ? m("binary missing", "binário ausente") : "ok";
+      : launchBinMissing ? m("binary missing", "binário ausente") : "ok";
     const unattended = strategy(capabilities(agent, cfg, process.env));
     out.push(`  ${agentDisplayName(cfg, agent)} (${agent}): worker=${worker} conductor-launch=${launch} unattended=${unattended}`);
+    if (!hasDef) remedies.push(m(`  ${agent}: no agent definition — add agents.${agent}.run to the config (docs/configuration.md), or drop it from roles/agents if unused.`,
+      `  ${agent}: sem definição de agente — adicione agents.${agent}.run ao config (docs/configuration.md), ou remova-o de roles/agents se não for usado.`));
+    if (workerBinMissing || launchBinMissing) remedies.push(m(
+      `  ${agent}: its CLI is not on PATH — install it, or fix the command in agents.${agent}.run${launchBinMissing ? ` / agents.${agent}.conductor.run` : ""}.`,
+      `  ${agent}: a CLI dele não está no PATH — instale-a, ou corrija o comando em agents.${agent}.run${launchBinMissing ? ` / agents.${agent}.conductor.run` : ""}.`));
+    if (!hasLaunch) remedies.push(m(`  ${agent}: no conductor launch template — add agents.${agent}.conductor.run to the config, or pick a different conductor.`,
+      `  ${agent}: sem modelo de início como conductor — adicione agents.${agent}.conductor.run ao config, ou escolha outro conductor.`));
   }
 
   out.push(m("Unsupported capabilities", "Capacidades não suportadas"));
-  const remedies: string[] = [];
   if (s === "manual") remedies.push(m(
     `  ${conductor} can neither wake up on a background task nor hold a foreground wait: after dispatching it must tell the user it will not continue by itself. ` +
     `If you have verified real support in this harness, override agents.${conductor}.conductor.capabilities.foreground_wait (docs/conductor-continuation.md).`,
