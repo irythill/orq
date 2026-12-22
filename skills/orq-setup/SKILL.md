@@ -3,7 +3,7 @@ name: orq-setup
 description: Guided first-time setup of orq for a new developer — detects and smoke-tests the installed agent CLIs, asks which agents take which roles, models, Claude accounts and pick weights, writes ~/.config/orq/config.toml, then prepares a conductor workspace (orq setup --workspace + workspace ORQ.md) and checks the issue tracker. Use when the user says "/orq-setup", "set up orq", "configure orq" or just installed orq (npm i -g @irythill/orq, or install.sh).
 ---
 
-# /orq-setup — configure orq for this developer
+# Guided orq setup
 
 You are setting up orq for someone who just installed it (`npm i -g @irythill/orq`, or `install.sh` from a clone).
 Be brief, one step at a time. Talk to the user in the user's language. **Ask before writing or running anything that
@@ -15,14 +15,15 @@ user where to put them.
 ## 0. Preflight
 - `command -v orq` missing → tell the user to run `npm i -g @irythill/orq` and stop.
 - `orq setup --install`: shows what orq found (git, terminal host, memory cap, keyring, shell completion) and links
-  the skills for Claude Code. `git` missing → stop: it is required. herdr is optional (tabs per child; on Linux,
+  skills into each configured harness's documented skill folder. Unsupported harnesses get no guessed install path;
+  workspace instructions include their workflows directly. `git` missing → stop: it is required. herdr is optional (tabs per child; on Linux,
   `$ORQ/install.sh` adds it as a service): without it children run in tmux windows or in the background.
 - Existing `~/.config/orq/config.toml` (or `config.json`)? Show it in short and ask: start over, or adjust it.
 
 ## 1. Detect and smoke-test the agents
 - `command -v claude codex opencode agy copilot` → list what's installed (`agy` = Antigravity).
 - Offer one headless smoke test per agent found. Say that **each costs a few tokens** and needs the CLI logged in; run
-  only the ones the user approves (AskUserQuestion, multiSelect), one at a time, with a timeout:
+  only the ones the user approves, one at a time, with a timeout:
   ```bash
   timeout 120 claude -p "reply ok"
   timeout 120 codex exec --skip-git-repo-check "reply ok"
@@ -35,7 +36,7 @@ user where to put them.
   agents that passed (or that the user insists on) go into the config.
 
 ## 2. Agents and roles — `orq setup` suggests, the user decides
-Don't ask "which roles should this agent take?": newcomers can't answer that. Ask what they know (AskUserQuestion)
+Don't ask "which roles should this agent take?": newcomers can't answer that. Ask what they know
 and let `orq setup` apply the rules (src/suggest.ts):
 - per working agent: **plan** — `free` · `small` (Pro, Copilot Pro, monthly allowance) · `large` (Max, high tiers) ·
   `payg` (API, MiniMax); its **vendor** only for agents orq doesn't know (opencode: the provider, e.g. `minimax`);
@@ -77,9 +78,9 @@ Explain simply, then suggest the example's values and ask if they want to change
   `"diagnose"` (the watchdog decides; the conductor goes on alone when it recommends continue, refix or change-reviewer, up to
   `max_rounds_hard`, 4). Suggest `"diagnose"` to a user who doesn't want to be called at every limit.
 - `auto_pr`: `"ask"` (default, PR only when asked), `"draft"` or `"ready"` (the conductor pushes and opens the PR when
-  the issue is done: verify clean, every reviewer approved). With it on, they may allow `Bash(git push:*)` and
-  `Bash(gh pr create:*)` in the workspace's `.claude/settings.local.json` to skip the prompts. Merge and deploy stay
-  manual.
+  the issue is done: verify clean, every reviewer approved). If the conductor uses Claude Code, the user may allow
+  `Bash(git push:*)` and `Bash(gh pr create:*)` in the workspace's `.claude/settings.local.json` to skip its prompts.
+  Merge and deploy stay manual.
 - `machine.agent_mem_max` / `test_mem_max` come from `orq setup`
   (RAM and parallel tasks) — the user may change them.
 - **Language** of orq's messages (board, notices, CLI): `[ui] lang = "auto" | "en" | "pt"` (auto = system locale).
@@ -101,9 +102,9 @@ Explain simply, then suggest the example's values and ask if they want to change
 ## 6. Workspace
 - Ask for the folder that groups their repos (e.g. `~/Code/acme-platform`). After the OK:
   `orq setup --workspace <folder> --conductor <the conductor agent>` — `.orquestra/`, `.worktrees/`, the map
-  `<folder>/ORQ.md` from the template (never overwrites one) and the `/issue` playbook in the conductor's format
-  (`.claude/skills/issue/SKILL.md` for Claude Code, `AGENTS.md` for the others). Conductor in herdr (clone only):
-  `$ORQ/setup/new-conductor.sh <name> <folder>` also writes its instructions and permissions.
+  `<folder>/ORQ.md` from the template (never overwrites one) and `.orquestra-conductor.md` with issue, status and
+  setup entry points. Installed native skills are referenced; missing or unsupported skills are embedded there.
+  Codex and OpenCode also get a marked pointer block in `AGENTS.md`.
 - Fill the repo table in `<folder>/ORQ.md` by inspecting each git repo inside it:
   - base branch: `git -C <repo> symbolic-ref --short refs/remotes/origin/HEAD` (strip `origin/`); ask if the team
     branches from another one (e.g. `dev`).
@@ -116,10 +117,10 @@ Explain simply, then suggest the example's values and ask if they want to change
 ## 7. Tracker
 - Ask which issue tracker the workspace uses — **or none** (`orq issue`, the file tracker: issues as plain files
   under `.orquestra/<ID>/`, no MCP, no account, no network).
-- A tracker named → check `claude mcp list` (and `CLAUDE_CONFIG_DIR=<dir> claude mcp list` for every account that will
-  run a conductor) for that tracker's MCP server. Plane is one supported example. Missing → point to the tracker's
-  setup guide when available, or offer the file tracker instead. Credentials go in **their** MCP config, typed by
-  them, never in this chat or in a repo.
+- If the user names a tracker, check for its MCP server in the selected conductor's harness and accounts.
+  For Claude Code accounts, use `claude mcp list` with the corresponding `CLAUDE_CONFIG_DIR` if set.
+  If the server is missing, point to the tracker's setup guide when available or offer the file tracker.
+  Ask the user to enter credentials directly in their MCP config.
 - **No tracker MCP found (or the user wants none): default to the file tracker.** Nothing to install or log into —
   fill the workspace `ORQ.md` Tracker section straight from the "File (no tracker)" example in `docs/trackers.md`
   (each playbook verb → its `orq issue` subcommand).
@@ -129,8 +130,8 @@ Explain simply, then suggest the example's values and ask if they want to change
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,
 tracker ok/pending (MCP, or the file tracker with nothing left to configure), anything skipped. Then how to start:
 ```bash
-cd <folder> && claude                     # any terminal (or codex, opencode… reading AGENTS.md)
-cd <folder> && herdr-conductor            # or inside a herdr pane (clone + install.sh)
+cd <folder> && orq conductor
 ```
-and in the conductor: `/issue DEMO-123`. `orq board` in another tab shows everything; shell completion:
+Ask the conductor to take an issue by its ID, for example "take issue DEMO-123". The conductor follows its issue entry point.
+`orq board` in another tab shows everything. For shell completion, run
 `orq completion bash|zsh|fish|powershell` (the line to add is in `orq setup --install`).

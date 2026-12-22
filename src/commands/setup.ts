@@ -5,7 +5,7 @@
 //   orq setup --detect                      installed agent CLIs, as JSON (for a conductor driving the setup)
 //   orq setup --answers <file|-> [--write]  proposal from answers JSON (see Answers in src/suggest.ts); --write saves it
 //   orq setup --install                     no questions: what orq found, and the skills linked per configured harness
-//   orq setup --workspace <dir> [--conductor <agent>]   .orquestra, ORQ.md map, /issue playbook in its format
+//   orq setup --workspace <dir> [--conductor <agent>]   .orquestra, ORQ.md map and conductor entry points
 //   --preset economy|quality|single-agent
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
@@ -114,7 +114,7 @@ async function interactive(preset?: Answers["preset"]): Promise<number> {
     const ws = await ask(m("Folder that groups your repos, for the conductor (empty = later: orq setup --workspace <dir>)",
       "Pasta que agrupa seus repos, para o conductor (vazio = depois: orq setup --workspace <pasta>)"));
     if (ws) workspace(ws, conductor);
-    next();
+    next(conductor);
     return 0;
   } catch (e) {
     if ((e as Error).message !== "closed") throw e;
@@ -130,10 +130,8 @@ function env(): void {
   for (const l of environment(cfg)) console.log(l);
 }
 
-/** Links orq's skills into every configured harness's own documented folder (src/skill-support.ts); a harness with
- *  none gets a one-line notice instead — front b wires it up with AGENTS.md instructions. A config that fails to
- *  load installs nothing (never silently falls back to Claude): which harness is actually configured is exactly
- *  what's unknown then. */
+/** Links orq's skills into each configured harness's documented folder; unsupported harnesses use generated playbooks.
+ *  A config that fails to load installs nothing because the configured harnesses are unknown. */
 function skills(): void {
   let cfg: Obj;
   try { cfg = loadConfig().cfg; } catch (e) {
@@ -145,16 +143,18 @@ function skills(): void {
     const roots = skillRoots(agent);
     const name = agentDisplayName(cfg, agent);
     if (!roots.length) {
-      console.log(m(`Skills for ${name}: no documented skills folder — generic fallback (AGENTS.md instructions)`,
-        `Skills do ${name}: sem pasta de skills documentada — fallback genérico (instruções no AGENTS.md)`));
+      console.log(m(`Skills for ${name}: no native skill folder — conductor instructions include the workflows`,
+        `Skills do ${name}: sem pasta de skills nativas — as instruções do conductor incluem os fluxos`));
       continue;
     }
-    console.log(m(`Skills for ${name} (/issue, /orq-setup, /orq-status)`, `Skills do ${name} (/issue, /orq-setup, /orq-status)`));
+    console.log(agent === "claude"
+      ? m(`Skills for ${name} (/issue, /orq-status, /orq-setup)`, `Skills do ${name} (/issue, /orq-status, /orq-setup)`)
+      : m(`Skills for ${name} (issue, orq-status, orq-setup)`, `Skills do ${name} (issue, orq-status, orq-setup)`));
     for (const l of installSkills(roots)) console.log(l);
   }
 }
 
-/** claude → .claude/skills/issue/SKILL.md; any other conductor → AGENTS.md. */
+/** Prepare a workspace with the selected harness's discoverable instruction entry points. */
 function workspace(dir: string, conductor?: string): void {
   let c = conductor;
   if (!c) { try { c = getPath(loadConfig(expand(dir)).cfg, "roles.conductor.agent") as string | undefined; } catch { /* none */ } }
@@ -174,9 +174,9 @@ function workspace(dir: string, conductor?: string): void {
   }
 }
 
-const next = () => console.log(m(`Next: \`orq issue new "First task"\`, then \`orq conductor\`, then enter \`/issue <ID>\` with the ID it prints.
+const next = (conductor: string) => console.log(m(`Next: \`orq issue new "First task"\`, then \`orq conductor\`, then ${conductor === "claude" ? "enter \`/issue <ID>\`" : "follow the issue playbook in .orquestra-conductor.md"}.
 Board: orq board · quota: orq quota · completion: orq completion <shell>`,
-`Próximo: \`orq issue new "Primeira tarefa"\`, depois \`orq conductor\`, depois digite \`/issue <ID>\` com o ID exibido.
+`Próximo: \`orq issue new "Primeira tarefa"\`, depois \`orq conductor\`, depois ${conductor === "claude" ? "digite \`/issue <ID>\`" : "siga o manual de issues em .orquestra-conductor.md"}.
 Painel: orq board · cota: orq quota · autocompletar: orq completion <shell>`));
 
 export async function setup(argv: string[]): Promise<number> {

@@ -99,8 +99,13 @@ Which of these a conductor may use depends on its harness, not on its name: see
 [Conductor continuation](conductor-continuation.md).
 
 ### Conductor instructions — one source, several formats
-One generic instruction text (the `/issue` flow, protocol, rules). `orq setup` writes it in the chosen conductor's
-format: `SKILL.md` + `CLAUDE.md` (Claude Code), `AGENTS.md` (Codex, OpenCode), Copilot's instructions file.
+The shipped issue, status and setup skills are the instruction sources. `orq setup` generates
+`.orquestra-conductor.md` with a native skill reference when that skill is installed for the selected harness, and an
+embedded section when it is missing or unsupported. Claude Code gets slash skill references; Codex and OpenCode get
+their native skill names. The generated entry points do not ask other harnesses to use slash commands. `orq conductor`
+loads this file directly, and Codex/OpenCode also get a marked pointer block in `AGENTS.md`; custom text outside the
+block is preserved. Re-runs refresh stale generated content, and wait/resume instructions come from the harness
+capabilities in `src/harness.ts`.
 
 ### Shell and TerminalHost — adapt to where the user is
 - **Shell**: orq is a Node binary, so it runs the same in every shell (npm creates the right shim per OS). Per shell:

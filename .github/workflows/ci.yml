@@ -67,7 +67,9 @@ jobs:
           if (-not (Test-Path "$t/home/.claude/skills/issue/SKILL.md")) { throw 'skills not linked' }
           New-Item -ItemType Directory "$t/ws" | Out-Null
           orq setup --workspace "$t/ws" --conductor codex
-          if (-not (Select-String -Quiet -Path "$t/ws/AGENTS.md" -Pattern 'orq:issue begin')) { throw 'no playbook' }
+          if (-not (Select-String -Quiet -SimpleMatch -Path "$t/ws/AGENTS.md" -Pattern 'orq:entrypoints begin')) { throw 'no entry block in AGENTS.md' }
+          if (-not (Select-String -Quiet -SimpleMatch -Path "$t/ws/AGENTS.md" -Pattern '.orquestra-conductor.md')) { throw 'no conductor instructions pointer in AGENTS.md' }
+          if (-not (Select-String -Quiet -Path "$t/ws/.orquestra-conductor.md" -Pattern '^## Issue playbook$')) { throw 'no embedded issue playbook in .orquestra-conductor.md' }
           orq quota antigravity
           orq completion powershell | Out-String | Invoke-Expression
           (TabExpansion2 'orq comp' 8).CompletionMatches.CompletionText

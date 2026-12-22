@@ -10,6 +10,10 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 - A run guard loop stop (`reason=loop`) now names what looped on the `.done` line, and on the `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]` notice: `file=<path> edits=<n>` for a repeated edit, `cmd=<command> count=<n>` for a repeated command, `error=<message> count=<n>` for a repeated tool error, `turns=<n>` for no progress — plus `dirty=yes|no` for whether the worktree still has uncommitted changes at the cut. (#362)
 
 ### Changed
+- Workspace instructions now generate issue, status and setup entry points for the selected conductor. Installed native
+  skills are referenced without copying their playbooks; missing or unsupported skills get embedded sections in
+  `.orquestra-conductor.md`. Only Claude Code entry points use slash commands, Codex/OpenCode keep a marked
+  `AGENTS.md` pointer block, stale owned content is refreshed, and wait/resume text follows harness capabilities. (#124)
 - `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
   saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
   tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
