@@ -6,6 +6,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ## [Unreleased]
 
 ### Added
+- `orq setup --check [-w <folder>]`: read-only setup diagnostics. Writes nothing and starts no agent; reports the
+  selected conductor, which instruction files that harness discovers and how, native skill install state per
+  configured harness (`ok`/`stale`/`missing`/generic fallback), the continuation strategy, the identity/event
+  transport (herdr/tmux/plain, `ORQ_CONDUCTOR_ID`) and any unsupported capability with a concrete remediation.
+  Distinguishes three levels of support per configured harness: worker, conductor launch and unattended
+  continuation. (#124)
 - `orq agent` refuses a write dispatch into a worktree whose linked `node_modules` doesn't match its own lockfile, naming the lockfile and the fix; `--deps-mismatch ignore` dispatches anyway, `--deps-mismatch install` gives the worktree its own install instead, leaving the main checkout untouched. `orq deps` now records the lockfile hash it links against. (#347)
 - A run guard loop stop (`reason=loop`) now names what looped on the `.done` line, and on the `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]` notice: `file=<path> edits=<n>` for a repeated edit, `cmd=<command> count=<n>` for a repeated command, `error=<message> count=<n>` for a repeated tool error, `turns=<n>` for no progress — plus `dirty=yes|no` for whether the worktree still has uncommitted changes at the cut. (#362)
 

@@ -6,24 +6,30 @@
 //   orq setup --answers <file|-> [--write]  proposal from answers JSON (see Answers in src/suggest.ts); --write saves it
 //   orq setup --install                     no questions: what orq found, and the skills linked per configured harness
 //   orq setup --workspace <dir> [--conductor <agent>]   .orquestra, ORQ.md map and conductor entry points
+//   orq setup --check [-w <dir>]            read-only diagnostics: writes nothing, starts no agent
 //   --preset economy|quality|single-agent
 import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
-import { agentDisplayName, onPath } from "../agents.js";
+import { agentDef, agentDisplayName, missingBinary, onPath } from "../agents.js";
 import { writeAtomic } from "../fsutil.js";
 import { banner, infoLines } from "../banner.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
+import { capabilities, strategy, strategyText } from "../harness.js";
 import { m } from "../i18n.js";
 import { configuredHarnesses, environment, installSkills, prepareWorkspace, skillRoots } from "../install.js";
+import { SKILLS, skillState } from "./instructions.js";
+import { skillSupport } from "../skill-support.js";
+import { detectHost } from "../terminal.js";
 import { expand, userConfigFile } from "../paths.js";
 import { setTomlString } from "../toml-set.js";
 import { type Answers, type Plan, suggestRoles, toToml } from "../suggest.js";
+import { CONDUCTORS } from "./conductor.js";
 
 export const USAGE = `orq setup [--preset economy|quality|single-agent]   guided first configuration (roles, weights, memory)
-orq setup --detect | --answers <file|-> [--write] | --install | --workspace <dir> [--conductor <agent>]`;
+orq setup --detect | --answers <file|-> [--write] | --install | --workspace <dir> [--conductor <agent>] | --check [-w <dir>]`;
 
 /** Agent name → its CLI and a cheap headless smoke test. */
 const CLIS: Record<string, { bin: string; test: string }> = {
@@ -154,6 +160,105 @@ function skills(): void {
   }
 }
 
+/** Describe an instruction file without touching disk: path, whether a harness discovers it, and whether it exists. */
+function instructionFileLine(file: string, discoveredBy: string): string {
+  return existsSync(file)
+    ? m(`  ok      ${file} (${discoveredBy})`, `  ok      ${file} (${discoveredBy})`)
+    : m(`  missing ${file} (${discoveredBy}) — run `
+      + "`orq setup --workspace <dir>` or `orq instructions <claude|agents> -w <dir>` to generate it",
+      `  falta   ${file} (${discoveredBy}) — rode `
+      + "`orq setup --workspace <pasta>` ou `orq instructions <claude|agents> -w <pasta>` para gerá-lo");
+}
+
+/** Read-only setup diagnostics: never writes a file, never starts an agent. Reports the selected conductor; which
+ *  instruction files that harness discovers and how; native skill install state per configured harness; the
+ *  continuation strategy; the identity/event transport; and, per configured harness, three independent support
+ *  levels (worker, conductor launch, unattended continuation) with remediation for anything unsupported. */
+function check(ws: string): string[] {
+  const out: string[] = [];
+  let cfg: Obj = {}, cfgError: string | undefined;
+  try { cfg = loadConfig(ws).cfg; } catch (e) { cfgError = (e as Error).message; }
+  if (cfgError) out.push(m(`config failed to load (${cfgError}) — run \`orq config\` to see why; this report uses built-in defaults`,
+    `falha ao carregar o config (${cfgError}) — rode \`orq config\` para ver por quê; este relatório usa os padrões embutidos`));
+
+  const conductor = String(getPath(cfg, "roles.conductor.agent") ?? detect()[0] ?? "claude");
+  out.push(m(`Conductor: ${conductor}`, `Conductor: ${conductor}`));
+
+  out.push(m("Instruction files", "Arquivos de instrução"));
+  out.push(instructionFileLine(join(ws, ".orquestra-conductor.md"),
+    m("loaded directly by `orq conductor`", "carregado diretamente por `orq conductor`")));
+  if (conductor === "codex" || conductor === "opencode")
+    out.push(instructionFileLine(join(ws, "AGENTS.md"),
+      m(`${conductor}'s native AGENTS.md discovery, pointing at .orquestra-conductor.md`,
+        `descoberta nativa do AGENTS.md do ${conductor}, apontando para .orquestra-conductor.md`)));
+  else if (conductor === "claude")
+    out.push(instructionFileLine(join(ws, "CLAUDE.md"),
+      m("Claude Code's native CLAUDE.md discovery, pointing at ORQ.md", "descoberta nativa do CLAUDE.md do Claude Code, apontando para ORQ.md")));
+  else out.push(m(`  ${conductor} has no documented native discovery file — point it at .orquestra-conductor.md yourself (its own system prompt or launch command)`,
+    `  ${conductor} não tem arquivo de descoberta nativo documentado — aponte-o para .orquestra-conductor.md você mesmo (no system prompt ou comando de início dele)`));
+
+  out.push(m("Native skills (per configured harness)", "Skills nativas (por harness configurado)"));
+  for (const agent of configuredHarnesses(cfg)) {
+    if (!skillSupport(agent).supported) {
+      out.push(m(`  ${agent}: generic fallback — no documented skill folder; entry points are embedded in .orquestra-conductor.md`,
+        `  ${agent}: fallback genérico — sem pasta de skills documentada; os pontos de entrada ficam incorporados no .orquestra-conductor.md`));
+      continue;
+    }
+    const state = skillState(agent);
+    for (const skillName of SKILLS) {
+      const status = state.installed.has(skillName) ? "ok" : state.stale.includes(skillName) ? "stale" : "missing";
+      out.push(`  ${agent}/${skillName}: ${status}`);
+    }
+  }
+
+  const caps = capabilities(conductor, cfg, process.env), s = strategy(caps);
+  out.push(m(`Continuation strategy: ${s}`, `Estratégia de continuação: ${s}`));
+  out.push(`  background=${caps.background} resume_on_completion=${caps.resumeOnCompletion} foreground_wait=${caps.foregroundWait} ` +
+    `prompt_delivery=${caps.promptDelivery} foreground_timeout=${caps.foregroundTimeout}s`);
+  for (const l of strategyText(conductor, caps).split("\n")) out.push(`  ${l}`);
+
+  let host: string;
+  try { host = detectHost(cfg); } catch (e) { host = (e as Error).message; }
+  out.push(m(`Identity/event transport: ${host}`, `Transporte de identidade/evento: ${host}`));
+  out.push(`  HERDR_PANE_ID=${process.env.HERDR_PANE_ID ?? "-"} TMUX=${process.env.TMUX ? "set" : "-"} ` +
+    `HERDR_ENV=${process.env.HERDR_ENV ?? "-"} ORQ_CONDUCTOR_ID=${process.env.ORQ_CONDUCTOR_ID ?? "-"}`);
+
+  out.push(m("Support levels — worker / conductor launch / unattended continuation (per configured harness)",
+    "Níveis de suporte — worker / início como conductor / continuação sem intervenção (por harness configurado)"));
+  for (const agent of configuredHarnesses(cfg)) {
+    let worker: string;
+    try { agentDef(cfg, agent); worker = missingBinary(cfg, agent) ? m("binary missing", "binário ausente") : "ok"; }
+    catch { worker = m("no agent definition (agents.<agent>.run)", "sem definição de agente (agents.<agent>.run)"); }
+    const hasLaunch = Boolean(CONDUCTORS[agent] || getPath(cfg, `agents.${agent}.conductor.run`));
+    const launch = !hasLaunch ? m("no launch template (agents.<agent>.conductor.run)", "sem modelo de início (agents.<agent>.conductor.run)")
+      : missingBinary(cfg, agent) ? m("binary missing", "binário ausente") : "ok";
+    const unattended = strategy(capabilities(agent, cfg, process.env));
+    out.push(`  ${agentDisplayName(cfg, agent)} (${agent}): worker=${worker} conductor-launch=${launch} unattended=${unattended}`);
+  }
+
+  out.push(m("Unsupported capabilities", "Capacidades não suportadas"));
+  const remedies: string[] = [];
+  if (s === "manual") remedies.push(m(
+    `  ${conductor} can neither wake up on a background task nor hold a foreground wait: after dispatching it must tell the user it will not continue by itself. ` +
+    `If you have verified real support in this harness, override agents.${conductor}.conductor.capabilities.foreground_wait (docs/conductor-continuation.md).`,
+    `  o ${conductor} não consegue nem acordar numa tarefa em background nem manter uma espera em foreground: depois de despachar, ele precisa avisar que não vai continuar sozinho. ` +
+    `Se você verificou suporte real nesse harness, sobrescreva agents.${conductor}.conductor.capabilities.foreground_wait (docs/conductor-continuation.md).`));
+  else if (s === "foreground-loop") remedies.push(m(
+    `  ${conductor} is not woken up when a background task finishes (resume_on_completion); it stays in an active \`orq wait --timeout\` loop instead of ending its turn. ` +
+    `If you have verified real support in this harness, override agents.${conductor}.conductor.capabilities.resume_on_completion (docs/conductor-continuation.md).`,
+    `  o ${conductor} não é acordado quando uma tarefa em background termina (resume_on_completion); ele fica num loop ativo de \`orq wait --timeout\` em vez de encerrar o turno. ` +
+    `Se você verificou suporte real nesse harness, sobrescreva agents.${conductor}.conductor.capabilities.resume_on_completion (docs/conductor-continuation.md).`));
+  if (!caps.promptDelivery && host !== "herdr") remedies.push(m(
+    `  nothing outside the harness can type a prompt into ${conductor}'s session here (not herdr): the user resumes it by messaging it directly once a wait has returned.`,
+    `  nada fora do harness consegue digitar um prompt na sessão do ${conductor} aqui (não é herdr): o usuário o retoma enviando uma mensagem diretamente assim que uma espera retornar.`));
+  if (host === "plain") remedies.push(m(
+    `  terminal transport is plain (no herdr or tmux detected): child agents run fully in the background with output only in <state dir>/agents/<run>.log, not in their own tab/window. Install herdr or run inside tmux for one tab/window per child.`,
+    `  o transporte de terminal é plain (sem herdr ou tmux detectado): os agentes filhos rodam totalmente em background, com saída só em <diretório de estado>/agents/<run>.log, sem aba/janela própria. Instale o herdr ou rode dentro do tmux para ter uma aba/janela por filho.`));
+  out.push(...(remedies.length ? remedies : [m("  none — every capability this conductor needs is covered", "  nenhuma — toda capacidade que esse conductor precisa está coberta")]));
+
+  return out;
+}
+
 /** Prepare a workspace with the selected harness's discoverable instruction entry points. */
 function workspace(dir: string, conductor?: string): void {
   let c = conductor;
@@ -181,7 +286,7 @@ Painel: orq board · cota: orq quota · autocompletar: orq completion <shell>`))
 
 export async function setup(argv: string[]): Promise<number> {
   let preset: Answers["preset"], answers: string | undefined, doWrite = false, ws: string | undefined, conductor: string | undefined;
-  let install = false;
+  let install = false, doCheck = false, checkWs = process.cwd();
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--detect") { console.log(JSON.stringify(detect())); return 0; }
@@ -189,10 +294,13 @@ export async function setup(argv: string[]): Promise<number> {
     else if (a === "--answers") answers = argv[++i];
     else if (a === "--write") doWrite = true;
     else if (a === "--install") install = true;
+    else if (a === "--check") doCheck = true;
     else if (a === "--workspace" && argv[i + 1]) ws = argv[++i];
     else if (a === "--conductor" && argv[i + 1]) conductor = argv[++i];
+    else if (a === "-w" && argv[i + 1]) checkWs = argv[++i];
     else { console.error(USAGE); return 2; }
   }
+  if (doCheck) { for (const l of check(checkWs)) console.log(l); return 0; }
   if (install || ws) {
     if (install) { env(); skills(); }
     if (ws) workspace(ws, conductor);
