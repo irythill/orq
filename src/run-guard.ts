@@ -19,7 +19,11 @@ export interface Meter {
   tree?: string; progressAt: number; ids: string[];
 }
 
-export interface Verdict { warn: string[]; stop?: { reason: "budget" | "loop"; why: string } }
+export interface Verdict {
+  warn: string[];
+  /** `fields` is only set for a loop stop: what looped, as [key, value] pairs for the .done line (reason=loop ...). */
+  stop?: { reason: "budget" | "loop"; why: string; fields?: [string, string | number][] };
+}
 
 const EDIT_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit", "edit", "write", "patch", "multiedit"]);
 const SHELL_TOOLS = new Set(["Bash", "bash", "shell"]);
@@ -137,16 +141,25 @@ export function judge(m: Meter, b: Budget, warned: Set<string>, write: boolean):
   }
   if (b.same_file_edits > 0) {
     const [f, n] = Object.entries(m.edits).sort((x, y) => y[1] - x[1])[0] ?? ["", 0];
-    if (n >= b.same_file_edits) return { warn, stop: { reason: "loop", why: `${f} edited ${n} times` } };
+    if (n >= b.same_file_edits) return { warn, stop: { reason: "loop", why: `${f} edited ${n} times`, fields: [["file", f], ["edits", n]] } };
   }
   if (b.same_command > 0) {
     const [c, n] = Object.entries(m.cmds).sort((x, y) => y[1] - x[1])[0] ?? ["", 0];
-    if (n >= b.same_command) return { warn, stop: { reason: "loop", why: `\`${c.slice(0, 80)}\` run ${n} times with no edit between` } };
+    if (n >= b.same_command) {
+      const cmd = c.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80);
+      return { warn, stop: { reason: "loop", why: `\`${c.slice(0, 80)}\` run ${n} times with no edit between`, fields: [["cmd", cmd], ["count", n]] } };
+    }
   }
-  if (b.same_error > 0 && m.errRun >= b.same_error)
-    return { warn, stop: { reason: "loop", why: `the same tool error ${m.errRun} times in a row: ${m.err!.slice(0, 120)}` } };
-  if (write && b.no_progress_turns > 0 && m.tree !== undefined && m.turns - m.progressAt >= b.no_progress_turns)
-    return { warn, stop: { reason: "loop", why: `${m.turns - m.progressAt} turns with no change in the worktree` } };
+  if (b.same_error > 0 && m.errRun >= b.same_error) {
+    const err = m.err!.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120);
+    return {
+      warn, stop: { reason: "loop", why: `the same tool error ${m.errRun} times in a row: ${m.err!.slice(0, 120)}`, fields: [["error", err], ["count", m.errRun]] },
+    };
+  }
+  if (write && b.no_progress_turns > 0 && m.tree !== undefined && m.turns - m.progressAt >= b.no_progress_turns) {
+    const turns = m.turns - m.progressAt;
+    return { warn, stop: { reason: "loop", why: `${turns} turns with no change in the worktree`, fields: [["turns", turns]] } };
+  }
   return { warn };
 }
 

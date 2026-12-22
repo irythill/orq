@@ -133,6 +133,19 @@ export function doneStatus(line: string): string | undefined {
   return st === "ok" && killedRc(rc === undefined ? undefined : Number(rc)) ? "killed" : st;
 }
 
+/** "key=value" for a whitespace-delimited `.done` line; percent-encodes the value only when it has whitespace. */
+export function doneField(key: string, value: string | number): string {
+  const v = String(value);
+  return `${key}=${/\s/.test(v) ? encodeURIComponent(v) : v}`;
+}
+
+/** Decodes a value a `.done` line carries as `key=<value>` (plain or percent-encoded), for display. */
+export function readDoneField(line: string, key: string): string | undefined {
+  const v = new RegExp(`(?:^|\\s)${key}=(\\S+)`).exec(line)?.[1];
+  if (v === undefined) return undefined;
+  try { return decodeURIComponent(v); } catch { return v; }
+}
+
 /** Encode denied commands for a whitespace-delimited `.done` key=value field. */
 export function encodeDeniedCommands(commands: string[]): string {
   return encodeURIComponent(JSON.stringify(commands));
