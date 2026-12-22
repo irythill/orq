@@ -121,6 +121,11 @@ export const commitMessage = (answer: string, fallback: string) =>
 export const useThrowaway = (def: Pick<AgentDef, "throwaway">, ro: boolean, resume: boolean, inGit: boolean) =>
   Boolean(def.throwaway && ro && !resume && inGit);
 
+/** Screen read-only Claude avoids plan approval by disabling every tool that can mutate files or run shell commands. */
+export function modeFor(ro: boolean, screen: boolean, agent: string, readonlyMode: string, writeMode: string): string {
+  return ro && screen && agent === "claude" ? "--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash" : ro ? readonlyMode : writeMode;
+}
+
 // ChatGPT apps are account connectors (mail, drive...): outside what a child may reach, like a disabled MCP server.
 const CODEX_MCP = "{codex_mcp} --disable apps";
 /**
