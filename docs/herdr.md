@@ -43,6 +43,10 @@ Inside herdr:
 3. Close the old conductor's space (`prefix Shift+K`). A Claude child only resumes (`-R`) on the same account; on
    another, dispatch a new one.
 
+Interactive Claude screens trust the registered workspace and orq-managed worktrees in the selected account's
+`.claude.json`. A `-T -R` follow-up moved to another account starts a fresh screen session from its
+`.orquestra/<ID>/` context; headless follow-ups keep copying the Claude transcript between accounts.
+
 **Shortcuts** (`prefix ?` shows them all):
 | Action | Key |
 |---|---|

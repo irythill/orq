@@ -3,7 +3,7 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -17,7 +17,8 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -29,6 +30,7 @@ import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName a
 import { createDashServer, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
+import { recordDepsLock } from "./deps-check.js";
 
 process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -39,6 +41,47 @@ test("agent display names fall back to IDs and remain separate from IDs", () => 
   assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
   assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
   assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
+
+test("Claude screen trust seeds only owned workspace/worktree paths and preserves account config", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-claude-trust-")), account = join(root, "account"), ws = join(root, "workspace");
+  try {
+    const worktree = join(ws, ".worktrees", "GH-1"), foreign = join(root, "elsewhere");
+    mkdirSync(account, { recursive: true });
+    writeFileSync(join(account, ".claude.json"), JSON.stringify({ other: { keep: true }, projects: { [ws]: { setting: 7 } } }));
+    seedClaudeTrust(account, [...ownedClaudePaths(ws, worktree), ...ownedClaudePaths(ws, foreign)]);
+    const config = JSON.parse(readFileSync(join(account, ".claude.json"), "utf8"));
+    assert.deepEqual(config.other, { keep: true });
+    assert.deepEqual(config.projects[ws], { setting: 7, hasTrustDialogAccepted: true });
+    assert.deepEqual(config.projects[worktree], { hasTrustDialogAccepted: true });
+    assert.equal(config.projects[foreign], undefined);
+    const bad = join(root, "bad"); mkdirSync(bad); writeFileSync(join(bad, ".claude.json"), "{broken");
+    const warnings: string[] = [];
+    seedClaudeTrust(bad, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(bad, ".claude.json"), "utf8"), "{broken");
+    assert.equal(warnings.length, 1);
+    const odd = join(root, "odd"); mkdirSync(odd); writeFileSync(join(odd, ".claude.json"), '{"projects":[]}');
+    seedClaudeTrust(odd, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(odd, ".claude.json"), "utf8"), '{"projects":[]}');
+    assert.equal(warnings.length, 2);
+    const empty = join(root, "empty");
+    seedClaudeTrust(empty, [ws]);
+    assert.deepEqual(JSON.parse(readFileSync(join(empty, ".claude.json"), "utf8")), { projects: { [ws]: { hasTrustDialogAccepted: true } } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Claude read-only screen disables write tools without changing headless plan mode", () => {
+  assert.equal(modeFor(true, true, "claude", "--permission-mode plan", "--permission-mode auto"),
+    "--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash");
+  assert.equal(modeFor(true, false, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode plan");
+  assert.equal(modeFor(false, true, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode auto");
+});
+
+test("Claude cross-account -R starts a fresh screen session and keeps headless resume", () => {
+  assert.equal(freshScreenResume(true, "personal", "work"), true);
+  assert.equal(freshScreenResume(false, "personal", "work"), false);
+  assert.equal(freshScreenResume(true, "work", "work"), false);
+  assert.equal(freshScreenResume(true, undefined, "work"), false);
 });
 
 test("agent child title keeps the task title by default and sanitizes a configured label", () => {
@@ -7023,4 +7066,133 @@ test("enabled: orq agent off/on writes the personal config and validates names",
   assert.match(readFileSync(f, "utf8"), /\[agents\.codex\.accounts\.c1\]\nenabled = false/);
   assert.match(run("agent", "on", "codex").stdout, /codex on/);
   assert.match(readFileSync(f, "utf8"), /enabled = true/);
+});
+
+test("deps-check: records a lockfile hash at link time and flags a worktree whose own lockfile drifted", async () => {
+  const { recordDepsLock, depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(main, "package-lock.json"), '{"v":1}');
+  recordDepsLock(main);
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  // the worktree's own lockfile still matches what was just installed: no mismatch.
+  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
+  assert.equal(depsMismatch(wt), undefined);
+  // the worktree's lockfile moved on (a local edit, or a base that moved without node_modules catching up).
+  writeFileSync(join(wt, "package-lock.json"), '{"v":2}');
+  const mismatch = depsMismatch(wt);
+  assert.equal(mismatch?.file, "package-lock.json");
+  assert.match(mismatch!.message, /package-lock\.json in .*doesn't match what's installed in .*its linked node_modules/);
+  assert.match(mismatch!.message, /orq deps -r/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: a marker that parses to non-object JSON (null, a number, an array) refuses instead of throwing", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
+  for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
+    writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
+    const mismatch = depsMismatch(wt);
+    assert.equal(mismatch?.file, "package-lock.json", malformed);
+    assert.match(mismatch!.message, /package-lock\.json/, malformed);
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_modules", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(join(wt, "node_modules"), { recursive: true }); // a real install, not a link
+  assert.equal(depsMismatch(wt), undefined, "unlinked node_modules");
+  rmSync(join(wt, "node_modules"), { recursive: true, force: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: without a marker, falls back to npm's own install metadata — and refuses rather than passing silently when that isn't usable either", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
+  writeFileSync(join(main, "package-lock.json"), lock);
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  // no orq-deps marker (an install from before this check existed), but npm's own node_modules/.package-lock.json
+  // agrees with the worktree's lockfile: pass.
+  writeFileSync(join(main, "node_modules", ".package-lock.json"), lock);
+  assert.equal(depsMismatch(wt), undefined, "npm install metadata matches");
+  // the worktree's lockfile moved on from what npm actually installed: refuse.
+  writeFileSync(join(wt, "package-lock.json"), JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "2.0.0" } } }));
+  const drifted = depsMismatch(wt);
+  assert.equal(drifted?.file, "package-lock.json");
+  assert.match(drifted!.message, /doesn't match what's installed/);
+  // back in sync, but neither a marker nor npm's own install metadata exists any more: refuse, not pass silently.
+  rmSync(join(main, "node_modules", ".package-lock.json"));
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  const unverifiable = depsMismatch(wt);
+  assert.equal(unverifiable?.file, "package-lock.json");
+  assert.match(unverifiable!.message, /can't verify/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("agent: refuses a write run into a worktree whose linked deps don't match its lockfile, with an override flag",
+  { skip: process.platform === "win32" }, () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const main = join(root, "mainrepo"), wt = join(root, "worktree");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(main, "package-lock.json"), '{"v":1}');
+  recordDepsLock(main);
+  writeFileSync(join(wt, "package-lock.json"), '{"v":2}'); // the worktree's own lockfile drifted from what's installed
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  writeFileSync(join(root, "p.md"), "work\n");
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => { console.log("session id: s1"); console.log("done"); });\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, stdin: true, session: { from_log: "session id: (\\S+)" }, mem_max: "off",
+  } } }));
+  const O1 = join(root, ".orquestra", "GH-1", "impl");
+  const refused = run("agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O1, "--", join(root, "p.md"));
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.match(refused.stderr, /package-lock\.json/);
+  assert.match(refused.stderr, /orq deps -r/);
+  assert.equal(existsSync(`${O1}.job.json`), false, "nothing started");
+  // the main checkout's own lockfile is reported, never touched or reverted.
+  assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
+
+  const ignored = run("agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O1, "--deps-mismatch", "ignore", "--", join(root, "p.md"));
+  assert.equal(ignored.status, 0, ignored.stderr);
+  assert.equal(run("wait", "--timeout", "60", O1).status, 0);
+
+  // --deps-mismatch install gives the worktree its own node_modules instead of the link, leaving the main checkout alone.
+  const O2 = join(root, ".orquestra", "GH-1", "impl2");
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\nmkdir -p node_modules\ntouch node_modules/installed-by-fake-npm\n`, { mode: 0o755 });
+  const envWithFakeNpm = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+  // wt already has a finished write session (s1, above): a second write run on it needs --fresh for a new front.
+  const installed = spawnSync(process.execPath,
+    [CLI, "agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O2, "--deps-mismatch", "install", "--fresh", "second scenario", "--", join(root, "p.md")],
+    { env: envWithFakeNpm, cwd: root, encoding: "utf8" });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(run("wait", "--timeout", "60", O2).status, 0);
+  assert.equal(realpathSync(join(wt, "node_modules")), join(wt, "node_modules"), "no longer linked to the main repo");
+  assert.ok(existsSync(join(wt, "node_modules", "installed-by-fake-npm")));
+  assert.ok(existsSync(join(main, "node_modules")), "main checkout untouched");
+  assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
 });

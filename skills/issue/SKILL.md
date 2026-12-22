@@ -189,6 +189,10 @@ Exit 3 = stale deps and `$R` dirty or not on `$BASE` → **ask the user**. If an
 same repo, the command waits its turn (never install by hand).
 In the child's prompt: "node_modules is shared (link): don't run install/add; if you need a new dependency, stop and
 tell me".
+`orq agent` itself refuses a write dispatch (`-r` excluded) when `$WT`'s own lockfile doesn't match what `orq deps`
+last installed in `$R` (exit 3, names the lockfile and the fix). Re-run `orq deps` to refresh the link, pass
+`--deps-mismatch ignore` to dispatch anyway, or `--deps-mismatch install` to give `$WT` its own install instead of
+the link — `$R` is never touched either way.
 **Dispatch** (no MCP; memory cap; writes in automatic mode — that is why implementation only happens in a worktree):
 Use the first line when a classifier is configured and you want a suggestion. For a manual pick, save the output of
 `orq pick impl --level <level>` to the same `.pick` file before dispatching.
