@@ -3,8 +3,11 @@
 ## What `orq setup` does
 
 `orq setup` shows what it found (git, terminal, how memory is capped, keyring, your shell), links orq's skills into
-`~/.claude/skills/` and each account folder in `claude-accounts` (a junction on Windows; never over a folder of
-yours), asks about your agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml` on Windows)
+each configured agent's own documented skills folder (Claude: `~/.claude/skills/` and each account folder in
+`claude-accounts`; Codex: `~/.agents/skills/`; OpenCode: `~/.config/opencode/skills/`; a junction on Windows; never
+over a folder of yours) — a harness with no documented skills folder (including any custom/unknown agent) gets a
+generic fallback instead of a guessed path, and `~/.claude` is only written when Claude is among the configured
+agents or conductor — asks about your agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml` on Windows)
 and prepares the folder that groups your repos for the conductor: the map `ORQ.md`, the launch instructions, and the
 `/issue` playbook in the chosen conductor's format (`CLAUDE.md` for Claude, `AGENTS.md` otherwise). It leaves the
 workspace root tidy: `.orquestra/` and `.worktrees/` are created only when first needed. It scans direct child folders for Git repos, fills the repo table with

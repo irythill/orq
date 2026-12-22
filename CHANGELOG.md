@@ -14,6 +14,11 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
   tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
   waits for the verify.
+- `orq setup --install` is harness-aware: it links orq's skills into each configured agent's own documented skills
+  folder (Claude: `~/.claude/skills` and each account; Codex: `~/.agents/skills`; OpenCode:
+  `~/.config/opencode/skills`) instead of always writing Claude's. `~/.claude` is only touched when Claude is among
+  the configured agents or conductor. A harness with no documented skills folder (including any custom/unknown
+  agent) gets a generic-fallback notice instead of a guessed path. (#124)
 
 ### Fixed
 - Claude screens pre-accept trust only for their registered workspace or orq-managed worktree. Read-only Claude screens no longer stop for plan approval, and cross-account `-T -R` starts a fresh session from `.orquestra/<ID>/` instead of prompting for an account; headless resume behavior is unchanged. (#348)
