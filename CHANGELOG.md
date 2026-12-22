@@ -5,6 +5,11 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- `orq setup` migrating a legacy `CLAUDE.md` into `ORQ.md` now also fills the repository table with detected repos
+  (adding a `## Repositories` section if the legacy file had none), instead of skipping that step on the migration
+  path. (#294)
+
 ### Added
 - `orq setup --check [-w <folder>]`: read-only setup diagnostics. Writes nothing and starts no agent; reports the
   selected conductor, which instruction files that harness discovers and how, native skill install state per

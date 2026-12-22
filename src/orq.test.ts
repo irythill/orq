@@ -4309,6 +4309,37 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
 });
 
+test("setup: migrating a legacy map without a repo table adds one listing detected repos", () => {
+  const { root, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "CLAUDE.md"), "# My repos\n\nSome handwritten notes.\n");
+  const repo = join(ws, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  const r = run("setup", "--workspace", ws, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  const map = readFileSync(join(ws, "ORQ.md"), "utf8");
+  assert.match(map, /# My repos\n\nSome handwritten notes\.\n/);
+  assert.match(map, /## Repositories\n\n\| Folder \| What it is.*\n\|---.*\n\| `api` \|/);
+});
+
+test("setup: migrating a legacy map with a repo table appends only the repos missing from it", () => {
+  const { root, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "CLAUDE.md"),
+    "# My repos\n\n| Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |\n|---|---|---|---|---|---|---|\n| `web` | — | Node.js | `web` | `main` | — | — |\n\n## Notes\n");
+  const repo = join(ws, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  const r = run("setup", "--workspace", ws, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  const map = readFileSync(join(ws, "ORQ.md"), "utf8");
+  assert.match(map, /\| `web` \|/);
+  assert.match(map, /\| `api` \|/);
+  assert.match(map, /## Notes\n/);
+  assert.equal((map.match(/## Repositories/g) ?? []).length, 0); // no legacy section header to duplicate
+});
+
 test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
   const { root, env, run } = sandbox(), bin = join(root, "bin");
   mkdirSync(bin);
