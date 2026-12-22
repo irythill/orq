@@ -146,6 +146,16 @@ export function readDoneField(line: string, key: string): string | undefined {
   try { return decodeURIComponent(v); } catch { return v; }
 }
 
+/** Decodes a reason=loop line's file/cmd/error field back to plain text, for display (e.g. in a DONE notice). */
+export function readableLoopFields(line: string): string {
+  let out = line;
+  for (const key of ["file", "cmd", "error"]) {
+    const v = readDoneField(out, key);
+    if (v !== undefined) out = out.replace(new RegExp(`(^|\\s)${key}=\\S+`), (_, pre: string) => `${pre}${key}=${v}`);
+  }
+  return out;
+}
+
 /** Encode denied commands for a whitespace-delimited `.done` key=value field. */
 export function encodeDeniedCommands(commands: string[]): string {
   return encodeURIComponent(JSON.stringify(commands));

@@ -3320,6 +3320,15 @@ test("doneField/readDoneField: a plain token is left as is, a value with whitesp
   assert.equal(readDoneField(line, "missing"), undefined);
 });
 
+test("readableLoopFields: decodes a loop stop's file/cmd/error back to plain text, leaves other fields alone", async () => {
+  const { doneField, readableLoopFields } = await import("./process.js");
+  const line = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes at=x agent=agy`;
+  assert.equal(readableLoopFields(line), "status=fail rc=3 reason=loop cmd=npm run lint --fix count=4 dirty=yes at=x agent=agy");
+  const fileLine = `status=fail rc=3 reason=loop ${doneField("file", "/w/src/order.service.ts")} edits=6 dirty=no`;
+  assert.equal(readableLoopFields(fileLine), "status=fail rc=3 reason=loop file=/w/src/order.service.ts edits=6 dirty=no"); // unencoded: no-op
+  assert.equal(readableLoopFields("status=fail rc=3 reason=budget"), "status=fail rc=3 reason=budget"); // no loop fields: no-op
+});
+
 test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
   const { herdrDoneLine } = await import("./commands/agent.js");
   const { encodeDeniedCommands } = await import("./process.js");
@@ -3330,6 +3339,44 @@ test("agent: herdr completion and notice popup show decoded denials without stor
   const line = herdrDoneLine("impl", fields, "/x.out.md");
   assert.equal(line, `[HERDR-AGENT DONE] impl ${summary} answer: /x.out.md`);
   assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
+});
+
+test("agent: herdr completion of a loop stop shows the offending command and dirty flag decoded", async () => {
+  const { herdrDoneLine } = await import("./commands/agent.js");
+  const { doneField } = await import("./process.js");
+  const fields = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes`;
+  const line = herdrDoneLine("impl", `${fields} at=2026-11-28T00:00:00.000Z agent=agy`, "/x.out.md");
+  assert.equal(line, `[HERDR-AGENT DONE] impl ${fields} answer: /x.out.md`);
+});
+
+test("agent: a loop stop's herdr notice carries the same decoded loop fields as .done", async () => {
+  const { guardStopped } = await import("./commands/agent.js");
+  const { readLog, logFile } = await import("./notice.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-loopstop-"));
+  const st = mkdtempSync(join(tmpdir(), "orq-n-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    const O = join(root, "impl-x");
+    const job = {
+      agent: "fake", title: "impl-x", repo: root, dir: join(root, "w"), prefix: O, prompt: "", argv: [],
+      env: {}, unset: [], stdin: false, format: "claude", answer: "", parent: "w1:p9", host: "plain",
+      unit: "u1", mode: "off", throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+    } as unknown as Parameters<typeof guardStopped>[0];
+    guardStopped(job, {
+      reason: "loop", why: "`npm run lint --fix` run 4 times with no edit between",
+      fields: [["cmd", "npm run lint --fix"], ["count", 4]],
+    });
+    const done = readFileSync(`${O}.done`, "utf8");
+    assert.match(done, /\bcmd=npm%20run%20lint%20--fix\b/); // whitespace: percent-encoded on the .done line itself
+    assert.match(done, /\bdirty=no\b/); // "w" does not even exist: no uncommitted changes to report
+    const [n] = readLog(logFile());
+    assert.equal(n.ev, "notice");
+    // the herdr notice decodes cmd back to plain text, and carries the loop fields the old code dropped entirely
+    assert.equal(n.line, `[HERDR-AGENT DONE] impl-x status=fail rc=3 reason=loop cmd=npm run lint --fix count=4 dirty=no answer: ${O}.out.md`);
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Antigravity implementer allowlist omits unscoped filesystem commands", () => {
@@ -6987,6 +7034,7 @@ setInterval(() => {}, 1000);\n`);
   assert.equal(r.status, 0, r.stderr);
   const w = run("wait", "--timeout", "60", O);
   assert.equal(w.status, 1, w.stdout + w.stderr);
+  assert.match(w.stdout, /^\[ORQ AGENT DONE\] loop status=fail rc=3 reason=loop file=\/w\/src\/order\.service\.ts edits=6 dirty=no /m); // same loop detail in the DONE line itself
   const done = readFileSync(`${O}.done`, "utf8");
   assert.match(done, /^status=fail rc=3 reason=loop /);
   assert.match(done, /\bfile=\/w\/src\/order\.service\.ts edits=6\b/); // what looped, straight on the .done line
