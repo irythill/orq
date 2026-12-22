@@ -225,7 +225,8 @@ Pass `--level` alongside `--classify` to choose the level yourself and still rec
   `--permission-mode plan`; the others: throwaway worktree, no editing).
 
 ## 4b. Tests (yours, not the child's)
-Child with `status=ok` → run the tests related to the diff, in their own tab, one at a time on the machine (queue):
+Child with `status=ok` → run the tests related to the diff, in their own tab, one at a time on the machine (queue),
+and dispatch the cross review (step 5) right away, without waiting for the tests:
 `orq verify -w $WS -r <repo> -d $WT -b <BASE> -o $O/verify-<repo> -g <group>` → `$O/verify-<repo>.txt` with
 **new failures** and pre-existing ones: if any test fails, it runs the same test files on an updated
 `origin/<BASE>` (whatever fails there is pre-existing). You get the done line (`[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]`) `verify ... new=N`.
@@ -233,8 +234,9 @@ Any runner works: the repo's test command is `[repos.<repo>] test` in `.orq/work
 bun, node, pytest, go — or a command), else detected from `package.json`; `unsupported runner` → ask the user for it
 instead of running tests by hand. `split=none` (a command with no report): `status=fail` counts as new failures — read
 `$O/verify-<repo>.log` for them.
-`new>0` → follow-up with the failing tests, no review: write `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and add
-`--reason verify` to the `-R` call of step 6. `new=0` → review. A follow-up that only unblocks the child (files it
+`new=0` → the round waits only on the review. `new>0` → wait for the review(s) of this round too, then send one
+follow-up: with no blockers, only the failing tests in `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and `--reason verify`
+in the `-R` call of step 6; with blockers, the failing tests go into `$O/fix-<n>.md` with the blockers (a review round). A follow-up that only unblocks the child (files it
 couldn't fetch without network, a missing tool) uses `--reason unblock`. A fix round for findings from a reviewer outside
 the `orq pick review` cycle (a review tool the user runs, a review bot on the PR) goes in `$O/external-fix-<n>.md` with
 `--reason external`. Only review rounds (the default `--reason review`) count towards `policy.max_rounds`.
@@ -243,9 +245,10 @@ the `orq pick review` cycle (a review tool the user runs, a review bot on the PR
 branch (separate `fix:`/`test:` commit naming the issue). Never close, move to In Review or call a PR done while
 something is red, new or old, and never widen a baseline or allowlist to silence it. Only if the fix is large or
 outside the issue's domain: ask the user first (then it ships as its own PR, not as a note).
-**Mandatory order every round (impl and each fix): child `ok` → verify → review.** Never dispatch the review (or an
-"early" fix) while this round's verify is pending, even if it is queued behind another verify: wait for
-the `... verify ...` done line (end your turn or keep looping, per your waiting strategy).
+**Every round (impl and each fix): child `ok` → verify and review together.** Never dispatch a fix while this
+round's verify or review is pending, even if the verify is queued behind another one: wait for both done lines (end
+your turn or keep looping, per your waiting strategy). Exception: with `[policy.review] design = "suggest"` and a repo
+that has `[repos.<repo>] design`, the review needs `$O/verify-<repo>.design.txt`, so dispatch it after the verify.
 
 ## 5. Cross review
 ```bash
@@ -256,13 +259,11 @@ DESIGN_REPORT=()
 if [ -s "$O/verify-<repo>.design.txt" ]; then DESIGN_REPORT=(-i "$O/verify-<repo>.design.txt"); fi
 orq agent $(cat $O/review-<repo>.pick) -b $BASE \
   -g <group> -t "<ID> review <repo>" -d $WT -o $O/review-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
-  -i $O/verify-<repo>.txt \
   "${DESIGN_REPORT[@]}" \
   -- $O/review-<repo>.md
 if [ -s $O/review2-<repo>.pick ]; then
   orq agent $(cat $O/review2-<repo>.pick) -b $BASE \
     -g <group> -t "<ID> review2 <repo>" -d $WT -o $O/review2-<repo> -r -i $O/impl-<repo>.md -i $O/impl-<repo>.out.md \
-    -i $O/verify-<repo>.txt \
     "${DESIGN_REPORT[@]}" \
     -- $O/review-<repo>.md
 fi
@@ -271,8 +272,8 @@ fi
 exists. One live review per reviewer prefix per repo per issue: `orq agent` allows `review-<repo>*` and
 `review2-<repo>*` to run together, but refuses two live prefixes of the same reviewer — wait for that prefix with
 `orq wait`. The review prompt works for any reviewer and says
-"the diff is attached; for context, open files with your file-reading tool; don't run lint, tsc or tests (the results
-are in the attached verify)". A headless review that ends with no verdict is redone by `orq agent` itself with another
+"the diff is attached; for context, open files with your file-reading tool; don't run lint, tsc or tests (the conductor runs
+the tests separately)". A headless review that ends with no verdict is redone by `orq agent` itself with another
 reviewer on the same prefix (a `[HERDR-AGENT RETRY]` line tells you; no action: keep waiting for that prefix, the failed
 try stays in `<prefix>.try<n>.out.md`). If the DONE line still says `status=fail` and no verdict (`reason=empty|no-review|no-verdict|agent-error|interrupted` in `.done`, or a
 `jetski: ... permission` line), that is not a rejection: run `orq pick review ... --exclude-agent <it>` (every agent that failed) and redo it.
@@ -297,7 +298,7 @@ When `[policy.review] design = "suggest"`, add the following block to the review
 > abstraction, or `[design:remove]` when proposing to inline/delete one; include `file:line` and the smallest change that
 > addresses it. You may suggest inlining/deleting a layer. Design findings never block approval or open a fix round.
 
-For a round review, attach the current verify report if it exists and include the same rubric block. A design suggestion
+For a round review, include the same rubric block (and the design report, under the same exception as step 4b). A design suggestion
 may be promoted with `orq rounds <ID> --severity <review-prefix> <item> blocker` only when the conductor decides it
 must block; preserve the `[design]` marker in `fix-<n>.md` so its extra round can be measured.
 
@@ -344,7 +345,7 @@ them in your answer; don't refactor, rename or reformat code unrelated to the it
 each blocker add or adjust a test that fails without the fix, when the code is testable (say so when it isn't); if an
 item is wrong or conflicts with a criterion, don't fix it: say why"; and it ends with "update the `## Decisions`
 section of your final answer for the whole branch". **Before dispatching the fix:** `git -C $WT rev-parse HEAD > $O/round-<n>.sha`.
-Then a new `orq verify` (4b) and the **round review** (step 5 with these changes):
+Then a new `orq verify` (4b) together with the **round review** (step 5 with these changes):
 - Only the reviewer(s) that rejected review the delta, as `review-<repo>-<n>` and/or `review2-<repo>-<n>`, each reusing
   its own `.pick`. Only if that reviewer is over quota, blocked or fails with no verdict → a new `orq pick review`
   (saved to that reviewer's `.pick`).

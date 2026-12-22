@@ -5,6 +5,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Changed
+- `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
+  saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
+  tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
+  waits for the verify.
+
 ## [0.34.2] — 2026-12-21
 
 ### Fixed
