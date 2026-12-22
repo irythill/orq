@@ -8,6 +8,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ### Added
 - `orq agent` refuses a write dispatch into a worktree whose linked `node_modules` doesn't match its own lockfile, naming the lockfile and the fix; `--deps-mismatch ignore` dispatches anyway, `--deps-mismatch install` gives the worktree its own install instead, leaving the main checkout untouched. `orq deps` now records the lockfile hash it links against. (#347)
 
+### Changed
+- `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
+  saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
+  tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
+  waits for the verify.
+
 ### Fixed
 - Claude screens pre-accept trust only for their registered workspace or orq-managed worktree. Read-only Claude screens no longer stop for plan approval, and cross-account `-T -R` starts a fresh session from `.orquestra/<ID>/` instead of prompting for an account; headless resume behavior is unchanged. (#348)
 
