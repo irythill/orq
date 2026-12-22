@@ -31,7 +31,9 @@ conductor outside herdr.
   session, and the answer says why. `quota`: the account hit the pick limits; re-pick and continue with
   `-c <other account> -R <session>`. `budget` (turns, tokens or context past `[policy.budget]`) or `loop` (the same file
   edited, command run or error hit again and again, or no change in the worktree): not a fix round. Look at the
-  worktree, then give a narrower task or a fresh agent with a summary of what was done; repeating the same prompt with
+  worktree (save the uncommitted change as `$O/fix-<n>-wip.diff` before anything touches it) and the prompt it ran on:
+  a same-file loop usually means the prompt left a design choice open, so decide it first. Then give a narrower task or
+  a fresh agent with a summary of what was done and the decided direction; repeating the same prompt with
   `-R` repeats the loop. A `[ORQ AGENT WARN] <title> ...` line is a soft limit while the child keeps going: no action
   needed, just weigh it at the end (on `-T`, "failed by itself ... resuming its session" means orq already typed a
   "continue" into the child's screen: keep waiting). `refs-missing=N` on a done line (files the answer names that don't exist) and
@@ -348,7 +350,13 @@ items at their cause, not only the line quoted: `git grep` the branch for the sa
 them in your answer; don't refactor, rename or reformat code unrelated to the items; for
 each blocker add or adjust a test that fails without the fix, when the code is testable (say so when it isn't); if an
 item is wrong or conflicts with a criterion, don't fix it: say why"; and it ends with "update the `## Decisions`
-section of your final answer for the whole branch". **Before dispatching the fix:** `git -C $WT rev-parse HEAD > $O/round-<n>.sha`.
+section of your final answer for the whole branch". **No open design choice in a fix:** when an item can be closed in
+more than one way (two strategies, "X or Y, whichever is simpler", "choose and justify"), pick one yourself before
+dispatching and write it as the direction, or ask the user when it changes behavior they would notice; a fix left to
+choose between designs rewrites the same file over and over until the loop guard stops it. When two fixes in a row
+patched the same mechanism and each review found a new hole in it, it is a design problem, not a list of items: decide
+the rules of that mechanism as a whole, then send them as a fresh fix (`--fresh "redesign"`, same pick, `fix-<n>.md`
+opening with a summary of the branch and the decided design) instead of another `-R`. **Before dispatching the fix:** `git -C $WT rev-parse HEAD > $O/round-<n>.sha`.
 Then a new `orq verify` (4b) together with the **round review** (step 5 with these changes):
 - Only the reviewer(s) that rejected review the delta, as `review-<repo>-<n>` and/or `review2-<repo>-<n>`, each reusing
   its own `.pick`. Only if that reviewer is over quota, blocked or fails with no verdict → a new `orq pick review`
@@ -370,7 +378,7 @@ an external reviewer's finding follows the review bots rule and uses `--reason e
 comment (or create an issue for a follow-up). If it is a security or personal-data leak, stop and ask the user (fix in this branch
 or follow-up) instead of dispatching. `orq rounds <ID>` warns `fresh` when two fix rounds brought new heavy findings:
 the branch is too big — split, don't keep reviewing it whole. **Maximum: `orq config get policy.max_rounds` rounds** — `orq agent -R` refuses the next one (exit 4) and counts per session, so a renamed prefix doesn't reset it; on exit 4 read `orq config get policy.on_max_rounds`. **`ask`** (default): stop and tell the user. With their OK run `orq rounds <ID> --diagnose` (a cheap independent agent, advisory: read its `RECOMMENDATION` and tell the user), then `-F` (refused without a diagnosis newer than the last fix/review; `-F -F` skips that, only if the user says so). **`diagnose`**: run `orq rounds <ID> --diagnose` without asking, say the recommendation in one line and act on it:
-`continue` → the next fix with `-F`; `refix` → the next fix with `-F`, its `fix-<n>.md` opening with the diagnosis's `INSTRUCTION:` line;
+`continue` → the next fix with `-F`; `refix` → the next fix with `-F`, its `fix-<n>.md` opening with the diagnosis's `INSTRUCTION:` line (if that line still leaves a choice between designs, decide it first, as above; when it asks to unify or redesign a mechanism, send it `--fresh "redesign"`);
 `change-reviewer` → a new `orq pick review --exclude-agent <the rejecting reviewer>` reviews the whole branch (step 5, not a round review), then a fix with `-F` if it still finds blockers;
 `approve` → no round: the open items go to the comment as suggestions or follow-ups, and close (step 7);
 `change-implementer`, `split`, `ask-user`, or `orq agent` refusing again (`policy.max_rounds_hard` reached) → stop and tell the user. Over it → `orq pick impl

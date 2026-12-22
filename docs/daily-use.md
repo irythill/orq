@@ -10,7 +10,9 @@
 - **Fix rounds converge.** A fix continues the implementer's session on the same model (`orq pick fix --same`, effort
   one level up), fixes only the listed blockers with a test each, and the next review, by the same reviewer, checks
   those blockers and the fix's own diff instead of starting over. The implementer ends with a `## Decisions` section, so
-  a deliberate choice doesn't come back as a blocker.
+  a deliberate choice doesn't come back as a blocker. A fix never leaves a design choice open: the conductor picks the
+  direction first, and when patches to one mechanism keep opening new holes it decides that mechanism's rules as a
+  whole and sends them as a fresh fix (`--fresh "redesign"`).
 - **Keep one session per worktree.** A finished write session blocks a new write prefix; continue it with `-R <session>`.
   Start another front only when the scope changes, using `--fresh "<reason>"` so `orq rounds` can show why it began.
 - **Nobody picks an agent by gut feeling.** `orq pick` decides from data: what each agent delivered in the history,
