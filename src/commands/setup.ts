@@ -131,10 +131,16 @@ function env(): void {
 }
 
 /** Links orq's skills into every configured harness's own documented folder (src/skill-support.ts); a harness with
- *  none gets a one-line notice instead — front b wires it up with AGENTS.md instructions. */
+ *  none gets a one-line notice instead — front b wires it up with AGENTS.md instructions. A config that fails to
+ *  load installs nothing (never silently falls back to Claude): which harness is actually configured is exactly
+ *  what's unknown then. */
 function skills(): void {
-  let cfg: Obj = {};
-  try { cfg = loadConfig().cfg; } catch { /* a broken config is reported by orq config */ }
+  let cfg: Obj;
+  try { cfg = loadConfig().cfg; } catch (e) {
+    console.log(m(`Skills: config failed to load (${(e as Error).message}) — run \`orq config\` to see why; nothing installed`,
+      `Skills: falha ao carregar o config (${(e as Error).message}) — rode \`orq config\` para ver por quê; nada instalado`));
+    return;
+  }
   for (const agent of configuredHarnesses(cfg)) {
     const roots = skillRoots(agent);
     const name = agentDisplayName(cfg, agent);

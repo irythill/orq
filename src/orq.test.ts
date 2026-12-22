@@ -4116,6 +4116,22 @@ test("setup --install: a harness with no documented skills folder gets the gener
   assert.equal(existsSync(join(home, ".config", "opencode")), false);
 });
 
+test("setup --install: a config that fails to load installs nothing, never falls back to Claude", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), ws = join(root, "ws");
+  mkdirSync(cfgDir, { recursive: true });
+  // The personal config picks Codex; a broken *workspace* config (found by searching up from cwd) still fails the
+  // whole load, so which harness is actually configured is unknown — this must not default to installing Claude.
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), "[ui\n");
+  const r = spawnSync(process.execPath, [CLI, "setup", "--install"], { env, cwd: ws, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills: config failed to load/);
+  assert.doesNotMatch(r.stdout, /Skills for/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  assert.equal(existsSync(join(home, ".agents")), false);
+});
+
 test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
   const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
   mkdirSync(claude); mkdirSync(codex);
