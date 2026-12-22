@@ -3308,6 +3308,18 @@ test("denied commands round-trip through .done and stay parse-safe in wait and n
     `status=ok denied: ${command}; git status`);
 });
 
+test("doneField/readDoneField: a plain token is left as is, a value with whitespace is percent-encoded and round-trips", async () => {
+  const { doneField, readDoneField } = await import("./process.js");
+  assert.equal(doneField("edits", 6), "edits=6");
+  assert.equal(doneField("file", "/w/src/order.service.ts"), "file=/w/src/order.service.ts");
+  const cmd = doneField("cmd", "npm run lint --fix");
+  assert.doesNotMatch(cmd, /\s/);
+  const line = `status=fail rc=3 reason=loop ${cmd} count=4 at=x agent=agy`;
+  assert.equal(readDoneField(line, "cmd"), "npm run lint --fix");
+  assert.equal(readDoneField(line, "count"), "4");
+  assert.equal(readDoneField(line, "missing"), undefined);
+});
+
 test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
   const { herdrDoneLine } = await import("./commands/agent.js");
   const { encodeDeniedCommands } = await import("./process.js");
@@ -3318,6 +3330,45 @@ test("agent: herdr completion and notice popup show decoded denials without stor
   const line = herdrDoneLine("impl", fields, "/x.out.md");
   assert.equal(line, `[HERDR-AGENT DONE] impl ${summary} answer: /x.out.md`);
   assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
+});
+
+test("agent: herdr completion of a loop stop keeps the offending command percent-encoded (spaces must not break key=value)", async () => {
+  const { herdrDoneLine } = await import("./commands/agent.js");
+  const { doneField } = await import("./process.js");
+  const fields = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes`;
+  const line = herdrDoneLine("impl", `${fields} at=2026-11-28T00:00:00.000Z agent=agy`, "/x.out.md");
+  assert.equal(line, `[HERDR-AGENT DONE] impl ${fields} answer: /x.out.md`);
+  assert.match(line, /\bcmd=npm%20run%20lint%20--fix\b/); // not decoded: a raw space in the notice would break key=value parsing
+});
+
+test("agent: a loop stop's herdr notice carries the same (still percent-encoded) loop fields as .done", async () => {
+  const { guardStopped } = await import("./commands/agent.js");
+  const { readLog, logFile } = await import("./notice.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-loopstop-"));
+  const st = mkdtempSync(join(tmpdir(), "orq-n-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    const O = join(root, "impl-x");
+    const job = {
+      agent: "fake", title: "impl-x", repo: root, dir: join(root, "w"), prefix: O, prompt: "", argv: [],
+      env: {}, unset: [], stdin: false, format: "claude", answer: "", parent: "w1:p9", host: "plain",
+      unit: "u1", mode: "off", throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+    } as unknown as Parameters<typeof guardStopped>[0];
+    guardStopped(job, {
+      reason: "loop", why: "`npm run lint --fix` run 4 times with no edit between",
+      fields: [["cmd", "npm run lint --fix"], ["count", 4]],
+    });
+    const done = readFileSync(`${O}.done`, "utf8");
+    assert.match(done, /\bcmd=npm%20run%20lint%20--fix\b/); // whitespace: percent-encoded on the .done line itself
+    assert.match(done, /\bdirty=no\b/); // "w" does not even exist: no uncommitted changes to report
+    const [n] = readLog(logFile());
+    assert.equal(n.ev, "notice");
+    // the herdr notice carries the same percent-encoded cmd field .done has, and the loop fields the old code dropped entirely
+    assert.equal(n.line, `[HERDR-AGENT DONE] impl-x status=fail rc=3 reason=loop cmd=npm%20run%20lint%20--fix count=4 dirty=no answer: ${O}.out.md`);
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Antigravity implementer allowlist omits unscoped filesystem commands", () => {
@@ -6861,7 +6912,8 @@ test("run guard: the same file edited N times is a loop (fixture transcript)", a
   const mt = await meterOf("same-file.jsonl");
   assert.equal(mt.turns, 7);
   assert.equal(mt.edits["/w/src/order.service.ts"], 6);
-  assert.deepEqual(judge(mt, guardBudget({ same_file_edits: 6 }), new Set(), true).stop, { reason: "loop", why: "/w/src/order.service.ts edited 6 times" });
+  assert.deepEqual(judge(mt, guardBudget({ same_file_edits: 6 }), new Set(), true).stop,
+    { reason: "loop", why: "/w/src/order.service.ts edited 6 times", fields: [["file", "/w/src/order.service.ts"], ["edits", 6]] });
   assert.equal(judge(mt, guardBudget({ same_file_edits: 7 }), new Set(), true).stop, undefined);
   assert.equal(judge(mt, guardBudget(), new Set(), true).stop, undefined); // 0 = off
 });
@@ -6870,7 +6922,9 @@ test("run guard: a command repeated with no edit between is a loop; an edit star
   const { judge } = await import("./run-guard.js");
   const mt = await meterOf("same-command.jsonl");
   assert.equal(mt.cmds["npm run lint"], 4); // 3 before the edit are not counted
-  assert.match(judge(mt, guardBudget({ same_command: 4 }), new Set(), true).stop!.why, /`npm run lint` run 4 times/);
+  const stop = judge(mt, guardBudget({ same_command: 4 }), new Set(), true).stop!;
+  assert.match(stop.why, /`npm run lint` run 4 times/);
+  assert.deepEqual(stop.fields, [["cmd", "npm run lint"], ["count", 4]]);
   assert.equal(judge(mt, guardBudget({ same_command: 5 }), new Set(), true).stop, undefined);
 });
 
@@ -6878,7 +6932,10 @@ test("run guard: the same tool error in a row is a loop, even when its line numb
   const { judge } = await import("./run-guard.js");
   const mt = await meterOf("same-error.jsonl");
   assert.equal(mt.errRun, 5);
-  assert.match(judge(mt, guardBudget({ same_error: 5 }), new Set(), true).stop!.why, /5 times in a row: src\/a\.ts\(#,#\): error TS#/);
+  const stop = judge(mt, guardBudget({ same_error: 5 }), new Set(), true).stop!;
+  assert.match(stop.why, /5 times in a row: src\/a\.ts\(#,#\): error TS#/);
+  assert.equal(stop.fields![1][0], "count");
+  assert.equal(stop.fields![1][1], 5);
   const { feed } = await import("./run-guard.js");
   feed(mt, JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", is_error: true, content: "other error" }] } }));
   assert.equal(mt.errRun, 1);
@@ -6913,7 +6970,9 @@ test("run guard: no change in the worktree for N turns is a loop on write runs o
   progress(mt, "tree-a");
   mt.turns = 10; progress(mt, "tree-a");
   const b = guardBudget({ no_progress_turns: 10 });
-  assert.match(judge(mt, b, new Set(), true).stop!.why, /10 turns with no change/);
+  const stop = judge(mt, b, new Set(), true).stop!;
+  assert.match(stop.why, /10 turns with no change/);
+  assert.deepEqual(stop.fields, [["turns", 10]]);
   assert.equal(judge(mt, b, new Set(), false).stop, undefined);
   progress(mt, "tree-b");
   assert.equal(judge(mt, b, new Set(), true).stop, undefined);
@@ -6967,7 +7026,11 @@ setInterval(() => {}, 1000);\n`);
   assert.equal(r.status, 0, r.stderr);
   const w = run("wait", "--timeout", "60", O);
   assert.equal(w.status, 1, w.stdout + w.stderr);
-  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=loop /);
+  assert.match(w.stdout, /^\[ORQ AGENT DONE\] loop status=fail rc=3 reason=loop file=\/w\/src\/order\.service\.ts edits=6 dirty=no /m); // same loop detail in the DONE line itself
+  const done = readFileSync(`${O}.done`, "utf8");
+  assert.match(done, /^status=fail rc=3 reason=loop /);
+  assert.match(done, /\bfile=\/w\/src\/order\.service\.ts edits=6\b/); // what looped, straight on the .done line
+  assert.match(done, /\bdirty=no\b/); // "w" is not a git repo: no uncommitted changes to report
   assert.match(readFileSync(`${O}.out.md`, "utf8"), /stopped by orq: reason=loop \(\/w\/src\/order\.service\.ts edited 6 times\); readings: turns=7/);
   assert.match(readFileSync(`${O}.guard`, "utf8"), /stop reason=loop/);
   assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 7);

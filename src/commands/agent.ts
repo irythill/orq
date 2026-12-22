@@ -24,7 +24,7 @@ import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
-import { encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
@@ -987,10 +987,10 @@ function orqCommit(dir: string, msg: string): string {
 const GUARD_MS = () => Math.max(30, Number(process.env.ORQ_QUOTA_GUARD_S ?? 180)) * 1000;
 
 /** Why orq stopped a run: the account's quota (quota guard) or the run's own budget or a loop (run guard). */
-interface Stop { reason: "quota" | "budget" | "loop"; why: string }
+interface Stop { reason: "quota" | "budget" | "loop"; why: string; fields?: [string, string | number][] }
 
 /** Answer and .done of a run orq stopped: the work stays in the worktree and the session, and the answer says how to go on. */
-function guardStopped(j: Job, s: Stop, meter?: Meter): void {
+export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const O = j.prefix, g = j.quotaGuard;
   const sid = existsSync(`${O}.id`) ? readFileSync(`${O}.id`, "utf8").trim() : j.session ?? "";
   const kept = `The work so far stays in the worktree${sid ? ` and in session ${sid}` : ""}.`;
@@ -1002,8 +1002,11 @@ function guardStopped(j: Job, s: Stop, meter?: Meter): void {
       `instructions with -R usually repeats the same loop. Limits: [policy.budget] (see ${O}.guard).\n`;
   writeFileSync(`${O}.out.md`, text);
   const acct = s.reason === "quota" && g ? ` account=${g.account}` : "";
-  writeAtomic(`${O}.done`, `status=fail rc=3 reason=${s.reason}${acct}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=3 reason=${s.reason}${acct} answer: ${O}.out.md`);
+  const loopFields = (s.fields ?? []).map(([k, v]) => ` ${doneField(k, v)}`).join("");
+  const dirty = s.reason === "loop" ? ` dirty=${existsSync(j.dir) && git(j.dir, "status", "--porcelain") ? "yes" : "no"}` : "";
+  const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
+  writeAtomic(`${O}.done`, `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
+  if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`));
 }
 
 const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 1000;

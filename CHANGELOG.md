@@ -7,6 +7,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ### Added
 - `orq agent` refuses a write dispatch into a worktree whose linked `node_modules` doesn't match its own lockfile, naming the lockfile and the fix; `--deps-mismatch ignore` dispatches anyway, `--deps-mismatch install` gives the worktree its own install instead, leaving the main checkout untouched. `orq deps` now records the lockfile hash it links against. (#347)
+- A run guard loop stop (`reason=loop`) now names what looped on the `.done` line, and on the `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]` notice: `file=<path> edits=<n>` for a repeated edit, `cmd=<command> count=<n>` for a repeated command, `error=<message> count=<n>` for a repeated tool error, `turns=<n>` for no progress — plus `dirty=yes|no` for whether the worktree still has uncommitted changes at the cut. (#362)
 
 ### Changed
 - `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
