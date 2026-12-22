@@ -121,7 +121,8 @@ Other agents get no readings (nothing is guessed), and a reading the stream does
 A `reason=loop` stop also adds `dirty=yes|no`: whether the worktree still has uncommitted changes at the cut. `cmd`
 and `error` are single-line, truncated, and percent-encoded if they contain whitespace (same `key=value` rule as the
 rest of `.done`); decode with `readDoneField` rather than a bare regex. The `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]`
-line shows the same fields decoded back to plain text.
+line carries the same fields as written, still percent-encoded — a raw space there would break the line's own
+`key=value` parsing just as it would in `.done`.
 | an answer naming repo files that don't exist | always | `refs-missing=N` in `.done` and the done line |
 | an answer saying the tests pass while `orq verify` fails on the same commit | always | `claimed-pass=<prefix>` in the verify's `.done`, its report and the done line |
 

@@ -3320,15 +3320,6 @@ test("doneField/readDoneField: a plain token is left as is, a value with whitesp
   assert.equal(readDoneField(line, "missing"), undefined);
 });
 
-test("readableLoopFields: decodes a loop stop's file/cmd/error back to plain text, leaves other fields alone", async () => {
-  const { doneField, readableLoopFields } = await import("./process.js");
-  const line = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes at=x agent=agy`;
-  assert.equal(readableLoopFields(line), "status=fail rc=3 reason=loop cmd=npm run lint --fix count=4 dirty=yes at=x agent=agy");
-  const fileLine = `status=fail rc=3 reason=loop ${doneField("file", "/w/src/order.service.ts")} edits=6 dirty=no`;
-  assert.equal(readableLoopFields(fileLine), "status=fail rc=3 reason=loop file=/w/src/order.service.ts edits=6 dirty=no"); // unencoded: no-op
-  assert.equal(readableLoopFields("status=fail rc=3 reason=budget"), "status=fail rc=3 reason=budget"); // no loop fields: no-op
-});
-
 test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
   const { herdrDoneLine } = await import("./commands/agent.js");
   const { encodeDeniedCommands } = await import("./process.js");
@@ -3341,15 +3332,16 @@ test("agent: herdr completion and notice popup show decoded denials without stor
   assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
 });
 
-test("agent: herdr completion of a loop stop shows the offending command and dirty flag decoded", async () => {
+test("agent: herdr completion of a loop stop keeps the offending command percent-encoded (spaces must not break key=value)", async () => {
   const { herdrDoneLine } = await import("./commands/agent.js");
   const { doneField } = await import("./process.js");
   const fields = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes`;
   const line = herdrDoneLine("impl", `${fields} at=2026-11-28T00:00:00.000Z agent=agy`, "/x.out.md");
   assert.equal(line, `[HERDR-AGENT DONE] impl ${fields} answer: /x.out.md`);
+  assert.match(line, /\bcmd=npm%20run%20lint%20--fix\b/); // not decoded: a raw space in the notice would break key=value parsing
 });
 
-test("agent: a loop stop's herdr notice carries the same decoded loop fields as .done", async () => {
+test("agent: a loop stop's herdr notice carries the same (still percent-encoded) loop fields as .done", async () => {
   const { guardStopped } = await import("./commands/agent.js");
   const { readLog, logFile } = await import("./notice.js");
   const root = mkdtempSync(join(tmpdir(), "orq-loopstop-"));
@@ -3371,8 +3363,8 @@ test("agent: a loop stop's herdr notice carries the same decoded loop fields as 
     assert.match(done, /\bdirty=no\b/); // "w" does not even exist: no uncommitted changes to report
     const [n] = readLog(logFile());
     assert.equal(n.ev, "notice");
-    // the herdr notice decodes cmd back to plain text, and carries the loop fields the old code dropped entirely
-    assert.equal(n.line, `[HERDR-AGENT DONE] impl-x status=fail rc=3 reason=loop cmd=npm run lint --fix count=4 dirty=no answer: ${O}.out.md`);
+    // the herdr notice carries the same percent-encoded cmd field .done has, and the loop fields the old code dropped entirely
+    assert.equal(n.line, `[HERDR-AGENT DONE] impl-x status=fail rc=3 reason=loop cmd=npm%20run%20lint%20--fix count=4 dirty=no answer: ${O}.out.md`);
   } finally {
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
     rmSync(root, { recursive: true, force: true });

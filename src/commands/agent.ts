@@ -24,7 +24,7 @@ import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, readableLoopFields, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
@@ -699,7 +699,7 @@ function guardFlags(j: Job, missing: number): string {
 /** Format a herdr completion notice with readable denials, omitting the stored timestamp and agent fields. */
 export function herdrDoneLine(title: string, fields: string, answer: string): string {
   const summary = fields.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
-  return `[HERDR-AGENT DONE] ${title} ${readableLoopFields(readableDeniedField(summary))} answer: ${answer}`;
+  return `[HERDR-AGENT DONE] ${title} ${readableDeniedField(summary)} answer: ${answer}`;
 }
 
 /** End of a turn on the agent's screen: answer, session and .done from the agent's own hook payload. Never fails the agent. */
