@@ -7089,8 +7089,8 @@ test("deps-check: records a lockfile hash at link time and flags a worktree whos
   rmSync(root, { recursive: true, force: true });
 });
 
-test("deps-check: nothing to flag with no lockfile, a real (unlinked) node_modules, or no recorded marker yet", async () => {
-  const { recordDepsLock, depsMismatch } = await import("./deps-check.js");
+test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_modules", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
   const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
@@ -7099,11 +7099,34 @@ test("deps-check: nothing to flag with no lockfile, a real (unlinked) node_modul
   rmSync(join(wt, "node_modules"), { recursive: true, force: true });
   symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
   assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
-  writeFileSync(join(main, "package-lock.json"), '{"v":1}');
-  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
-  assert.equal(depsMismatch(wt), undefined, "no marker recorded yet: nothing to compare against");
-  recordDepsLock(main);
-  assert.equal(depsMismatch(wt), undefined, "matches right after recording");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: without a marker, falls back to npm's own install metadata — and refuses rather than passing silently when that isn't usable either", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
+  writeFileSync(join(main, "package-lock.json"), lock);
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  // no orq-deps marker (an install from before this check existed), but npm's own node_modules/.package-lock.json
+  // agrees with the worktree's lockfile: pass.
+  writeFileSync(join(main, "node_modules", ".package-lock.json"), lock);
+  assert.equal(depsMismatch(wt), undefined, "npm install metadata matches");
+  // the worktree's lockfile moved on from what npm actually installed: refuse.
+  writeFileSync(join(wt, "package-lock.json"), JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "2.0.0" } } }));
+  const drifted = depsMismatch(wt);
+  assert.equal(drifted?.file, "package-lock.json");
+  assert.match(drifted!.message, /doesn't match what's installed/);
+  // back in sync, but neither a marker nor npm's own install metadata exists any more: refuse, not pass silently.
+  rmSync(join(main, "node_modules", ".package-lock.json"));
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  const unverifiable = depsMismatch(wt);
+  assert.equal(unverifiable?.file, "package-lock.json");
+  assert.match(unverifiable!.message, /can't verify/);
   rmSync(root, { recursive: true, force: true });
 });
 
