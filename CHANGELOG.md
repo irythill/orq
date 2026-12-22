@@ -5,6 +5,11 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+
+- The deps-mismatch install test no longer fails on macOS, where the temp dir sits behind the `/var` → `/private/var`
+  symlink: it checks that the worktree's `node_modules` is not a link instead of comparing resolved paths.
+
 ## [0.35.0] — 2026-12-22
 
 ### Fixed

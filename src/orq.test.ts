@@ -3,7 +3,7 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
@@ -7479,7 +7479,7 @@ test("agent: refuses a write run into a worktree whose linked deps don't match i
     { env: envWithFakeNpm, cwd: root, encoding: "utf8" });
   assert.equal(installed.status, 0, installed.stderr);
   assert.equal(run("wait", "--timeout", "60", O2).status, 0);
-  assert.equal(realpathSync(join(wt, "node_modules")), join(wt, "node_modules"), "no longer linked to the main repo");
+  assert.equal(lstatSync(join(wt, "node_modules")).isSymbolicLink(), false, "no longer linked to the main repo");
   assert.ok(existsSync(join(wt, "node_modules", "installed-by-fake-npm")));
   assert.ok(existsSync(join(main, "node_modules")), "main checkout untouched");
   assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
