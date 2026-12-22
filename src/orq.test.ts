@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULTS, merge } from "./config.js";
+import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
@@ -4198,6 +4198,53 @@ test("setup --install: a harness without native skills gets no guessed install p
   assert.equal(existsSync(join(home, ".claude")), false);
   assert.equal(existsSync(join(home, ".agents")), false);
   assert.equal(existsSync(join(home, ".config", "opencode")), false);
+});
+
+test("setup --check: read-only diagnostics name the right files/state and remediation, and write nothing (#124)", () => {
+  for (const agent of ["claude", "codex", "opencode", "custom"]) {
+    const { root, env, run } = sandbox(), cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), ws = join(root, "ws");
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    // `noop` has no agents.noop.run at all (not a built-in, no override): exercises the "no agent definition" and
+    // "no conductor launch template" remediation regardless of what CLIs happen to be on the machine running this test.
+    const cfg: Obj = agent === "custom"
+      ? { agents: { custom: { run: "custom exec {prompt}" }, noop: {} }, roles: { conductor: { agent: "custom" } } }
+      : { agents: { [agent]: {}, noop: {} }, roles: { conductor: { agent } } };
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify(cfg));
+    const before = new Set(readdirSync(root, { recursive: true } as unknown as undefined));
+
+    const r = run("setup", "--check", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`Conductor: ${agent}`));
+    assert.match(r.stdout, /missing .*\.orquestra-conductor\.md \(loaded directly by `orq conductor`\)/);
+    if (agent === "codex" || agent === "opencode") assert.match(r.stdout, new RegExp(`missing .*AGENTS\\.md \\(${agent}'s native AGENTS\\.md discovery`));
+    else if (agent === "claude") assert.match(r.stdout, /missing .*CLAUDE\.md \(Claude Code's native CLAUDE\.md discovery/);
+    else assert.match(r.stdout, /custom has no documented native discovery file/);
+    if (agent === "custom") assert.match(r.stdout, /custom: generic fallback — no documented skill folder/);
+    else {
+      for (const skill of ["issue", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
+      // a missing/stale native skill must come with a concrete remedy, not just the bare state.
+      assert.match(r.stdout, new RegExp(`${agent}: missing or stale native skills — run \`orq setup --install\``));
+    }
+    assert.match(r.stdout, agent === "claude" ? /Continuation strategy: background-task/ : /Continuation strategy: foreground-loop/);
+    assert.match(r.stdout, /Identity\/event transport: (plain|herdr|tmux)/);
+    assert.match(r.stdout, /Support levels/);
+    assert.match(r.stdout, agent === "custom"
+      ? /custom \(custom\): worker=binary missing conductor-launch=no launch template \(agents\.<agent>\.conductor\.run\) unattended=foreground-loop/
+      : new RegExp(`${agent} \\(${agent}\\): worker=(?:ok|binary missing) conductor-launch=(?:ok|binary missing) unattended=`));
+    assert.match(r.stdout, /noop \(noop\): worker=no agent definition \(agents\.<agent>\.run\) conductor-launch=no launch template \(agents\.<agent>\.conductor\.run\) unattended=/);
+    assert.match(r.stdout, /Unsupported capabilities/);
+    // every reported gap in worker/conductor-launch support gets a concrete remedy, not just the bare state.
+    assert.match(r.stdout, /noop: no agent definition — add agents\.noop\.run to the config \(docs\/configuration\.md\)/);
+    assert.match(r.stdout, /noop: no conductor launch template — add agents\.noop\.conductor\.run to the config/);
+    if (agent === "custom") {
+      assert.match(r.stdout, /custom: its CLI is not on PATH — install it, or fix the command in agents\.custom\.run\./);
+      assert.match(r.stdout, /custom: no conductor launch template — add agents\.custom\.conductor\.run to the config/);
+    }
+
+    const after = new Set(readdirSync(root, { recursive: true } as unknown as undefined));
+    assert.deepEqual(after, before); // --check writes nothing, not even .orquestra-conductor.md or ORQ.md
+  }
 });
 
 test("setup --install: a config that fails to load installs nothing, never falls back to Claude", () => {

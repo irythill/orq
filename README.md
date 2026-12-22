@@ -58,6 +58,8 @@ workspace (the folder that groups your repos). It detects direct child Git repos
 uses the built-in file tracker by default. To start its first issue, run `orq issue new "First task"`, then
 `orq conductor`, then enter `/issue <ID>` with the printed ID. Re-running setup keeps your map and only adds newly
 detected repos. Inside Claude Code, **`/orq-setup`** does the same as a conversation.
+`orq setup --check` reports the same setup read-only (conductor, instruction files, skills, continuation strategy,
+remediation for anything unsupported) — it writes nothing and starts no agent.
 Shell completion, memory caps and Linux extras: [docs/install.md](docs/install.md).
 
 ## Quick start

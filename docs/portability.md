@@ -105,7 +105,11 @@ embedded section when it is missing or unsupported. Claude Code gets slash skill
 their native skill names. The generated entry points do not ask other harnesses to use slash commands. `orq conductor`
 loads this file directly, and Codex/OpenCode also get a marked pointer block in `AGENTS.md`; custom text outside the
 block is preserved. Re-runs refresh stale generated content, and wait/resume instructions come from the harness
-capabilities in `src/harness.ts`.
+capabilities in `src/harness.ts`. `orq setup --check` reports all of this read-only — it writes nothing and starts no
+agent — and keeps three levels of per-harness support distinct: **worker** (can run as implementer/reviewer),
+**conductor launch** (can open as the conductor), and **unattended continuation** (can resume itself afterward). A
+harness can have any one without the others, e.g. a CLI that implements fine but has no verified wake-up stays on the
+foreground loop as conductor.
 
 ### Shell and TerminalHost — adapt to where the user is
 - **Shell**: orq is a Node binary, so it runs the same in every shell (npm creates the right shim per OS). Per shell:
