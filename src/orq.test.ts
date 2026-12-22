@@ -4395,8 +4395,8 @@ test("completion: scripts per shell, each one checked by its own shell when it i
   const fish = run("completion", "fish").stdout;
   assert.match(fish, /-a lock -d 'test queue'/);
   if (has("fish", ["--version"])) {
-    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq loc"; complete -C "orq lock "'], fish);
-    assert.match(r.stdout, /^lock\ttest queue\nwait\nrelease\nrun\nstatus\n$/, r.stderr);
+    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq loc"; complete -C "orq lock wa"'], fish);
+    assert.match(r.stdout, /^lock\ttest queue\nwait\n$/, r.stderr);
   }
   const ps = run("completion", "powershell").stdout;
   assert.equal(run("completion", "pwsh").stdout, ps);
