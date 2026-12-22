@@ -16,7 +16,7 @@ import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
 import { skillSupport } from "./skill-support.js";
 import { detectHost } from "./terminal.js";
-import { appendMissingRepos, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
+import { appendMissingRepos, appendRepoSection, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
 
 export const PKG = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = join(PKG, "skills");
@@ -90,11 +90,17 @@ export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = b
   mkdirSync(ws, { recursive: true });
   const repos = detectWorkspaceRepos(ws);
   if (!existsSync(map)) {
-    const t = existsSync(legacy) ? readFileSync(legacy, "utf8") :
-      fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
-    writeAtomic(map, t);
-    out.push(m(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`,
-      `  criado ${map}${repos.length ? ` — detectei ${repos.length} repos` : ""}`));
+    if (existsSync(legacy)) {
+      const migrated = appendRepoSection(readFileSync(legacy, "utf8"), repos);
+      writeAtomic(map, migrated.contents);
+      out.push(m(`  created ${map} — migrated from ${legacy}${migrated.added.length ? `; added repos: ${migrated.added.join(", ")}` : ""}`,
+        `  criado ${map} — migrado de ${legacy}${migrated.added.length ? `; repos adicionados: ${migrated.added.join(", ")}` : ""}`));
+    } else {
+      const t = fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
+      writeAtomic(map, t);
+      out.push(m(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`,
+        `  criado ${map}${repos.length ? ` — detectei ${repos.length} repos` : ""}`));
+    }
   } else {
     const current = readFileSync(map, "utf8"), result = appendMissingRepos(current, repos);
     if (result.added.length) writeAtomic(map, result.contents);

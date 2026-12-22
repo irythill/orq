@@ -63,8 +63,10 @@ tested conductor; the old `orq conductor <Claude account> <model>` syntax still 
 have the same name, use `--agent <name>` to select the agent explicitly. The `herdr-conductor` wrapper keeps opening Claude.
 Codex conductors keep `workspace-write` and approval prompts, with orq's state/config and repository Git metadata writable; network access is enabled for orchestration commands. In a plain terminal, child processes inherit Codex's sandbox; herdr and tmux start children outside the Codex process.
 
-`ORQ.md` holds the workspace map. Setup preserves an existing `CLAUDE.md`, copying it into `ORQ.md` on migration;
-otherwise it creates a marked `CLAUDE.md` pointer. `.orquestra-conductor.md` is the prompt loaded by `orq conductor`:
+`ORQ.md` holds the workspace map. Setup preserves an existing `CLAUDE.md`, copying it into `ORQ.md` on migration and
+adding detected repos to its repository table (or a new `## Repositories` section, if it had none) without touching
+the rest of the content; otherwise it creates a marked `CLAUDE.md` pointer. `.orquestra-conductor.md` is the prompt
+loaded by `orq conductor`:
 it references installed native issue, status and setup skills, or embeds the missing workflows. Codex and OpenCode get
 a marked pointer in `AGENTS.md`; text outside the block is preserved. Re-runs refresh stale owned files and blocks.
 Edit `ORQ.md` after migration. Wait/resume instructions come from the selected harness capabilities. With no
