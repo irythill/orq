@@ -5,6 +5,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- Claude screens pre-accept trust only for their registered workspace or orq-managed worktree. Read-only Claude screens no longer stop for plan approval, and cross-account `-T -R` starts a fresh session from `.orquestra/<ID>/` instead of prompting for an account; headless resume behavior is unchanged. (#348)
+
 ## [0.34.2] — 2026-12-21
 
 ### Fixed

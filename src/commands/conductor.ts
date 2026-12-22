@@ -5,8 +5,10 @@
 // instructions file. The session is named conductor-<workspace folder>:<herdr label or ORQ_CONDUCTOR_ID> (see sessionName).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { claudeAccounts } from "../accounts.js";
+import { seedClaudeTrust } from "../claude-trust.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { m } from "../i18n.js";
@@ -170,6 +172,7 @@ export async function conductor(argv: string[]): Promise<number> {
   try { command = launch(cfg, a, ws, file, name); }
   catch (e) { console.error((e as Error).message); return 1; }
   const { env } = command;
+  if (command.agent === "claude") seedClaudeTrust(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), [ws]);
   if (!command.argv.length || !onPath(command.argv[0])) { console.error(`orq conductor: executable not found: ${command.argv[0] ?? "(empty template)"}`); return 1; }
   await instructions([command.agent === "claude" ? "claude" : "agents", "-w", ws, "--conductor", command.agent]);
 

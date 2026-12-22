@@ -59,6 +59,10 @@ is configured, it fails or times out, or its answer is invalid, the pick prints 
 without `--classify` and emits a short warning on stderr. When a suggestion is parsed, the returned arguments carry
 the suggestion and the final pick level into `.job.json` as metadata. Review picks also pass `--level` to the agent as usual.
 
+Claude read-only children (`-r`) use plan permission mode when headless. On an interactive screen (`-T`), or when
+screens are enabled by machine configuration, they use non-prompting permissions with edit, write, notebook, and shell
+tools denied, so a finished review does not wait for plan approval.
+
 ## Under-classification
 
 `orq stats` flags an implementation front (one `impl-<front>` session, same grouping as `orq rounds`) as under-classified

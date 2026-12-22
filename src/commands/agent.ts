@@ -10,9 +10,10 @@ import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js"
 import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
+import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "../claude-trust.js";
 import { m } from "../i18n.js";
 import { decodeLevelSuggestion, levelJobFields, type PickClassification } from "../classifier.js";
 import { alive } from "../lock.js";
@@ -316,6 +317,21 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
     writeFileSync(`${O}.prompt.md`, text); P = `${O}.prompt.md`;
   }
+  if (tui && a === "claude" && acc && resume) {
+    const requestedSession = resume as string;
+    const accounts = claudeAccounts(), target = accounts.find((candidate) => candidate.name === acc);
+    const hasSession = (configDir: string) => { const transcript = claudeTranscript(configDir, requestedSession); return Boolean(transcript && existsSync(transcript)); };
+    const source = target && !hasSession(target.dir) ? accounts.find((candidate) => candidate.name !== acc && hasSession(candidate.dir)) : undefined;
+    if (source && freshScreenResume(tui, source.name, acc)) {
+      const old = resume;
+      resume = "";
+      const workspace = cfg._workspace as string | undefined;
+      const context = workspace ? join(resolve(workspace), ".orquestra", basename(dirname(O))) : ".orquestra/<ID>/";
+      writeFileSync(P, `${readFileSync(P, "utf8")}\n\nThe requested session ${old} belongs to Claude account ${source.name}, so this is a fresh session on account ${acc}. Continue the work from ${context}; inspect its current files and status first.\n`);
+      console.log(m(`[orq agent] session ${old} belongs to account ${source.name}; starting a fresh screen session on ${acc} from ${context}`,
+        `[orq agent] a sessão ${old} pertence à conta ${source.name}; iniciando uma nova sessão de tela em ${acc} a partir de ${context}`));
+    }
+  }
   // -T -R with the screen still open: the follow-up is typed into it (its runner, and .pid, carry on). Open = the agent
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
@@ -370,7 +386,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     hook_cmd: hook.map(shq).join(" "), hook_json: JSON.stringify(hook),
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
   };
-  vars.mode = expandTemplate((ro ? def.readonly : def.write) || "", vars);
+  const agentMode = modeFor(ro, tui, a, def.readonly || "", typeof def.write === "string" ? def.write : "");
+  vars.mode = expandTemplate(agentMode, vars);
   vars.net = net && def.net ? expandTemplate(def.net, vars) : [];
   const cmd = expandTemplate(tpl, vars);
   for (const [placeholder, args] of [["__ORQ_CODEX_MCP__", mcpOverrides.codex], ["__ORQ_COPILOT_MCP__", mcpOverrides.copilot]] as const) {
@@ -393,8 +410,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     const ac = claudeAccounts().find((x) => x.name === acc);
     if (!ac) { console.error(m(`account '${acc}' does not exist`, `a conta '${acc}' não existe`)); return 2; }
     env.CLAUDE_CONFIG_DIR = ac.dir;
-    // -R on another account (e.g. after a quota stop): bring the session over, or Claude won't find it.
-    if (resume) {
+    // Headless Claude can carry a session between accounts; interactive Claude starts fresh above.
+    if (resume && !tui) {
       const from = carrySession(claudeAccounts(), acc, resume);
       if (from) console.log(m(`[orq agent] session ${resume} copied from account ${from} to ${acc}`, `[orq agent] sessão ${resume} copiada da conta ${from} para ${acc}`));
     }
@@ -402,6 +419,10 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     // headroom orq pick used to choose this account (agents.<a>.headroom, else the conductor's own, scoped to it).
     if (getPath(cfg, "policy.quota_guard") !== false)
       quotaGuard = guardFor(ac, limitsFor((cfg.policy ?? {}) as Obj, "high"), headroomFor(cfg, a, acc));
+  }
+  if (tui && a === "claude") {
+    const configDir = env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+    seedClaudeTrust(configDir, ownedClaudePaths(cfg._workspace as string | undefined, repo));
   }
   const unit = `herdr-agent-${Math.floor(Date.now() / 1000)}-${process.pid}`; // herdr-board lists herdr-agent-* scopes
   const prior = inheritedRetry();

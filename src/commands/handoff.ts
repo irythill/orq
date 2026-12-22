@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { claudeAccounts } from "../accounts.js";
+import { seedClaudeTrust } from "../claude-trust.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { m } from "../i18n.js";
@@ -131,6 +132,7 @@ export function owners(ws: string) {
 const quiet = (mark: string) => existsSync(mark) && Date.now() - statSync(mark).mtimeMs < NOTICE_EVERY;
 
 async function move(ws: string, c: ReturnType<typeof owners>[number], to: string, dir: string, model: string, mark: string) {
+  seedClaudeTrust(dir, [ws]);
   const label = `${(c.name || basename(ws)).replace(/ → .*$/, "")} → ${to}`;
   const r = herdr("workspace", "create", "--cwd", ws, "--label", label, "--no-focus");
   const pane = (r?.root_pane as Obj)?.pane_id as string | undefined;

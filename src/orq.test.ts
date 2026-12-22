@@ -17,7 +17,8 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -39,6 +40,43 @@ test("agent display names fall back to IDs and remain separate from IDs", () => 
   assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
   assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
   assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
+
+test("Claude screen trust seeds only owned workspace/worktree paths and preserves account config", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-claude-trust-")), account = join(root, "account"), ws = join(root, "workspace");
+  try {
+    const worktree = join(ws, ".worktrees", "GH-1"), foreign = join(root, "elsewhere");
+    mkdirSync(account, { recursive: true });
+    writeFileSync(join(account, ".claude.json"), JSON.stringify({ other: { keep: true }, projects: { [ws]: { setting: 7 } } }));
+    seedClaudeTrust(account, [...ownedClaudePaths(ws, worktree), ...ownedClaudePaths(ws, foreign)]);
+    const config = JSON.parse(readFileSync(join(account, ".claude.json"), "utf8"));
+    assert.deepEqual(config.other, { keep: true });
+    assert.deepEqual(config.projects[ws], { setting: 7, hasTrustDialogAccepted: true });
+    assert.deepEqual(config.projects[worktree], { hasTrustDialogAccepted: true });
+    assert.equal(config.projects[foreign], undefined);
+    const bad = join(root, "bad"); mkdirSync(bad); writeFileSync(join(bad, ".claude.json"), "{broken");
+    const warnings: string[] = [];
+    seedClaudeTrust(bad, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(bad, ".claude.json"), "utf8"), "{broken");
+    assert.equal(warnings.length, 1);
+    const empty = join(root, "empty");
+    seedClaudeTrust(empty, [ws]);
+    assert.deepEqual(JSON.parse(readFileSync(join(empty, ".claude.json"), "utf8")), { projects: { [ws]: { hasTrustDialogAccepted: true } } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Claude read-only screen disables write tools without changing headless plan mode", () => {
+  assert.equal(modeFor(true, true, "claude", "--permission-mode plan", "--permission-mode auto"),
+    "--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash");
+  assert.equal(modeFor(true, false, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode plan");
+  assert.equal(modeFor(false, true, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode auto");
+});
+
+test("Claude cross-account -R starts a fresh screen session and keeps headless resume", () => {
+  assert.equal(freshScreenResume(true, "personal", "work"), true);
+  assert.equal(freshScreenResume(false, "personal", "work"), false);
+  assert.equal(freshScreenResume(true, "work", "work"), false);
+  assert.equal(freshScreenResume(true, undefined, "work"), false);
 });
 
 test("agent child title keeps the task title by default and sanitizes a configured label", () => {
