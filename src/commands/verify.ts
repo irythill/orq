@@ -20,15 +20,17 @@ import { falsePassClaims } from "../run-guard.js";
 import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
   from "../testrun.js";
 
-export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x]   tests of the diff, new vs pre-existing failures";
+export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x] [--red-green|--no-red-green]   tests of the diff, new vs pre-existing failures";
 
 export async function verify(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return run(JSON.parse(readFileSync(argv[1], "utf8")) as TestJob);
   const o: Record<string, string> = {};
-  let here = false;
+  let here = false, redGreen: boolean | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-x") here = true;
+    else if (a === "--red-green") redGreen = true;
+    else if (a === "--no-red-green") redGreen = false;
     else if (/^-[wrdbog]$/.test(a) && i + 1 < argv.length) o[a[1]] = argv[++i];
     else { console.error(USAGE); return 2; }
   }
@@ -38,7 +40,7 @@ export async function verify(argv: string[]): Promise<number> {
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
   rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
   // Title "<ID> verify <repo>" (ID = the prefix's folder, .orquestra/<ID>/) so closing the issue finds the tab.
-  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws: resolve(o.w), repo: o.r, wt: resolve(o.d), base: o.b, out };
+  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws: resolve(o.w), repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
   const { cfg } = loadConfig(j.ws);
   if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
   console.log(`[orq verify] ${j.title} → ${launchJob(cfg, j, o.g || "agents")}`);
@@ -48,7 +50,7 @@ export async function verify(argv: string[]): Promise<number> {
 async function run(j: TestJob): Promise<number> {
   const O = j.out, R = j.repo, B = j.base, WT = j.wt;
   const { cfg } = loadConfig(j.ws);
-  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [], notRun: string[] = [];
+  let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [], notRun: string[] = [], redGreenFields = "";
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
     if (diff === undefined) throw new Error(`git diff against origin/${B} failed in ${WT}`);
@@ -58,10 +60,35 @@ async function run(j: TestJob): Promise<number> {
     if (typeof tc === "string") throw new Error(tc);
     const files = changedFiles.filter((f) => tc.ext.test(f));
     const changedTests = changedFiles.filter((f) => isTestFile(tc, f));
+    const policy = ((cfg.policy as Record<string, unknown> | undefined)?.verify as Record<string, unknown> | undefined)?.red_green === "fix";
+    const redGreen = j.redGreen ?? (policy && isBugFix(WT, B, String(getPath(cfg, "git.branch_prefix") ?? "")));
+    const runRedGreen = async (normal?: Awaited<ReturnType<typeof runSuite>>): Promise<boolean> => {
+      if (!redGreen) return true;
+      if (!changedTests.length) {
+        redGreenFields = " red-green=skipped reason=no-tests";
+        writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\nSkipped: no changed test files.\n`);
+        return true;
+      }
+      if (!tc.files) {
+        redGreenFields = " red-green=skipped reason=no-report";
+        writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\nSkipped: runner cannot report selected test files.\n`);
+        return true;
+      }
+      const result = await redGreenCheck(j, c, tc, changedFiles, changedTests, cap, normal);
+      redGreenFields = result.fields;
+      writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\n${result.text}\n`);
+      if (result.failed.length) {
+        reason = "test-does-not-catch-bug";
+        redGreenFields = ` not-catch=${result.failed.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`;
+        NEW = result.failed.length;
+        return false;
+      }
+      return true;
+    };
     const head = git(WT, "rev-parse", "--short", "HEAD") ?? "?";
     if (!files.length && !changedTests.length) {
       writeFileSync(`${O}.txt`, `# verify ${R} ${head}: no ${tc.what ? `${tc.what} ` : ""}file changed relative to origin/${B}\n`);
-      return true;
+      return await runRedGreen();
     }
     const cap = testCap(cfg);
     // The tests related to the diff when the runner can tell them; else the whole suite.
@@ -78,7 +105,7 @@ async function run(j: TestJob): Promise<number> {
         ...(claims.length ? ["", `## Answers that said the tests pass on this commit`, ...claims.map((c) => `${c}.out.md`)] : [])].join("\n") + "\n";
       writeFileSync(`${O}.txt`, text);
       process.stdout.write(text);
-      return mine.code === 0;
+      return mine.code === 0 && await runRedGreen();
     }
     if (!mine.failed) {
       c.say(`no test report in ${WT} (did the runner die? see ${O}.log)`);
@@ -125,14 +152,64 @@ async function run(j: TestJob): Promise<number> {
       ...(claims.length ? ["", `## Answers that said the tests pass on this commit`, ...claims.map((c) => `${c}.out.md`)] : [])].join("\n") + "\n";
     writeFileSync(`${O}.txt`, text);
     process.stdout.write(text);
-    return NEW === 0;
+    return NEW === 0 && await runRedGreen(mine);
   }, (st) => {
     const f = `status=${st}${split ? ` new=${NEW}` : " split=none"}${reason ? ` reason=${reason}` : ""}`
       + (loadErrors.length ? ` load-error=${loadErrors.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
-      + (notRun.length ? ` not-run=${notRun.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "")
+      + (notRun.length ? ` not-run=${notRun.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}` : "") + redGreenFields
       + (claims.length ? ` claimed-pass=${claims.join(",")}` : "");
     return { fields: f, notice: `verify ${R} ${f} answer: ${O}.txt` };
   });
+}
+
+/** Detects fix branches and Conventional Commit fix subjects for policy.verify.red_green. */
+export function isBugFix(wt: string, base: string, branchPrefix = ""): boolean {
+  const branch = git(wt, "symbolic-ref", "--short", "HEAD") ?? "";
+  const local = branchPrefix && branch.startsWith(branchPrefix) ? branch.slice(branchPrefix.length) : branch;
+  if (local.startsWith("fix/")) return true;
+  const subjects = git(wt, "log", "--format=%s", `origin/${base}..HEAD`) ?? "";
+  return subjects.split(/\r?\n/).some((s) => /^fix(?:\([^)]+\))?:/.test(s));
+}
+
+async function redGreenCheck(j: TestJob, c: Ctx, tc: TestCmd, changedFiles: string[], changedTests: string[],
+  cap: ReturnType<typeof testCap>, normal?: Awaited<ReturnType<typeof runSuite>>): Promise<{ fields: string; text: string; failed: string[] }> {
+  const repo = join(j.ws, j.repo), temp = join(j.ws, ".worktrees", `verify-red-green-${j.repo}-${process.pid}`);
+  mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
+  const head = git(j.wt, "rev-parse", "HEAD");
+  if (!head) throw new Error("could not resolve branch HEAD for red-green");
+  if (git(repo, "worktree", "add", "-q", "--detach", temp, head) === undefined) {
+    dropWorktree(repo, temp);
+    git(repo, "worktree", "prune");
+    throw new Error("could not create red-green worktree");
+  }
+  const drop = () => { dropWorktree(repo, temp); git(repo, "worktree", "prune"); };
+  c.cleanup.push(drop);
+  try {
+    linkModules(repo, temp);
+    const nonTests = changedFiles.filter((f) => !isTestFile(tc, f));
+    for (const file of nonTests) {
+      if (git(repo, "cat-file", "-e", `origin/${j.base}:${file}`) !== undefined) {
+        if (git(temp, "restore", `--source=origin/${j.base}`, "--worktree", "--", file) === undefined)
+          throw new Error(`could not restore ${file} from origin/${j.base}`);
+      } else rmSync(join(temp, file), { force: true, recursive: true });
+    }
+    const red = await runSuite(temp, tc, "files", changedTests, cap, c);
+    if (!red.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
+    if (!red.perFile) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner report has no per-file data.", failed: [] };
+    const redFailures = red.loadErrors?.length ? red.loadErrors : red.failed ?? [];
+    const reusable = normal && !normal.loadErrors?.length && !(normal.failed?.length) ? normal : undefined;
+    const green = reusable ?? await runSuite(j.wt, tc, "files", changedTests, cap, c);
+    if (!green.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
+    const greenFailures = green.loadErrors?.length ? green.loadErrors : green.failed ?? [];
+    if (!redFailures.length) return { fields: ` not-catch=${changedTests.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`,
+      text: `RED: passed (${red.total} tests)\nGREEN: ${greenFailures.length ? `failed (${greenFailures.join(", ")})` : "passed"}`,
+      failed: changedTests };
+    if (greenFailures.length) return { fields: "", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: failed (${greenFailures.join(", ")})`, failed: [] };
+    return { fields: " red-green=ok", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: passed`, failed: [] };
+  } finally {
+    c.cleanup.splice(c.cleanup.indexOf(drop), 1);
+    drop();
+  }
 }
 
 /** Runs the optional design report command on the changed paths only; its output is an attachment beside verify's tests. */

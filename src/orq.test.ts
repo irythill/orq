@@ -3754,6 +3754,67 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.equal(run("verify", "-w", ws).status, 2);
 });
 
+test("verify --red-green rejects tests that pass without the fix and accepts a real regression test", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("fs"), a = process.argv.slice(2), out = a.find(x => x.startsWith("--junit=")).slice(8);
+  const files = a.filter(x => !x.startsWith("-")); if (!files.length) files.push(...fs.readdirSync("tests").filter(x => x.endsWith(".test.js")).map(x => "tests/" + x));
+const src = fs.readFileSync("src.js", "utf8"); let fail = 0;
+const cases = files.map(f => { const assertion = fs.readFileSync(f, "utf8").includes("assert-fixed"); const bad = assertion && !src.includes("FIX"); fail += bad;
+return '<testcase name="regression" file="' + f + '">' + (bad ? '<failure/>' : '') + '</testcase>'; });
+fs.writeFileSync(out, '<testsuites><testsuite>' + cases.join("") + '</testsuite></testsuites>'); process.exit(fail ? 1 : 0);\n`);
+  writeFileSync(join(repo, "src.js"), "BROKEN\n");
+  writeFileSync(join(repo, "tests", "smoke.test.js"), "passes\n");
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n\n[policy.verify]\nred_green = "fix"\n`);
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  git("checkout", "-qb", "fix/319");
+  writeFileSync(join(repo, "src.js"), "FIX\n");
+  writeFileSync(join(repo, "tests", "regression.test.js"), "passes regardless\n");
+  git("add", "."); git("commit", "-qm", "fix: repair behavior");
+  const O = join(ws, ".orquestra", "X-1", "verify-api"), verify = (...flags: string[]) => run("verify", "-x", ...flags, "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /reason=test-does-not-catch-bug not-catch=tests\/regression\.test\.js/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nRED: passed .*\nGREEN: passed/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+
+  writeFileSync(join(repo, "tests", "regression.test.js"), "assert-fixed\n");
+  git("add", "."); git("commit", "-qm", "test: assert fixed behavior");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /red-green=ok/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nRED: failed as expected .*\nGREEN: passed/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+  writeFileSync(join(repo, "src.js"), "FIX updated\n");
+  rmSync(join(repo, "tests", "regression.test.js"));
+  git("add", "."); git("commit", "-qm", "fix: adjust implementation");
+  r = verify("--no-red-green");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(readFileSync(`${O}.done`, "utf8"), /red-green=/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /red-green=skipped reason=no-tests/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nSkipped: no changed test files/);
+  const { isBugFix } = await import("./commands/verify.js");
+  assert.equal(isBugFix(repo, "main"), true);
+  git("checkout", "-qb", "feature/319", "origin/main");
+  assert.equal(isBugFix(repo, "main"), false);
+  writeFileSync(join(repo, "src.js"), "BUGFIX\n");
+  git("add", "."); git("commit", "-qm", "fix(core): repair regression");
+  assert.equal(isBugFix(repo, "main"), true);
+  git("checkout", "-qb", "me/fix/320", "origin/main");
+  assert.equal(isBugFix(repo, "main", "me/"), true);
+});
+
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {
   const { testCommand, expandCmd, words, junitFailures, detect, isTestFile } = await import("./testrun.js");
   const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
