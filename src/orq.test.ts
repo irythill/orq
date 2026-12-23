@@ -310,11 +310,12 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
   writeFileSync(reviewPrompt, "Review the front.\n");
   const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }], retentionHours: 24 };
   const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
-  const launches: { args: string[]; cwd?: string }[] = [], picks: string[][] = [];
+  const launches: { args: string[]; cwd?: string }[] = [], picks: string[][] = [], recorded: unknown[][] = [];
   const children: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = [];
   let refuseResume = false;
   const server = createDashServer({ token, getBoard: async () => board, getIssues: async () => issues,
-    pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium" }; },
+    pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium --level heavy" }; },
+    recordPick: (...args) => { recorded.push(args); },
     spawnAction: (args, cwd, logFd) => {
       launches.push({ args, cwd });
       let script: string, scriptArgs: string[] = [];
@@ -368,14 +369,16 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
 
     const repickPreview = await post({ action: "review.repick", ...target, preview: true });
     assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
+    assert.deepEqual(recorded, [], "a preview the user may cancel does not count in the rotation");
     const repicked = await post({ action: "review.repick", ...target, confirm: true });
     assert.equal(repicked.status, 200); assert.equal(repicked.data.pid, children[1].child.pid);
     assert.equal(repicked.data.started, "artifact");
     assert.equal(children[1].child.exitCode, null, "the artifact resolves the request while the launcher is still writing");
-    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "-t", `${id} review api`, "-d", wt,
+    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "--level", "heavy", "-t", `${id} review api`, "-d", wt,
       "-o", join(dir, "review-api-1"), "-b", "main", "-r", "--role", "review", "-i", join(dir, "impl-api.md"), "--", reviewPrompt]);
-    assert.equal(readFileSync(join(dir, "review-api-1.pick"), "utf8"), "-a reviewer-b -m model-b -e medium\n");
-    assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main"]);
+    assert.equal(readFileSync(join(dir, "review-api-1.pick"), "utf8"), "-a reviewer-b -m model-b -e medium --level heavy\n");
+    assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main", "--no-record"]);
+    assert.deepEqual(recorded, [["review", "heavy", "reviewer-b", "model-b"]]);
     await children[1].closed;
     assert.equal(children[1].child.exitCode, 0);
     const reviewerLog = readdirSync(dir).find((file) => /^review-api-1\.dash-.+\.log$/.test(file));
@@ -403,8 +406,8 @@ test("dash front actions preview and dispatch recorded argv, and validate follow
     assert.equal((await post({ action: "verify", ...target, confirm: true })).status, 400, "confirmation without preview is refused");
     assert.equal((await post({ action: "verify", ...target, preview: true }, { "x-orq-token": "bad" })).status, 403, "work actions retain the token guard");
     writeFileSync(join(dir, "verify-api.job.json"), JSON.stringify({ cmd: "verify", repo: "api", wt, base: "dev" }));
-    const recorded = await post({ action: "verify", ...target, preview: true });
-    assert.match(String(recorded.data.command), /-b "dev"/, "the last verify's base wins over origin/HEAD");
+    const fromVerify = await post({ action: "verify", ...target, preview: true });
+    assert.match(String(fromVerify.data.command), /-b "dev"/, "the last verify's base wins over origin/HEAD");
     writeFileSync(join(dir, "verify-api.pid"), String(process.pid));
     const running = await post({ action: "verify", ...target, preview: true });
     assert.equal(running.status, 400); assert.match(String(running.data.error), /already running/);

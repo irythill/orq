@@ -9,6 +9,7 @@ import type { Snapshot } from "./board.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
+import { recordPick } from "./pick.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
@@ -421,6 +422,8 @@ export interface DashServerOptions {
   spawnAction?: (args: string[], cwd: string | undefined, logFd: number) => ChildProcess;
   /** Test seam for the read-only reviewer selection performed while preparing a re-pick preview. */
   pickReview?: (args: string[], cwd?: string) => { code: number; output: string };
+  /** Test seam for the rotation history, written only once a re-picked review has started. */
+  recordPick?: typeof recordPick;
 }
 
 type DashAction = { action: string; [key: string]: unknown };
@@ -634,7 +637,7 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
       args = ["verify", "-w", cwd, "-r", work.repo!, "-d", wt, "-b", work.base!, "-o", prefix];
     } else if (action.action === "review.repick") {
       const last = work.review?.job.agent;
-      const pickArgs = ["pick", "review", "--impl-agent", impl!.agent!, ...(last ? ["--exclude-agent", last] : []), "-w", cwd, "-d", wt, "--base", work.base!];
+      const pickArgs = ["pick", "review", "--impl-agent", impl!.agent!, ...(last ? ["--exclude-agent", last] : []), "-w", cwd, "-d", wt, "--base", work.base!, "--no-record"];
       const picked = options.pickReview ? options.pickReview(pickArgs, cwd) : runCli(pickArgs, cwd);
       if (picked.code !== 0) return { status: 400, body: { ok: false, error: picked.output || "No eligible reviewer" } };
       pick = picked.output.split(/\r?\n/).find((line) => line.startsWith("-a "))?.trim();
@@ -667,19 +670,28 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
     try { writeFileSync(followupPath, action.prompt as string, { flag: "wx" }); }
     catch { return { status: 400, body: { ok: false, error: "Could not save the follow-up prompt" } }; }
   }
+  // The recorded pick is how the issues view knows which reviewer answered.
   const pickPath = preview.pick ? `${preview.prefix}.pick` : undefined;
+  if (pickPath) {
+    try { writeFileSync(pickPath, `${preview.pick}\n`, { flag: "wx" }); }
+    catch { return { status: 400, body: { ok: false, error: "This review round was already started; preview the action again" } }; }
+  }
   // A refused launch must not leave files that orq rounds would count as a round.
   const discard = () => { for (const f of [followupPath, pickPath]) if (f) rmSync(f, { force: true }); };
+  let result: StartupResult;
   try {
-    // The recorded pick is how the issues view and orq stats know which reviewer answered.
-    if (pickPath) writeFileSync(pickPath, `${preview.pick}\n`);
-    const result = await startAction(preview, target.dir, options.spawnAction ?? spawnCli);
-    if (!result.ok) discard();
-    return { status: result.ok ? 200 : 409, body: { ...result, command: preview.command } };
+    result = await startAction(preview, target.dir, options.spawnAction ?? spawnCli);
   } catch (error) {
     discard();
     return { status: 400, body: { ok: false, command: preview.command, error: error instanceof Error ? scrub(error.message.trim()) : "Could not start action" } };
   }
+  if (!result.ok) discard();
+  else if (preview.pick) {
+    const flag = (name: string) => new RegExp(`(?:^|\\s)${name}\\s+(\\S+)`).exec(preview.pick!)?.[1] ?? "";
+    try { (options.recordPick ?? recordPick)("review", flag("--level") || "medium", flag("-a"), flag("-m")); }
+    catch { /* the review is running; only the rotation history misses it */ }
+  }
+  return { status: result.ok ? 200 : 409, body: { ...result, command: preview.command } };
 }
 
 /** Validates a browser action against the current dashboard data before calling the corresponding CLI command. */
