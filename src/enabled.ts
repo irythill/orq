@@ -4,7 +4,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { parse as parseToml } from "smol-toml";
 import { loadConfig, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { m } from "./i18n.js";
 import { userConfigFile } from "./paths.js";
 import { setTomlLiteral } from "./toml-set.js";
 
@@ -53,8 +52,7 @@ export function roster(cfg: Obj, blocks: Record<string, { until: number; reason?
 export function setEnabledToml(text: string, section: string, on: boolean): string {
   const next = setTomlLiteral(text, section, "enabled", String(on));
   try { parseToml(next); } catch (e) {
-    throw new Error(m(`can't edit [${section}] safely (${(e as Error).message}); set enabled = ${on} there by hand`,
-      `não dá para editar [${section}] com segurança (${(e as Error).message}); defina enabled = ${on} lá à mão`));
+    throw new Error(`can't edit [${section}] safely (${(e as Error).message}); set enabled = ${on} there by hand`);
   }
   return next;
 }
@@ -66,13 +64,11 @@ export function agentSwitch(argv: string[]): number {
   const on = verb === "on";
   const cfg = loadConfig().cfg, agents = isObj(cfg.agents) ? cfg.agents : {}, a = agents[agent];
   if (!isObj(a)) {
-    console.error(m(`unknown agent ${agent}; configured: ${Object.keys(agents).join(", ") || "none"}`,
-      `agente desconhecido: ${agent}; configurados: ${Object.keys(agents).join(", ") || "nenhum"}`));
+    console.error(`unknown agent ${agent}; configured: ${Object.keys(agents).join(", ") || "none"}`);
     return 2;
   }
   if (account && !accountsOf(a).includes(account)) {
-    console.error(m(`${agent} has no account ${account}; its accounts: ${accountsOf(a).join(", ") || "none"}`,
-      `${agent} não tem a conta ${account}; contas: ${accountsOf(a).join(", ") || "nenhuma"}`));
+    console.error(`${agent} has no account ${account}; its accounts: ${accountsOf(a).join(", ") || "none"}`);
     return 2;
   }
   const section = account ? `agents.${agent}.accounts.${account}` : `agents.${agent}`, f = userConfigFile();
@@ -85,12 +81,11 @@ export function agentSwitch(argv: string[]): number {
     writeAtomic(f, JSON.stringify(j, null, 2) + "\n");
   } else writeAtomic(f, setEnabledToml(text, section, on));
   const label = account ? `${agent} ${account}` : agent;
-  console.log(on ? m(`${label} on: back in orq pick`, `${label} ligado: de volta ao orq pick`)
-    : m(`${label} off: out of orq pick until \`orq agent on ${label}\``, `${label} desligado: fora do orq pick até \`orq agent on ${label}\``));
+  console.log(on ? `${label} on: back in orq pick`
+    : `${label} off: out of orq pick until \`orq agent on ${label}\``);
   // A workspace layer can still override the personal config.
   const now = loadConfig().cfg.agents as Obj | undefined, cur = isObj(now?.[agent]) ? now![agent] as Obj : {};
   const eff = account ? (isObj(cur.accounts) && isObj((cur.accounts as Obj)[account]) ? ((cur.accounts as Obj)[account] as Obj).enabled : undefined) : cur.enabled;
-  if (isOff(eff) === on) console.error(m(`warning: the workspace config sets ${section}.enabled, which overrides this`,
-    `aviso: o config do workspace define ${section}.enabled, que se sobrepõe a isto`));
+  if (isOff(eff) === on) console.error(`warning: the workspace config sets ${section}.enabled, which overrides this`);
   return 0;
 }

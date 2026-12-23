@@ -3,11 +3,12 @@ import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Snapshot } from "./board.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
+import { alive } from "../lock.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
@@ -470,6 +471,45 @@ function runTime(target: FrontTarget, name: string): number {
   return 0;
 }
 
+const readText = (file: string): string => { try { return readFileSync(file, "utf8").trim(); } catch { return ""; } };
+
+/** Repo name inside the workspace and default branch of a worktree, read from its git files (no git process per poll). */
+function gitFront(workspace: string, worktree: string): { repo?: string; base?: string } {
+  const marker = /^gitdir: (.+)$/.exec(readText(join(worktree, ".git")))?.[1];
+  const gitDir = marker ? resolve(worktree, marker).replace(/[\\/]worktrees[\\/][^\\/]+$/, "") : join(worktree, ".git");
+  const repo = relative(workspace, dirname(gitDir));
+  const base = /^ref: refs\/remotes\/origin\/(.+)$/.exec(readText(join(gitDir, "refs", "remotes", "origin", "HEAD")))?.[1];
+  return { ...(repo && !repo.startsWith("..") && !isAbsolute(repo) ? { repo } : {}), ...(base ? { base } : {}) };
+}
+
+type FrontWork = { name: string; repo?: string; base?: string; impl?: { name: string; job: RunJob }; session?: string;
+  review?: { name: string; job: RunJob }; reviewPrompt?: string; unavailable: { verify: string; repick: string; resume: string } };
+
+/** Collects what each work action needs from the front's recorded runs, and why an action is unavailable. */
+function frontWork(target: FrontTarget): FrontWork {
+  const newest = (match: (name: string, job: RunJob) => boolean) => jobs(target).filter(({ name, job }) => match(name, job))
+    .sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
+  const impl = newest((name, job) => /^impl-/.test(name) && !job.ro);
+  const verify = newest((_name, job) => job.cmd === "verify");
+  const review = newest((name, job) => /^review2?-/.test(name) && Boolean(job.ro));
+  const fromGit = gitFront(target.issue.workspace, target.front.worktree);
+  const name = impl?.name.replace(/^impl-/, "") ?? (basename(target.front.worktree).replace(/[^A-Za-z0-9._-]/g, "-") || "front");
+  const repo = verify?.job.repo ?? fromGit.repo, base = verify?.job.base ?? fromGit.base;
+  // The first run of some agents records its session only in <prefix>.id.
+  const session = impl ? readText(join(target.dir, `${impl.name}.id`)) || impl.job.session : undefined;
+  // Never <review>.prompt.md: it embeds the diff of the round it was written for. A second reviewer shares review-<front>.md.
+  const prompt = review && [`${review.name}.md`, `${review.name.replace(/^review2-/, "review-")}.md`, `review-${name}.md`].find((f) => target.files.includes(f));
+  const live = verify && alive(Number(readText(join(target.dir, `${verify.name}.pid`))));
+  return { name, repo, base, impl, session, review, ...(prompt ? { reviewPrompt: join(target.dir, prompt) } : {}), unavailable: {
+    verify: live ? "Tests are already running for this front" : !repo ? "Could not tell the repo of this front" : !base ? "Could not tell the base branch of this front" : "",
+    repick: !prompt ? "No previous review prompt is available for this front" : !impl?.job.agent ? "Front implementer is missing from its recorded job" : !base ? "Could not tell the base branch of this front" : "",
+    resume: impl?.job.agent && session ? "" : "Front has no resumable implementer session",
+  } };
+}
+
+/** Highest N among the issue's fix-<N>.md prompts, which is what orq rounds counts. */
+const lastFix = (files: string[]): number => Math.max(0, ...files.map((f) => Number(/^fix-(\d+)\.md$/.exec(f)?.[1] ?? 0)));
+
 /** Formats argv for the confirmation view without changing the argv used to launch the CLI. */
 function commandText(args: string[]): string { return `orq ${args.map((x, i) => i === 0 || /^--?[a-zA-Z][\w-]*$/.test(x) ? x : JSON.stringify(x)).join(" ")}`; }
 
@@ -548,27 +588,20 @@ function startAction(preview: WorkPreview, issueDir: string, spawner: NonNullabl
 function withWorkAvailability(issues: unknown): unknown {
   const list = Array.isArray(issues) ? issues : (issues as { issues?: unknown[] } | undefined)?.issues;
   if (!Array.isArray(list)) return issues;
-  return list.map((entry) => {
+  const annotated = list.map((entry) => {
     if (!entry || typeof entry !== "object") return entry;
     const issue = entry as { id: string; workspace: string; fronts?: { worktree: string; [key: string]: unknown }[] };
     const fronts = (issue.fronts ?? []).map((front) => {
       const target = artifactTarget({ action: "verify", id: issue.id, workspace: issue.workspace, front: front.worktree }, issues);
       if (typeof target === "string") return { ...front, actionUnavailable: { verify: target, repick: target, resume: target } };
-      const rs = jobs(target);
-      const impl = rs.filter(({ name, job }) => /^impl(?:-|$)/.test(name) && !job.ro).sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
-      const review = rs.filter(({ name, job }) => /^review\d*-/i.test(name) && job.ro).sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
-      const hasReviewPrompt = Boolean(review && existsSync(join(target.dir, `${review.name}.prompt.md`)));
-      return { ...front, actionUnavailable: {
-        verify: impl?.job.repo && impl.job.base ? "" : !impl?.job.repo ? "Front repo is missing from its recorded job" : "Front base is missing from its recorded job",
-        repick: hasReviewPrompt ? "" : "No previous review prompt is available for this front",
-        resume: impl?.job.session ? "" : "Front has no resumable implementer session",
-      } };
+      return { ...front, actionUnavailable: frontWork(target).unavailable };
     });
     return { ...issue, fronts };
   });
+  return Array.isArray(issues) ? annotated : { ...(issues as object), issues: annotated };
 }
 
-type WorkPreview = { args: string[]; cwd?: string; command: string; prefix: string; followupPath?: string; at: number };
+type WorkPreview = { args: string[]; cwd?: string; command: string; prefix: string; pick?: string; followupPath?: string; at: number };
 
 /** Builds and optionally starts one work action using the current snapshot and the front's recorded run metadata. */
 async function workAction(action: DashAction, options: DashServerOptions, previews: Map<string, WorkPreview>): Promise<{ status: number; body: Record<string, unknown> }> {
@@ -587,87 +620,64 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
   const issues = options.getIssues ? await options.getIssues() : [];
   const target = artifactTarget(action, issues);
   if (typeof target === "string") return { status: 400, body: { ok: false, error: target } };
-  const id = target.issue.id, wt = target.front.worktree, slug = basename(wt).replace(/[^A-Za-z0-9._-]/g, "-") || "front";
+  const id = target.issue.id, wt = target.front.worktree;
   const promptHash = createHash("sha256").update(typeof action.prompt === "string" ? action.prompt : "").digest("hex");
   const key = JSON.stringify([action.action, target.issue.workspace, id, wt, action.reason ?? "", promptHash]);
-  const prior = action.confirm === true ? previews.get(key) : undefined;
-  if (action.confirm === true && !prior) return { status: 400, body: { ok: false, error: "No valid preview for this target; preview the action again" } };
-  const runs = jobs(target);
-  const impl = runs.filter(({ name, job }) => /^impl(?:-|$)/.test(name) && !job.ro)
-    .sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
-  let args: string[], cwd: string | undefined, command: string, prefix: string;
-  let followupPath: string | undefined;
-  if (action.action === "verify") {
-    if (!impl?.job.repo || !impl.job.base) return { status: 400, body: { ok: false, error: !impl?.job.repo ? "Front repo is missing from its recorded job" : "Front base is missing from its recorded job" } };
-    if (prior) { ({ args, cwd, command, prefix } = prior); }
-    else {
-      let verifyN = 1;
-      while (target.files.includes(`verify-${slug}${verifyN === 1 ? "" : `-${verifyN}`}.job.json`)) verifyN++;
-      prefix = join(target.dir, `verify-${slug}${verifyN === 1 ? "" : `-${verifyN}`}`);
-      args = ["verify", "-w", target.issue.workspace, "-r", impl.job.repo, "-d", wt, "-b", impl.job.base, "-o", prefix];
-      cwd = target.issue.workspace;
-      command = commandText(args);
-    }
-  } else if (action.action === "review.repick") {
-    const review = runs.filter(({ name, job }) => /^review\d*-/i.test(name) && job.ro)
-      .sort((a, b) => runTime(target, b.name) - runTime(target, a.name))[0];
-    if (!review || !existsSync(join(target.dir, `${review.name}.prompt.md`))) return { status: 400, body: { ok: false, error: "No previous review prompt is available for this front" } };
-    if (!impl?.job.agent) return { status: 400, body: { ok: false, error: "Front implementer is missing from its recorded job" } };
-    const reviewers = runs.filter(({ name, job }) => /^review\d*-/i.test(name) && job.ro)
-      .sort((a, b) => runTime(target, b.name) - runTime(target, a.name));
-    const lastReviewer = reviewers[0]?.job.agent;
-    const pickArgs = ["pick", "review", "--impl-agent", impl.job.agent, ...(lastReviewer ? ["--exclude-agent", lastReviewer] : []), "-w", target.issue.workspace, "-d", wt];
-    if (impl.job.base) pickArgs.push("--base", impl.job.base);
-    if (prior) { ({ args, cwd, command, prefix } = prior); }
-    else {
-      const picked = options.pickReview ? options.pickReview(pickArgs, target.issue.workspace) : runCli(pickArgs, target.issue.workspace);
-      if (picked.code !== 0) return { status: 400, body: { ok: false, error: picked.output || "No eligible reviewer" } };
-      const pickLine = picked.output.split(/\r?\n/).find((line) => line.startsWith("-a "));
-      if (!pickLine) return { status: 400, body: { ok: false, error: "No eligible reviewer was selected" } };
-      const pickedArgs = pickLine.trim().split(/\s+/);
-      let n = 2; while (target.files.some((f) => f.startsWith(`review${n}-${slug}`))) n++;
-      prefix = join(target.dir, `review${n}-${slug}`);
-      args = ["agent", ...pickedArgs, "-t", `${id} review`, "-d", wt, "-o", prefix, ...(impl.job.base ? ["-b", impl.job.base] : []), "-r", "--role", "review", "--", join(target.dir, `${review.name}.prompt.md`)];
-      cwd = target.issue.workspace;
-      command = `${commandText(pickArgs)} && ${commandText(args)}`;
-    }
-  } else {
-    if (!impl?.job.session || !impl.job.prefix) return { status: 400, body: { ok: false, error: "Front has no resumable implementer session" } };
-    if (prior) { ({ args, cwd, command, prefix, followupPath } = prior); }
-    else {
-      let resumeN = 1; while (target.files.includes(`fix-${resumeN}-orq.md`)) resumeN++;
-      const promptPath = join(target.dir, `fix-${resumeN}-orq.md`);
-      followupPath = promptPath;
-      prefix = impl.job.prefix;
-      args = ["agent", "-a", impl.job.agent ?? "", "-t", `${id} fix`, "-d", impl.job.repo ?? wt, "-o", prefix,
-        "-R", impl.job.session, "--reason", action.reason as string,
-        ...(impl.job.base ? ["-b", impl.job.base] : []),
-        ...(impl.job.model ? ["-m", impl.job.model] : []), ...(impl.job.effort ? ["-e", impl.job.effort] : []),
-        ...(impl.job.account ? ["-c", impl.job.account] : []), "--", promptPath];
-      cwd = target.issue.workspace;
-      command = commandText(args);
-    }
-  }
   if (action.preview === true) {
+    const work = frontWork(target), cwd = target.issue.workspace;
+    const reason = work.unavailable[action.action === "verify" ? "verify" : action.action === "review.repick" ? "repick" : "resume"];
+    if (reason) return { status: 400, body: { ok: false, error: reason } };
+    const impl = work.impl?.job;
+    let args: string[], command: string | undefined, prefix: string, pick: string | undefined, followupPath: string | undefined;
+    if (action.action === "verify") {
+      prefix = join(target.dir, `verify-${work.name}`);
+      args = ["verify", "-w", cwd, "-r", work.repo!, "-d", wt, "-b", work.base!, "-o", prefix];
+    } else if (action.action === "review.repick") {
+      const last = work.review?.job.agent;
+      const pickArgs = ["pick", "review", "--impl-agent", impl!.agent!, ...(last ? ["--exclude-agent", last] : []), "-w", cwd, "-d", wt, "--base", work.base!];
+      const picked = options.pickReview ? options.pickReview(pickArgs, cwd) : runCli(pickArgs, cwd);
+      if (picked.code !== 0) return { status: 400, body: { ok: false, error: picked.output || "No eligible reviewer" } };
+      pick = picked.output.split(/\r?\n/).find((line) => line.startsWith("-a "))?.trim();
+      if (!pick) return { status: 400, body: { ok: false, error: "No eligible reviewer was selected" } };
+      let n = Math.max(1, lastFix(target.files));
+      while (target.files.some((f) => f.startsWith(`review-${work.name}-${n}.`))) n++;
+      prefix = join(target.dir, `review-${work.name}-${n}`);
+      const context = [`${work.impl!.name}.md`, `${work.impl!.name}.out.md`].filter((f) => target.files.includes(f)).flatMap((f) => ["-i", join(target.dir, f)]);
+      args = ["agent", ...pick.split(/\s+/), "-t", `${id} review ${work.name}`, "-d", wt, "-o", prefix, "-b", work.base!, "-r", "--role", "review", ...context, "--", work.reviewPrompt!];
+      command = `${commandText(pickArgs)} && ${commandText(args)}`;
+    } else {
+      const n = lastFix(target.files) + 1;
+      followupPath = join(target.dir, `fix-${n}.md`);
+      prefix = join(target.dir, work.impl!.name);
+      args = ["agent", "-a", impl!.agent!, "-t", `${id} fix${n} ${work.name}`, "-d", wt, "-o", prefix, "-R", work.session!, "--reason", action.reason as string,
+        ...(impl!.model ? ["-m", impl!.model] : []), ...(impl!.effort ? ["-e", impl!.effort] : []), ...(impl!.account ? ["-c", impl!.account] : []), "--", followupPath];
+    }
+    command ??= commandText(args);
     for (const [oldKey, old] of previews) if (Date.now() - old.at > 5 * 60_000) previews.delete(oldKey);
     while (previews.size >= 32) previews.delete(previews.keys().next().value!);
-    previews.set(key, { args, cwd, command, prefix, followupPath, at: Date.now() });
+    previews.set(key, { args, cwd, command, prefix, pick, followupPath, at: Date.now() });
     return { status: 200, body: { ok: true, command, ...(followupPath ? { followupFile: basename(followupPath) } : {}) } };
   }
   const preview = previews.get(key);
   previews.delete(key);
   if (!preview || Date.now() - preview.at > 5 * 60_000) return { status: 400, body: { ok: false, error: "No valid preview for this target; preview the action again" } };
+  const { followupPath } = preview;
   if (action.action === "agent.resume") {
-    followupPath = preview.followupPath;
     if (!followupPath) return { status: 400, body: { ok: false, error: "Resume preview has no prompt target" } };
     try { writeFileSync(followupPath, action.prompt as string, { flag: "wx" }); }
     catch { return { status: 400, body: { ok: false, error: "Could not save the follow-up prompt" } }; }
   }
+  const pickPath = preview.pick ? `${preview.prefix}.pick` : undefined;
+  // A refused launch must not leave files that orq rounds would count as a round.
+  const discard = () => { for (const f of [followupPath, pickPath]) if (f) rmSync(f, { force: true }); };
   try {
+    // The recorded pick is how the issues view and orq stats know which reviewer answered.
+    if (pickPath) writeFileSync(pickPath, `${preview.pick}\n`);
     const result = await startAction(preview, target.dir, options.spawnAction ?? spawnCli);
+    if (!result.ok) discard();
     return { status: result.ok ? 200 : 409, body: { ...result, command: preview.command } };
   } catch (error) {
-    if (followupPath) rmSync(followupPath, { force: true });
+    discard();
     return { status: 400, body: { ok: false, command: preview.command, error: error instanceof Error ? scrub(error.message.trim()) : "Could not start action" } };
   }
 }

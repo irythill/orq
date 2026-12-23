@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/conductor-continuation.md)
-
 # Conductor continuation
 
 After dispatching a child, the conductor has to find out when it finishes. Being able to start a background process is
@@ -19,8 +17,9 @@ again); exit 0/1 is a done line to act on. If the shell tool hands back a runnin
 (Codex does this for long commands), keep polling that same session instead of starting another `orq wait`. A foreground
 loop cannot revive a conversation whose turn has already ended.
 
-Check what applies with `orq instructions strategy [--conductor <agent>] [--json]`. Override the built-in values per
-agent, only with capabilities you have verified in that harness:
+Check what applies with `orq instructions strategy [--conductor <agent>] [--json]`, or get it alongside instruction
+files, skill install state and transport in the full read-only report: `orq setup --check [-w <folder>]`. Override
+the built-in values per agent, only with capabilities you have verified in that harness:
 
 ```toml
 [agents.codex.conductor.capabilities]

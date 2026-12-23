@@ -11,7 +11,6 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPath, loadConfig } from "./config.js";
-import { m } from "./i18n.js";
 import { stateDir } from "./paths.js";
 
 export const logFile = () => join(stateDir(), "notices.jsonl");
@@ -204,7 +203,7 @@ export async function deliver(id: string, pane: string, line: string, d: Deps): 
     if (s.kind === "done") { d.log({ ev: "delivered", n, pane }); return true; }
     if (s.kind === "giveup") {
       d.log({ ev: "failed", n, pane, detail: a.detail });
-      if (isLoud(line) && d.desktop) d.run("notify-send", ["-u", "critical", "-a", "orq", m("✗ notice NOT delivered to the conductor", "✗ aviso NÃO entregue ao conductor"), popup(line).title], 10_000);
+      if (isLoud(line) && d.desktop) d.run("notify-send", ["-u", "critical", "-a", "orq", "✗ notice NOT delivered to the conductor", popup(line).title], 10_000);
       return false;
     }
     await d.sleep(s.afterMs);
@@ -315,7 +314,7 @@ export async function noticeCmd(argv: string[]): Promise<number> {
     if (argv[i] === "-n") n = Number(argv[++i]); else if (argv[i] !== "--list") { console.error(USAGE); return 2; }
   }
   const evs = readLog();
-  if (!evs.length) { console.log(m(`no notices yet (${logFile()})`, `nenhum aviso ainda (${logFile()})`)); return 0; }
+  if (!evs.length) { console.log(`no notices yet (${logFile()})`); return 0; }
   for (const e of evs.slice(-Math.max(1, n || 20))) {
     const t = new Date(e.at).toTimeString().slice(0, 8);
     console.log(`${t} ${e.id} ${e.ev}${e.loud ? " LOUD" : ""}${e.pane ? ` pane=${e.pane}` : ""}${e.issue ? ` issue=${e.issue}` : ""}${e.n ? ` try=${e.n}` : ""} ${e.line ?? e.detail ?? ""}`.trimEnd());

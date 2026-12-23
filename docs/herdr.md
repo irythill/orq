@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/herdr.md)
-
 # Using herdr day to day
 
 **Concepts (3 levels, outside in):**
@@ -26,7 +24,7 @@ Inside herdr:
    line of answer).
 5. Follow along: the child shows up in the group's space (e.g. `api`) — `Alt+↓` to it, `Alt+←/→` between tabs, `Alt+↑`
    back. Don't type in child tabs (headless, output only). When a child finishes, `[HERDR-AGENT DONE] …` reaches the
-   conductor and it carries on by itself (verify → review → Plane comment). Or keep `orq board` (`herdr-board`) open in a tab.
+   conductor and it carries on by itself (verify and review in parallel → Plane comment). Or keep `orq board` (`herdr-board`) open in a tab.
 
 **2. Several issues at once (same workspace)**
 1. Create another space (`prefix Shift+C`, name `acme-2`) and open another conductor there, preferably on **another
@@ -44,6 +42,10 @@ Inside herdr:
 2. Send: "take over issue DEMO-123 (`herdr-claim -f`), state in `.orquestra/DEMO-123/`".
 3. Close the old conductor's space (`prefix Shift+K`). A Claude child only resumes (`-R`) on the same account; on
    another, dispatch a new one.
+
+Interactive Claude screens trust the registered workspace and orq-managed worktrees in the selected account's
+`.claude.json`. A `-T -R` follow-up moved to another account starts a fresh screen session from its
+`.orquestra/<ID>/` context; headless follow-ups keep copying the Claude transcript between accounts.
 
 **Shortcuts** (`prefix ?` shows them all):
 | Action | Key |
@@ -99,5 +101,5 @@ pane, and a few extras:
   also get a herdr notification with sound, and a CI run turning red or green pops one too.
 - `orq quota --line` fits herdr's tab bar (a `tab_bar_right` command entry,
   [above](#quota-in-the-tab-bar)).
-- A key for the language: `install.sh` links the `orq` herdr plugin; bind its `orq.lang-toggle` action (snippet in
-  `herdr-plugin/herdr-plugin.toml`) — e.g. `prefix+shift+l` — and `orq.board` to open the board as an overlay.
+- `install.sh` links the `orq` herdr plugin; bind its `orq.board` action (snippet in
+  `herdr-plugin/herdr-plugin.toml`) to open the board as an overlay.

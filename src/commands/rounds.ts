@@ -11,7 +11,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPath, loadConfig } from "../config.js";
 import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagnose.js";
-import { m } from "../i18n.js";
 import { expand } from "../paths.js";
 import { collectRounds, roundFoldersForWorktree, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
 import { findArchivedIssue } from "../stats.js";
@@ -29,15 +28,15 @@ const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const dur = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor(s / 60) % 60).padStart(2, "0")}m` : s >= 60 ? `${Math.floor(s / 60)}m${String(s % 60).padStart(2, "0")}s` : `${s}s`);
 
 const why = (r: Reason) => ({
-  over_max: m(`rounds ${r.n} > max_rounds ${r.max}`, `rodadas ${r.n} > max_rounds ${r.max}`),
-  at_max: m(`rounds ${r.n} = max_rounds ${r.max}`, `rodadas ${r.n} = max_rounds ${r.max}`),
-  same_finding: m(`same finding in ${r.n} reviews`, `mesmo achado em ${r.n} revisões`),
-  repeated: m(`${r.n} repeated finding(s)`, `${r.n} achado(s) repetido(s)`),
-  fresh: m(`new heavy findings in fix rounds ${r.rounds?.join(", ")}: split the issue`, `achados graves novos nas rodadas ${r.rounds?.join(", ")}: divida a issue`),
-  slow: m(`round ${r.rounds?.join(", ")} much slower than the others`, `rodada ${r.rounds?.join(", ")} bem mais lenta que as outras`),
+  over_max: `rounds ${r.n} > max_rounds ${r.max}`,
+  at_max: `rounds ${r.n} = max_rounds ${r.max}`,
+  same_finding: `same finding in ${r.n} reviews`,
+  repeated: `${r.n} repeated finding(s)`,
+  fresh: `new heavy findings in fix rounds ${r.rounds?.join(", ")}: split the issue`,
+  slow: `round ${r.rounds?.join(", ")} much slower than the others`,
 })[r.code];
 
-const state = (s: FrontState) => ({ open: m("open", "aberta"), merged: m("merged", "mergeada"), superseded: m("superseded by a newer front", "substituída por uma frente mais nova") })[s];
+const state = (s: FrontState) => ({ open: "open", merged: "merged", superseded: "superseded by a newer front" })[s];
 
 export async function rounds(argv: string[]): Promise<number> {
   let ws: string | undefined, id: string | undefined, json = false, diagnose = false, invalid: string | undefined, severityReview: string | undefined, severityNumber: number | undefined, severityValue: string | undefined, note = "";
@@ -64,13 +63,13 @@ export async function rounds(argv: string[]): Promise<number> {
   const inputPath = existsSync(resolve(id)) ? resolve(id) : undefined;
   const folders = inputPath ? roundFoldersForWorktree(ws, inputPath) : [];
   if (inputPath && folders.length) {
-    if (diagnose) { console.error(m("--diagnose needs an issue ID", "--diagnose precisa do ID da issue")); return 2; }
+    if (diagnose) { console.error("--diagnose needs an issue ID"); return 2; }
     const runs = folders.map((dir) => ({ folder: dir.slice(join(ws, ".orquestra").length + 1), metrics: collectRounds(ws, id, max, true, dir) })).filter((x) => x.metrics);
     if (json) { console.log(JSON.stringify({ worktree: inputPath, outputs: runs }, null, 2)); return 0; }
     for (const run of runs) {
       const x = run.metrics!;
-      console.log(`${run.folder}  ${mark(x)}  ${m("alert", "alerta")}: ${x.level}`);
-      console.log(m(`rounds ${x.rounds} of max ${x.max}`, `rodadas ${x.rounds} de no máx. ${x.max}`));
+      console.log(`${run.folder}  ${mark(x)}  ${"alert"}: ${x.level}`);
+      console.log(`rounds ${x.rounds} of max ${x.max}`);
       for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${f.fresh ? `  fresh=${f.fresh}` : ""}`);
     }
     return 0;
@@ -79,48 +78,47 @@ export async function rounds(argv: string[]): Promise<number> {
   if (!x) {
     const archived = findArchivedIssue(ws, id);
     console.error(archived
-      ? m(`${id} is archived; restore it first: orq gc --restore ${archived}`, `${id} está arquivada; restaure primeiro: orq gc --restore ${archived}`)
-      : m(`no rounds recorded for ${id} in ${ws}/.orquestra`, `nenhuma rodada registrada para ${id} em ${ws}/.orquestra`));
+      ? `${id} is archived; restore it first: orq gc --restore ${archived}`
+      : `no rounds recorded for ${id} in ${ws}/.orquestra`);
     return 1;
   }
   if (diagnose) return diagnoseIssue(ws, id, x);
   if (json) { console.log(JSON.stringify(x, null, 2)); return 0; }
-  console.log(`${id}  ${mark(x)}  ${m("alert", "alerta")}: ${x.level}${x.reasons.length ? ` (${x.reasons.map(why).join("; ")})` : ""}`);
-  const sevName: Record<string, string> = { blocker: m("blocker", "bloqueante"), critical: m("critical", "crítico"), major: m("major", "importante"), minor: m("minor", "menor"), suggestion: m("suggestion", "sugestão"), nit: "nit" };
-  const counts = Object.entries(x.bySeverity).sort(([a], [b]) => a.localeCompare(b)).map(([s, n]) => `${n} ${sevName[s] ?? s}`).join(", ") || m("0 findings", "0 achados");
-  console.log(m(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews: ${counts}${x.invalid ? ` (${x.invalid} invalid)` : ""}`,
-    `rodadas ${x.rounds} de no máx. ${x.max}; tempo total ${dur(x.secs)}; ${x.findings} achado(s) nas revisões: ${counts}${x.invalid ? ` (${x.invalid} inválido(s))` : ""}`));
-  if (x.followups) console.log(m("follow-ups (only review counts): ", "follow-ups (só review conta): ") + Object.entries(x.followups).map(([k, n]) => `${k} ${n}`).join(", "));
+  console.log(`${id}  ${mark(x)}  ${"alert"}: ${x.level}${x.reasons.length ? ` (${x.reasons.map(why).join("; ")})` : ""}`);
+  const sevName: Record<string, string> = { blocker: "blocker", critical: "critical", major: "major", minor: "minor", suggestion: "suggestion", nit: "nit" };
+  const counts = Object.entries(x.bySeverity).sort(([a], [b]) => a.localeCompare(b)).map(([s, n]) => `${n} ${sevName[s] ?? s}`).join(", ") || "0 findings";
+  console.log(`rounds ${x.rounds} of max ${x.max}; total time ${dur(x.secs)}; ${x.findings} finding(s) across reviews: ${counts}${x.invalid ? ` (${x.invalid} invalid)` : ""}`);
+  if (x.followups) console.log("follow-ups (only review counts): " + Object.entries(x.followups).map(([k, n]) => `${k} ${n}`).join(", "));
   if (x.design?.length) {
-    console.log(m("design rubric (per reviewer and model):", "rubrica de design (por revisor e modelo):"));
-    for (const d of x.design) console.log(`  ${d.agent} / ${d.model}: ${d.reviews} ${m("reviews", "revisões")}, ${d.findings} ${m("findings", "achados")} (${d.perReview}/review; ${d.per100Lines ?? "-"}/100 ${m("changed lines", "linhas alteradas")}), `
-      + `${m("accepted", "aceitos")} ${d.acceptanceRate === null ? "-" : `${d.acceptanceRate}%`} (${d.accepted}/${d.accepted + d.ignored}), `
-      + `${m("invalid", "inválidos")} ${d.invalidRate === null ? "-" : `${d.invalidRate}%`} (${d.invalid}), ${m("add/remove", "adicionar/remover")} ${d.add}/${d.remove}, `
-      + `${m("extra rounds", "rodadas extras")} ${d.extraRounds}`);
+    console.log("design rubric (per reviewer and model):");
+    for (const d of x.design) console.log(`  ${d.agent} / ${d.model}: ${d.reviews} ${"reviews"}, ${d.findings} ${"findings"} (${d.perReview}/review; ${d.per100Lines ?? "-"}/100 ${"changed lines"}), `
+      + `${"accepted"} ${d.acceptanceRate === null ? "-" : `${d.acceptanceRate}%`} (${d.accepted}/${d.accepted + d.ignored}), `
+      + `${"invalid"} ${d.invalidRate === null ? "-" : `${d.invalidRate}%`} (${d.invalid}), ${"add/remove"} ${d.add}/${d.remove}, `
+      + `${"extra rounds"} ${d.extraRounds}`);
   }
-  if (x.fronts?.length) console.log(m("fronts (only open ones count):", "frentes (só as abertas contam):"));
+  if (x.fronts?.length) console.log("fronts (only open ones count):");
   for (const f of x.fronts ?? []) console.log(`  ${f.name}  r${f.rounds}/${x.max}  ${state(f.state)}${f.fresh ? `  fresh=${f.fresh}` : ""}${Object.keys(f.followups).length ? `  (${Object.entries(f.followups).map(([k, n]) => `${k} ${n}`).join(", ")})` : ""}`);
-  for (const r of x.perRound) console.log(`  ${r.round === 0 ? m("impl + review", "impl + revisão") : m(`fix ${r.round} + review`, `fix ${r.round} + revisão`)}: ${dur(r.secs)}`);
-  if (x.repeats.length) console.log(m("repeated findings:", "achados repetidos:"));
-  for (const r of x.repeats) console.log(`  [${m("rounds", "rodadas")} ${r.rounds.join(",")}] ${r.title.slice(0, 100)}`);
+  for (const r of x.perRound) console.log(`  ${r.round === 0 ? "impl + review" : `fix ${r.round} + review`}: ${dur(r.secs)}`);
+  if (x.repeats.length) console.log("repeated findings:");
+  for (const r of x.repeats) console.log(`  [${"rounds"} ${r.rounds.join(",")}] ${r.title.slice(0, 100)}`);
   const d = latestDiagnosis(join(ws, ".orquestra", id));
-  if (d) console.log(`${m("diagnosis", "diagnóstico")} ${d.n}: ${d.line ?? m("(no RECOMMENDATION line)", "(sem linha RECOMMENDATION)")}`);
+  if (d) console.log(`${"diagnosis"} ${d.n}: ${d.line ?? "(no RECOMMENDATION line)"}`);
   return 0;
 }
 
 /** --invalid: mark findings of one review wrong, or list them (numbered as the marks count them) when no number is given. */
 function invalidate(dir: string, review: string, nums: number[], why: string): number {
   const file = join(dir, `${review}.out.md`);
-  if (!existsSync(file)) { console.error(m(`no review answer ${file}`, `sem resposta de revisão ${file}`)); return 1; }
+  if (!existsSync(file)) { console.error(`no review answer ${file}`); return 1; }
   if (!nums.length) {
     const fs = parseFindings(readFileSync(file, "utf8"), 0);
-    if (!fs.length) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
+    if (!fs.length) console.log(`${review}: no tagged findings`);
     const invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
     fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1), f.design, f.designAction)} ${f.title.slice(0, 120)}`));
     return 0;
   }
   try {
-    for (const [i, f] of markInvalid(dir, review, nums, why).entries()) console.log(`${m("invalid", "inválido")}: ${review} ${nums[i]}. [${f.severity}] ${f.title.slice(0, 120)}`);
+    for (const [i, f] of markInvalid(dir, review, nums, why).entries()) console.log(`${"invalid"}: ${review} ${nums[i]}. [${f.severity}] ${f.title.slice(0, 120)}`);
     return 0;
   } catch (e) { console.error((e as Error).message); return 2; }
 }
@@ -128,10 +126,10 @@ function invalidate(dir: string, review: string, nums: number[], why: string): n
 /** --severity: override one finding, or list a review's effective severities when no number is given. */
 function setSeverity(dir: string, review: string, n: number | undefined, raw: string | undefined, why: string): number {
   const file = join(dir, `${review}.out.md`);
-  if (!existsSync(file)) { console.error(m(`no review answer ${file}`, `sem resposta de revisão ${file}`)); return 1; }
+  if (!existsSync(file)) { console.error(`no review answer ${file}`); return 1; }
   const fs = parseFindings(readFileSync(file, "utf8"), 0), invalid = readInvalid(dir).get(review) ?? new Set<number>(), overrides = readSeverity(dir).get(review) ?? new Map<number, string>();
   if (n === undefined) {
-    if (fs.length === 0) console.log(m(`${review}: no tagged findings`, `${review}: nenhum achado marcado`));
+    if (fs.length === 0) console.log(`${review}: no tagged findings`);
     fs.forEach((f, i) => console.log(`${i + 1}. ${findingLabel(f.severity, overrides.get(i + 1), invalid.has(i + 1), f.design, f.designAction)} ${f.title.slice(0, 120)}`));
     return 0;
   }
@@ -153,7 +151,7 @@ const orq = (...a: string[]) => spawnSync(process.execPath, [CLI, ...a], { encod
 
 /** --diagnose: pick a watchdog, run it read only on the evidence, keep its answer as diagnosis-<rounds>.md. */
 async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number> {
-  if (x.level === "ok") { console.log(m(`${id}: level is ok, no diagnosis needed`, `${id}: nível ok, não precisa de diagnóstico`)); return 0; }
+  if (x.level === "ok") { console.log(`${id}: level is ok, no diagnosis needed`); return 0; }
   const dir = join(ws, ".orquestra", id), prefix = join(dir, `watchdog-${x.rounds}-${Date.now()}`), out = join(dir, `diagnosis-${x.rounds}.md`);
   // The implementer, when known (impl-<repo>.pick saved by the playbook): the watchdog must be another vendor.
   const pickOf = (re: RegExp) => readdirSync(dir).filter((n) => re.test(n))
@@ -164,7 +162,7 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
   // A watchdog still running for this issue (a previous --diagnose that timed out or was interrupted): don't start another.
   for (const n of readdirSync(dir).filter((f) => /^watchdog-.+\.pid$/.test(f))) {
     const pid = Number(readFileSync(join(dir, n), "utf8"));
-    if (pid && alive(pid)) { console.error(m(`a watchdog for ${id} is still running (${n}, pid ${pid}); wait for it or stop it first`, `um watchdog de ${id} ainda está rodando (${n}, pid ${pid}); espere ou encerre antes`)); return 1; }
+    if (pid && alive(pid)) { console.error(`a watchdog for ${id} is still running (${n}, pid ${pid}); wait for it or stop it first`); return 1; }
   }
   const ev = evidence(dir, new Set(x.fronts?.filter((f) => f.state !== "open").map((f) => f.name)), new Set(x.fronts?.map((f) => f.name)));
   writeFileSync(`${prefix}.md`, buildPrompt(x, ev.fixes, ev.reviews));
@@ -176,7 +174,7 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
   for (let attempt = 0; attempt < 2; attempt++) {
     const p = orq("pick", "watchdog", "--level", "simple", "-w", ws, ...(implPick ? ["--impl-agent", implPick] : []), ...reviewers.flatMap((r) => ["--review-agent", r]), ...excluded.flatMap((e) => ["--exclude-agent", e]));
     if (p.status !== 0) {
-      if (first) { console.error(m("the watchdog agent failed; no diagnosis written", "o agente watchdog falhou; diagnóstico não gravado")); return first.rc; }
+      if (first) { console.error("the watchdog agent failed; no diagnosis written"); return first.rc; }
       console.error(p.stderr.trim() || `orq pick watchdog: exit ${p.status}`); return p.status ?? 1;
     }
     const picked = p.stdout.trim().split(/\s+/), agent = /(?:^|\s)-a (\S+)/.exec(p.stdout)?.[1];
@@ -190,7 +188,7 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
       process.stderr.write(a.stderr); process.stdout.write(a.stdout);
       const rc = a.status !== 0 ? a.status ?? 1 : await finish(await wait(["--timeout", String(WATCHDOG_TIMEOUT), run]), run, out, agent, attempt === 1 || !agent);
       if (rc === 0 || rc === 124 || !agent) return rc;
-      if (attempt === 0) console.error(m(`watchdog ${agent} failed; retrying with another agent`, `watchdog ${agent} falhou; tentando com outro agente`));
+      if (attempt === 0) console.error(`watchdog ${agent} failed; retrying with another agent`);
       first = { rc }; excluded.push(agent);
     }
   }
@@ -202,10 +200,10 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
 }
 
 async function finish(rc: number, prefix: string, out: string, agent?: string, final = true): Promise<number> {
-  if (rc === 124) { console.error(m(`diagnosis not written: the watchdog agent did not finish in ${WATCHDOG_TIMEOUT}s`, `diagnóstico não gravado: o agente watchdog não terminou em ${WATCHDOG_TIMEOUT}s`)); return 124; }
-  if (rc !== 0 || !existsSync(`${prefix}.out.md`)) { if (final) console.error(m("the watchdog agent failed; no diagnosis written", "o agente watchdog falhou; diagnóstico não gravado")); return 1; }
+  if (rc === 124) { console.error(`diagnosis not written: the watchdog agent did not finish in ${WATCHDOG_TIMEOUT}s`); return 124; }
+  if (rc !== 0 || !existsSync(`${prefix}.out.md`)) { if (final) console.error("the watchdog agent failed; no diagnosis written"); return 1; }
   copyFileSync(`${prefix}.out.md`, out);
-  console.log(m(`diagnosis saved to ${out}${agent ? ` (by ${agent})` : ""}`, `diagnóstico gravado em ${out}${agent ? ` (por ${agent})` : ""}`));
-  console.log(recommendation(readFileSync(out, "utf8")) ?? m("(no RECOMMENDATION line in the answer)", "(sem linha RECOMMENDATION na resposta)"));
+  console.log(`diagnosis saved to ${out}${agent ? ` (by ${agent})` : ""}`);
+  console.log(recommendation(readFileSync(out, "utf8")) ?? "(no RECOMMENDATION line in the answer)");
   return 0;
 }

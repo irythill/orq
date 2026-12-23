@@ -60,7 +60,7 @@ export function buildPrompt(x: Metrics, fixes: Doc[], reviews: Doc[], cap = DIAG
     ``,
     `## Answer format`,
     `A short diagnosis (at most 15 lines): the cause, with the evidence (which round, which file or finding). Then, as the LAST lines:`,
-    `INSTRUCTION: <only for refix: what the next fix must do differently, e.g. which pattern to fix everywhere>`,
+    `INSTRUCTION: <only for refix: what the next fix must do differently, e.g. which pattern to fix everywhere; one concrete direction, never "X or Y">`,
     `RECOMMENDATION: <${RECOMMENDATIONS.join(" | ")}> - one sentence why`,
     `where continue = the open blockers are few and clear, one more round of the same kind should close them;`,
     `refix = the fixes treat symptoms: one more round with the INSTRUCTION (root cause, every occurrence) should close it;`,

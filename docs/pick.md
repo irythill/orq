@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/pick.md)
-
 # How orq picks agents
 
 ## How `orq pick` chooses
@@ -61,6 +59,10 @@ is configured, it fails or times out, or its answer is invalid, the pick prints 
 without `--classify` and emits a short warning on stderr. When a suggestion is parsed, the returned arguments carry
 the suggestion and the final pick level into `.job.json` as metadata. Review picks also pass `--level` to the agent as usual.
 
+Claude read-only children (`-r`) use plan permission mode when headless. On an interactive screen (`-T`), or when
+screens are enabled by machine configuration, they use non-prompting permissions with edit, write, notebook, and shell
+tools denied, so a finished review does not wait for plan approval.
+
 ## Under-classification
 
 `orq stats` flags an implementation front (one `impl-<front>` session, same grouping as `orq rounds`) as under-classified
@@ -108,13 +110,19 @@ Other agents get no readings (nothing is guessed), and a reading the stream does
 | check | config (defaults) | at the limit |
 |---|---|---|
 | turns, new tokens (input + cache writes + output), context re-sent per turn | `turns = [400, 1000]`, `tokens = [3_000_000, 10_000_000]`, `context = [300_000, 600_000]` (`[soft, hard]`) | soft: one `[ORQ AGENT WARN]` line to the conductor; hard: stop, `reason=budget` |
-| the same file edited N times | `same_file_edits = 40` | stop, `reason=loop` |
-| the same command run N times with no edit between | `same_command = 8` | stop, `reason=loop` |
-| the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop` |
-| N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop` |
+| the same file edited N times | `same_file_edits = 40` | stop, `reason=loop file=<path> edits=<n>` |
+| the same command run N times with no edit between | `same_command = 8` | stop, `reason=loop cmd=<command> count=<n>` |
+| the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop error=<message> count=<n>` |
+| N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop turns=<n>` |
 | a follow-up (`-R`) that names many files the run never touched | `scope_new_files = 6` | warning at launch: a separate agent may fit better |
 | `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | note at launch: keep `-R` |
 | `-R` on a session whose last turn re-sent more than the `context` hard limit | (the `context` hard limit) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary |
+
+A `reason=loop` stop also adds `dirty=yes|no`: whether the worktree still has uncommitted changes at the cut. `cmd`
+and `error` are single-line, truncated, and percent-encoded if they contain whitespace (same `key=value` rule as the
+rest of `.done`); decode with `readDoneField` rather than a bare regex. The `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]`
+line carries the same fields as written, still percent-encoded — a raw space there would break the line's own
+`key=value` parsing just as it would in `.done`.
 | an answer naming repo files that don't exist | always | `refs-missing=N` in `.done` and the done line |
 | an answer saying the tests pass while `orq verify` fails on the same commit | always | `claimed-pass=<prefix>` in the verify's `.done`, its report and the done line |
 

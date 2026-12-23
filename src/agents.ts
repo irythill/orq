@@ -38,7 +38,6 @@ import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
 import type { Obj } from "./config.js";
-import { m } from "./i18n.js";
 import { configDir, stateDir } from "./paths.js";
 
 export interface AgentDef {
@@ -121,9 +120,21 @@ export const commitMessage = (answer: string, fallback: string) =>
 export const useThrowaway = (def: Pick<AgentDef, "throwaway">, ro: boolean, resume: boolean, inGit: boolean) =>
   Boolean(def.throwaway && ro && !resume && inGit);
 
-const CODEX_MCP = "{codex_mcp}";
-const CLAUDE = "claude -p --strict-mcp-config --output-format stream-json --verbose [--model {model}] --effort {effort:low}";
-const CLAUDE_TUI = "claude --strict-mcp-config [--model {model}] --effort {effort:low}";
+/** Screen read-only Claude avoids plan approval by disabling every tool that can mutate files or run shell commands. */
+export function modeFor(ro: boolean, screen: boolean, agent: string, readonlyMode: string, writeMode: string): string {
+  return ro && screen && agent === "claude" ? "--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash" : ro ? readonlyMode : writeMode;
+}
+
+// ChatGPT apps are account connectors (mail, drive...): outside what a child may reach, like a disabled MCP server.
+const CODEX_MCP = "{codex_mcp} --disable apps";
+/**
+ * Claude built-in tools that publish or act outside the machine; --strict-mcp-config does not cover them, since they
+ * are not MCP servers. A child once published an internal doc to claude.ai with Artifact.
+ */
+const CLAUDE_OUTBOUND = "--disallowedTools Artifact ArtifactComments ArtifactData ArtifactCheck DesignSync SendToProject " +
+  "SendToProjectContext RemoteTrigger PushNotification CronCreate CronDelete CronList SendMessage";
+const CLAUDE = `claude -p --strict-mcp-config ${CLAUDE_OUTBOUND} --output-format stream-json --verbose [--model {model}] --effort {effort:low}`;
+const CLAUDE_TUI = `claude --strict-mcp-config ${CLAUDE_OUTBOUND} [--model {model}] --effort {effort:low}`;
 const OPENCODE ="opencode run --standalone --format json [-m {model}]"; // v2: effort goes in the model, "provider/model#variant"
 const AGY = "agy --output-format stream-json --sandbox [--model {model}] [--effort {effort}]";
 const COPILOT = "-s -C {dir} --disable-builtin-mcps {copilot_mcp} --allow-tool 'shell(git diff:*)' " +
@@ -268,8 +279,7 @@ export function agentDef(cfg: Obj, name: string): AgentDef {
   const user = ((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {};
   const def = { ...(BUILTIN_AGENTS[name] ?? {}), ...user } as AgentDef;
   if (typeof def.run !== "string")
-    throw new Error(m(`unknown agent: ${name} (built in: ${Object.keys(BUILTIN_AGENTS).join(", ")}; others need agents.${name}.run in the config)`,
-      `agente desconhecido: ${name} (embutidos: ${Object.keys(BUILTIN_AGENTS).join(", ")}; outros precisam de agents.${name}.run no config)`));
+    throw new Error(`unknown agent: ${name} (built in: ${Object.keys(BUILTIN_AGENTS).join(", ")}; others need agents.${name}.run in the config)`);
   return def;
 }
 
@@ -295,8 +305,7 @@ export function missingBinary(cfg: Obj, name: string): string | undefined {
   let bin: string | undefined;
   try { bin = tokenize(agentDef(cfg, name).run)[0]?.text; } catch { return undefined; }
   if (!bin || onPath(bin)) return undefined;
-  return m(`\`${bin}\` not found on PATH (installed for another Node version? reinstall it)`,
-    `\`${bin}\` não está no PATH (instalado para outra versão do Node? reinstale)`);
+  return `\`${bin}\` not found on PATH (installed for another Node version? reinstall it)`;
 }
 
 export type Vars = Record<string, string | string[] | undefined>;
@@ -327,7 +336,7 @@ const PH = /\{(\w+)(?::([^}]*))?\}/g;
 
 function expandWords(ws: string[], vars: Vars, optional: boolean): string[] {
   const names = ws.flatMap((w) => [...w.matchAll(PH)].map((x) => x[1]));
-  for (const n of names) if (!(n in vars)) throw new Error(m(`unknown placeholder {${n}}`, `placeholder desconhecido {${n}}`));
+  for (const n of names) if (!(n in vars)) throw new Error(`unknown placeholder {${n}}`);
   const list = optional ? names.find((n) => Array.isArray(vars[n])) : undefined;
   if (list) return (vars[list] as string[]).flatMap((v) => expandWords(ws, { ...vars, [list]: v }, true));
   const out: string[] = [];
@@ -529,6 +538,5 @@ export function unknownModel(name: string, def: Pick<AgentDef, "list_models">, m
   if (!ids || ids.includes(model)) return undefined;
   ids = listModels(name, def, true); // the agent may have been updated since the cached listing
   if (!ids || ids.includes(model)) return undefined;
-  return m(`${name} has no model ${model} (from \`${def.list_models}\`): ${ids.join(", ")}. Update the model in [agents.${name}.models.*] or pass another -m. Nothing started.`,
-    `${name} não tem o modelo ${model} (pelo \`${def.list_models}\`): ${ids.join(", ")}. Atualize o modelo em [agents.${name}.models.*] ou passe outro -m. Nada foi iniciado.`);
+  return `${name} has no model ${model} (from \`${def.list_models}\`): ${ids.join(", ")}. Update the model in [agents.${name}.models.*] or pass another -m. Nothing started.`;
 }

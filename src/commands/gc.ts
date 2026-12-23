@@ -3,7 +3,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { issueFromName, issuePattern, issuesWithLiveAgent } from "../issue.js";
 import { alive } from "../lock.js";
 import { type Ev, readLog } from "../notice.js";
@@ -110,12 +109,12 @@ function archiveIssue(ws: string, issue: string, maxRounds: number): boolean {
 function restoreIssue(ws: string, rawId: string): number {
   const orq = join(ws, ".orquestra"), archiveDir = join(orq, ARCHIVE_DIR);
   const issue = findArchivedIssue(ws, rawId), tar = issue && join(archiveDir, `${issue}.tar.gz`);
-  if (!issue || !tar || !existsSync(tar)) { console.error(m(`no archive found for ${rawId}`, `nenhum arquivo encontrado para ${rawId}`)); return 1; }
-  if (existsSync(join(orq, issue))) { console.error(m(`${issue} already exists; remove it before restoring`, `${issue} já existe; remova antes de restaurar`)); return 1; }
+  if (!issue || !tar || !existsSync(tar)) { console.error(`no archive found for ${rawId}`); return 1; }
+  if (existsSync(join(orq, issue))) { console.error(`${issue} already exists; remove it before restoring`); return 1; }
   const r = spawnSync("tar", ["-xzf", tar, "-C", orq], { encoding: "utf8" });
-  if (r.status !== 0) { console.error(m(`restore failed: ${(r.stderr || "").trim()}`, `falha ao restaurar: ${(r.stderr || "").trim()}`)); return 1; }
+  if (r.status !== 0) { console.error(`restore failed: ${(r.stderr || "").trim()}`); return 1; }
   rmSync(tar, { force: true }); rmSync(join(archiveDir, `${issue}.json`), { force: true });
-  console.log(m(`restored ${issue} to ${join(orq, issue)}`, `${issue} restaurada em ${join(orq, issue)}`));
+  console.log(`restored ${issue} to ${join(orq, issue)}`);
   return 0;
 }
 
@@ -151,7 +150,7 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     const prod = conf?.prod_ref || head || "origin/main";
     const fetchRef = prod.replace(/^origin\//, "");
     if (git(repo, "fetch", "origin", fetchRef).status !== 0 && !fetchWarned) {
-      console.error(m("WARNING: git fetch failed; using local refs", "AVISO: git fetch falhou; usando as refs locais")); fetchWarned = true;
+      console.error("WARNING: git fetch failed; using local refs"); fetchWarned = true;
     }
     const prodTree = output(repo, "rev-parse", `${prod}^{tree}`);
     for (const wt of worktrees) {
@@ -166,13 +165,13 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
       const status = output(path, "status", "--porcelain");
       const unpushed = output(repo, "rev-list", branch, "--not", "--remotes");
       let reason = "", verdict: Row["verdict"] = "REMOVABLE";
-      if (status) { verdict = "KEEP"; reason = m("uncommitted changes", "alterações não commitadas"); }
+      if (status) { verdict = "KEEP"; reason = "uncommitted changes"; }
       const ownerFile = issue && join(ws, ".orquestra", issue, "owner");
       if (verdict !== "KEEP" && ownerFile && existsSync(ownerFile) && aliveOwner(readFileSync(ownerFile, "utf8"))) {
-        verdict = "KEEP"; reason = m("issue has a live owner", "issue tem um responsável ativo");
+        verdict = "KEEP"; reason = "issue has a live owner";
       }
       // A child agent of the issue whose state says running and whose pid is alive (the board's rule).
-      if (verdict !== "KEEP" && issue && liveAgents.has(issue)) { verdict = "KEEP"; reason = m("child agent may still be running", "um agente filho pode estar em execução"); }
+      if (verdict !== "KEEP" && issue && liveAgents.has(issue)) { verdict = "KEEP"; reason = "child agent may still be running"; }
       let merged = false;
       if (verdict !== "KEEP") {
         // Merged counts only if the PR's head is the local head: a commit made after the merge must not be lost.
@@ -183,38 +182,38 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
         } else ghUnavailable = true;
       }
       const inBase = verdict !== "KEEP" && !!prodTree && output(repo, "merge-tree", "--write-tree", prod, branch) === prodTree;
-      if (verdict !== "KEEP" && unpushed && !merged && !inBase) { verdict = "KEEP"; reason = m("commits not contained in remote refs", "commits fora das refs remotas"); }
-      else if (verdict !== "KEEP" && (merged || inBase)) { verdict = "REMOVABLE"; reason = merged ? "PR merged" : m("content is in base", "conteúdo já está na base"); }
+      if (verdict !== "KEEP" && unpushed && !merged && !inBase) { verdict = "KEEP"; reason = "commits not contained in remote refs"; }
+      else if (verdict !== "KEEP" && (merged || inBase)) { verdict = "REMOVABLE"; reason = merged ? "PR merged" : "content is in base"; }
       else if (verdict !== "KEEP") {
         const prs = gh(repo, ["pr", "list", "--head", branch, "--state", "all", "--json", "number,state", "--limit", "20"]);
         let list: { number: number; state: string }[] = [], lookupFailed = prs.status !== 0;
         if (!lookupFailed) { try { list = JSON.parse(prs.stdout); } catch { lookupFailed = true; } }
         if (lookupFailed) ghUnavailable = true;
         const open = list.find((p) => p.state === "OPEN");
-        if (open) { verdict = "KEEP"; reason = m(`PR open (#${open.number})`, `PR aberto (#${open.number})`); }
+        if (open) { verdict = "KEEP"; reason = `PR open (#${open.number})`; }
         else {
           const closed = list.find((p) => p.state === "CLOSED"), done = list.find((p) => p.state === "MERGED");
           const commit = output(repo, "log", "-1", "--format=%ct", branch);
           const age = commit === undefined ? undefined : Math.floor((clock() - Number(commit) * 1000) / 86400_000);
-          const last = age === undefined ? "" : m(`; last commit ${age} day(s) ago`, `; último commit há ${age} dia(s)`);
-          const pr = lookupFailed ? m("PR lookup failed", "consulta de PR falhou")
-            : done ? m(`PR merged (#${done.number}) but later commits are not in base`, `PR mergeado (#${done.number}), mas commits posteriores não estão na base`)
-            : closed ? m(`PR closed without merge (#${closed.number})`, `PR fechado sem merge (#${closed.number})`) : m("no PR", "sem PR");
+          const last = age === undefined ? "" : `; last commit ${age} day(s) ago`;
+          const pr = lookupFailed ? "PR lookup failed"
+            : done ? `PR merged (#${done.number}) but later commits are not in base`
+            : closed ? `PR closed without merge (#${closed.number})` : "no PR";
           verdict = "STALE"; reason = pr + last;
         }
       }
       rows.push({ repo: repoName, worktree: basename(path), branch, verdict, reason, path });
     }
   }
-  if (ghUnavailable) console.error(m("NOTE: gh unavailable or failed; PR signals were skipped", "NOTA: gh indisponível ou falhou; sinais de PR ignorados"));
+  if (ghUnavailable) console.error("NOTE: gh unavailable or failed; PR signals were skipped");
   let failed = false;
   for (const row of rows.filter((r) => r.verdict === "REMOVABLE")) {
     const pids = yes ? stopWorktreeProcesses(row.path) : worktreeProcesses(row.path).map(describe);
-    if (pids.length) row.reason += `; ${yes ? m("stopped processes", "processos encerrados") : m("processes to stop", "processos a encerrar")}: ${pids.join(", ")}`;
+    if (pids.length) row.reason += `; ${yes ? "stopped processes" : "processes to stop"}: ${pids.join(", ")}`;
     if (!yes) continue;
     const removed = git(join(ws, row.repo), "worktree", "remove", row.path);
-    if (removed.status !== 0) { failed = true; row.reason += `; ${m("worktree removal failed", "falha ao remover worktree")}`; continue; }
-    if (git(join(ws, row.repo), "branch", "-D", row.branch).status !== 0) { failed = true; row.reason += `; ${m("branch deletion failed", "falha ao excluir branch")}`; }
+    if (removed.status !== 0) { failed = true; row.reason += `; ${"worktree removal failed"}`; continue; }
+    if (git(join(ws, row.repo), "branch", "-D", row.branch).status !== 0) { failed = true; row.reason += `; ${"branch deletion failed"}`; }
     git(join(ws, row.repo), "worktree", "prune");
   }
   const configuredHours = Number(getPath(cfg, "ui.board_retention_hours") ?? 24);
@@ -236,27 +235,27 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
   for (const d of dirs) {
     const name = d.name, id = issueFromName(name, issuePat);
     if (!id || id.toLowerCase() !== name.toLowerCase()) {
-      archiveRows.push({ issue: name, verdict: "NOT AN ISSUE", reason: m("not an issue, left alone", "não é uma issue, deixada em paz") });
+      archiveRows.push({ issue: name, verdict: "NOT AN ISSUE", reason: "not an issue, left alone" });
       continue;
     }
     const dir = join(orq, name), ownerFile = join(dir, "owner");
     if (existsSync(ownerFile) && aliveOwner(readFileSync(ownerFile, "utf8"))) {
-      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("issue has a live owner", "issue tem um responsável ativo") });
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: "issue has a live owner" });
     } else if (issuesWithWorktree.has(name.toLowerCase())) {
-      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("issue has a worktree", "issue tem uma worktree") });
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: "issue has a worktree" });
     } else if (liveAgents.has(name)) {
-      archiveRows.push({ issue: name, verdict: "KEEP", reason: m("child agent may still be running", "um agente filho pode estar em execução") });
+      archiveRows.push({ issue: name, verdict: "KEEP", reason: "child agent may still be running" });
     } else {
       const age = Math.floor((clock() - latestMtime(dir)) / 86400_000);
       archiveRows.push(age < retentionDays
-        ? { issue: name, verdict: "KEEP", reason: m(`activity ${age} day(s) ago`, `atividade há ${age} dia(s)`) }
-        : { issue: name, verdict: "ARCHIVABLE", reason: m(`no activity in ${age} day(s) (retention ${retentionDays})`, `sem atividade há ${age} dia(s) (retenção ${retentionDays})`) });
+        ? { issue: name, verdict: "KEEP", reason: `activity ${age} day(s) ago` }
+        : { issue: name, verdict: "ARCHIVABLE", reason: `no activity in ${age} day(s) (retention ${retentionDays})` });
     }
   }
   let archiveFailed = false;
   if (yes) for (const row of archiveRows.filter((r) => r.verdict === "ARCHIVABLE")) {
-    if (archiveIssue(ws, row.issue, maxRounds)) row.reason += `; ${m("archived", "arquivada")}`;
-    else { archiveFailed = true; row.reason += `; ${m("archiving failed; kept", "falha ao arquivar; mantida")}`; }
+    if (archiveIssue(ws, row.issue, maxRounds)) row.reason += `; ${"archived"}`;
+    else { archiveFailed = true; row.reason += `; ${"archiving failed; kept"}`; }
   }
 
   const agentStates = stale.map(({ unit, state, ageHours }) => ({ unit, state, ageHours, removed: yes }));
@@ -266,16 +265,16 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     const w = table[0].map((_, i) => Math.max(...table.map((t) => t[i].length)));
     console.log(table.map((t) => t.map((c, i) => i < t.length - 1 ? c.padEnd(w[i]) : c).join("  ")).join("\n"));
     if (archiveRows.length) {
-      console.log("\n" + m("Issue folders", "Pastas de issue"));
+      console.log("\n" + "Issue folders");
       const at = [["ISSUE", "VERDICT", "REASON"], ...archiveRows.map((r) => [r.issue, r.verdict, r.reason])];
       const aw = at[0].map((_, i) => Math.max(...at.map((t) => t[i].length)));
       console.log(at.map((t) => t.map((c, i) => i < t.length - 1 ? c.padEnd(aw[i]) : c).join("  ")).join("\n"));
     }
   }
   if (stale.length && !json) {
-    console.log(`\n${m("Agent state", "Estado dos agentes")}`);
+    console.log(`\n${"Agent state"}`);
     for (const row of stale) console.log(`${yes ? "REMOVED" : "STALE"}  ${row.unit}  ${row.state}  ${row.ageHours}h`);
-    if (!yes) console.log(m(`--yes removes these registry rows (retention ${retentionHours}h)`, `--yes remove estes registros (retenção ${retentionHours}h)`));
+    if (!yes) console.log(`--yes removes these registry rows (retention ${retentionHours}h)`);
   }
   return failed || archiveFailed ? 1 : 0;
 }

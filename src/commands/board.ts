@@ -9,7 +9,6 @@ import { colorMode } from "../banner.js";
 import { collectCi, collectedAt, type CiEntry, loadCache as loadCiCache } from "../ci.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
-import { m, setLang } from "../i18n.js";
 import { agentDisplayName, argvModel } from "../agents.js";
 import { alive, status as lockStatus } from "../lock.js";
 import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
@@ -522,21 +521,21 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   // Red line(s) first: a failure the conductor may not know about is what a person must see before anything else.
   if (s.notices.length) {
     const ago = (at: number) => dur(Math.max(0, Math.round((new Date(s.at).getTime() - at) / 1000)));
-    out.push(` ${c.err}${c.b}✗ ${m(`${s.notices.length} failure(s) the conductor may not know about`, `${s.notices.length} falha(s) que o conductor pode não saber`)}${c.r}`);
+    out.push(` ${c.err}${c.b}✗ ${`${s.notices.length} failure(s) the conductor may not know about`}${c.r}`);
     for (const n of s.notices.slice(0, 5)) {
       const what = n.line.replace(/^\[[^\]]+\] /, "").replace(/ answer: .*/, "");
-      out.push(` ${c.err}  ${fit(n.issue ?? "-", 10)}${c.r} ${c.ink}${fit(what, Math.max(20, W - 44))}${c.r} ${c.err}${n.why === "undelivered" ? m("not delivered", "não entregue") : m("not acknowledged", "sem resposta")}${c.r} ${c.mut}${ago(n.at)}${m(" ago", " atrás")}${c.r}`);
+      out.push(` ${c.err}  ${fit(n.issue ?? "-", 10)}${c.r} ${c.ink}${fit(what, Math.max(20, W - 44))}${c.r} ${c.err}${n.why === "undelivered" ? "not delivered" : "not acknowledged"}${c.r} ${c.mut}${ago(n.at)}${" ago"}${c.r}`);
     }
   }
 
-  section("TRANSPORT", m("test queue", "fila de testes"));
+  section("TRANSPORT", "test queue");
   for (const h of s.queue.holders)
-    out.push(` ${c.acc}▶ REC${c.r}  ${c.ink}${fit(h.label, 34)}${c.r} ${c.ok}${m("running", "rodando")}${c.r} ${c.ink}${dur(h.secs).padEnd(7)}${c.r} ${c.ink2}${gb(h.mem)}${c.r}`
-      + (/^baseline\b/.test(h.label) ? `  ${c.wrn}${m("full suite", "suíte inteira")}${c.r}` : ""));
-  s.queue.waiters.forEach((w, i) => out.push(` ${c.mut}‖ ${String(i + 1).padStart(2, "0")}${c.r}   ${c.ink}${fit(w.label, 34)}${c.r} ${c.mut}${m("waiting", "esperando")} ${dur(w.secs)}${c.r}`));
-  if (!s.queue.holders.length && !s.queue.waiters.length) out.push(` ${c.mut}${m("empty", "vazia")}${c.r}`);
+    out.push(` ${c.acc}▶ REC${c.r}  ${c.ink}${fit(h.label, 34)}${c.r} ${c.ok}${"running"}${c.r} ${c.ink}${dur(h.secs).padEnd(7)}${c.r} ${c.ink2}${gb(h.mem)}${c.r}`
+      + (/^baseline\b/.test(h.label) ? `  ${c.wrn}${"full suite"}${c.r}` : ""));
+  s.queue.waiters.forEach((w, i) => out.push(` ${c.mut}‖ ${String(i + 1).padStart(2, "0")}${c.r}   ${c.ink}${fit(w.label, 34)}${c.r} ${c.mut}${"waiting"} ${dur(w.secs)}${c.r}`));
+  if (!s.queue.holders.length && !s.queue.waiters.length) out.push(` ${c.mut}${"empty"}${c.r}`);
 
-  section("TRACKS", m("agents", "agentes"));
+  section("TRACKS", "agents");
   // A finished or dead agent stops being news after a while; running ones always show. age = since its end (a
   // died row's end is unknown: since its start).
   const old = (a: Agent) => a.state !== "running" && a.state !== "idle" && a.age > hideH * 3600;
@@ -544,54 +543,54 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
   shownAgents.forEach((a, i) => {
     const agentLabel = fit(a.display ?? a.agent, 11);
     const n = `${c.mut}${String(i + 1).padStart(2, "0")}${c.r}`, who = `${c.ink}${fit(a.issue, 9)}${c.r} ${c.ink2}${fit(a.label, 22)}${c.r} `
-      + `${c.ink}${agentLabel}${c.r} ${c.mut}${fit(a.model ?? m("default", "padrão"), 17)}${c.r} ${c.ink}${(a.state === "died" ? "?" : dur(a.secs)).padEnd(7)}${c.r}`; // died: when it stopped is unknown
+      + `${c.ink}${agentLabel}${c.r} ${c.mut}${fit(a.model ?? "default", 17)}${c.r} ${c.ink}${(a.state === "died" ? "?" : dur(a.secs)).padEnd(7)}${c.r}`; // died: when it stopped is unknown
     if (a.state === "running" || a.state === "idle") {
       const pct = a.cap && a.mem ? Math.round(100 * a.mem / a.cap) : 0, used = 1 + 2 + 2 + 10 + 23 + 12 + 17 + 1 + 8 + 6 + 1 + 7 + 1;
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
-      const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${m("for", "há")} ${dur(a.secs)}${c.r}` : "";
+      const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${"for"} ${dur(a.secs)}${c.r}` : "";
       const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length);
-      const what = idle ? `${c.wrn}${m("idle", "ocioso")} ${dur(a.idleSecs ?? 0)}` : fit(a.activity ?? "", room).trimEnd();
+      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : fit(a.activity ?? "", room).trimEnd();
       out.push(` ${mark}${c.r} ${n}  ${who} ${meter(pct, 4)} ${c.ink2}${gb(a.mem).padEnd(6)}${c.r} ${c.ink2}${mt}${c.r}${c.mut}${what}${c.r}${warn}`);
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);
     } else if (a.state === "died")
-      out.push(` ${c.err}●${c.r} ${n}  ${who} ${c.err}${m("runner gone without finishing", "runner sumiu sem terminar")}${c.r}`);
-    else out.push(` ${a.state === "ok" ? c.ok : c.err}${a.state === "ok" ? "✓" : "✗"}${c.r} ${n}  ${c.mut}${a.issue.padEnd(9).slice(0, 9)} ${fit(a.label, 22)} ${agentLabel} ${fit(a.model ?? m("default", "padrão"), 17)} ${dur(a.secs).padEnd(7)} ${a.state}${a.reason ? ` ${a.reason}` : ""}${a.rc === undefined ? " rc=?" : a.rc ? ` rc=${a.rc}` : ""}${a.meter ? `  ${meterText(a.meter)}` : ""}${a.warning ? ` ⚠` : ""}${c.r}`);
+      out.push(` ${c.err}●${c.r} ${n}  ${who} ${c.err}${"runner gone without finishing"}${c.r}`);
+    else out.push(` ${a.state === "ok" ? c.ok : c.err}${a.state === "ok" ? "✓" : "✗"}${c.r} ${n}  ${c.mut}${a.issue.padEnd(9).slice(0, 9)} ${fit(a.label, 22)} ${agentLabel} ${fit(a.model ?? "default", 17)} ${dur(a.secs).padEnd(7)} ${a.state}${a.reason ? ` ${a.reason}` : ""}${a.rc === undefined ? " rc=?" : a.rc ? ` rc=${a.rc}` : ""}${a.meter ? `  ${meterText(a.meter)}` : ""}${a.warning ? ` ⚠` : ""}${c.r}`);
   });
-  if (!shownAgents.length) out.push(` ${c.mut}${m("none", "nenhum")}${c.r}`);
-  if (hidden) out.push(` ${c.mut}${m(`+${hidden} older finished hidden`, `+${hidden} antigos finalizados ocultos`)}${c.r}`);
+  if (!shownAgents.length) out.push(` ${c.mut}${"none"}${c.r}`);
+  if (hidden) out.push(` ${c.mut}${`+${hidden} older finished hidden`}${c.r}`);
 
-  section("MASTER", m("conductors", "conductors"));
+  section("MASTER", "conductors");
   for (const k of s.conductors)
     out.push(` ${c.ok}●${c.r} ${c.mut}${fit(k.name || k.id, 22)}${c.r} ${c.ink2}${fit(k.account || "-", 14)}${c.r} ${c.ink}${k.issues.map((i) => (k.rounds?.[i] ? `${i} ${mark(k.rounds[i])}` : i)).join("  ")}${c.r}`);
-  if (!s.conductors.length) out.push(` ${c.mut}${m("no claimed issues", "nenhuma issue reivindicada")}${c.r}`);
+  if (!s.conductors.length) out.push(` ${c.mut}${"no claimed issues"}${c.r}`);
 
-  section("PLANS", m("fronts and pending decisions", "frentes e decisões pendentes"));
+  section("PLANS", "fronts and pending decisions");
   for (const p of s.plans ?? []) {
     const pending = p.plan.decisions.filter((d) => d.pending);
-    out.push(` ${c.ink}${fit(p.name, 14)}${c.r} ${c.mut}${p.plan.fronts.map((f) => `${f.done ? "✓" : "○"} ${f.name}`).join("  ") || m("no fronts", "sem frentes")}${c.r}`);
-    out.push(`   ${pending.length ? c.wrn : c.mut}${m(`${pending.length} pending decision(s)`, `${pending.length} decisão(ões) pendente(s)`)}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
+    out.push(` ${c.ink}${fit(p.name, 14)}${c.r} ${c.mut}${p.plan.fronts.map((f) => `${f.done ? "✓" : "○"} ${f.name}`).join("  ") || "no fronts"}${c.r}`);
+    out.push(`   ${pending.length ? c.wrn : c.mut}${`${pending.length} pending decision(s)`}${pending.length ? `: ${fit(pending.map((d) => d.text).join("; "), Math.max(20, W - 32))}` : ""}${c.r}`);
   }
-  if (!(s.plans ?? []).length) out.push(` ${c.mut}${m("no plans", "nenhum plano")}${c.r}`);
+  if (!(s.plans ?? []).length) out.push(` ${c.mut}${"no plans"}${c.r}`);
   const unreviewed = (s.fronts ?? []).filter((f) => f.unreviewed);
   const shownUnreviewed = unreviewed.length > UNREVIEWED_LINES ? unreviewed.slice(0, UNREVIEWED_LINES - 1) : unreviewed;
   for (const f of shownUnreviewed) {
     const label = `${f.name} · ${basename(f.worktree)}`;
-    out.push(` ${c.wrn}${m("unreviewed", "sem revisão aprovada")}${c.r} ${c.ink}${fit(label, Math.max(20, W - 24)).trimEnd()}${c.r}`);
+    out.push(` ${c.wrn}${"unreviewed"}${c.r} ${c.ink}${fit(label, Math.max(20, W - 24)).trimEnd()}${c.r}`);
   }
   if (unreviewed.length > shownUnreviewed.length) {
     const more = unreviewed.length - shownUnreviewed.length, issues = new Set(unreviewed.slice(shownUnreviewed.length).map((f) => f.name)).size;
-    out.push(` ${c.wrn}${m(`+${more} more unreviewed`, `+${more} sem revisão aprovada`)}${c.r} ${c.mut}${m(`in ${issues} issue(s) · orq dash lists them`, `em ${issues} issue(s) · orq dash lista todas`)}${c.r}`);
+    out.push(` ${c.wrn}${`+${more} more unreviewed`}${c.r} ${c.mut}${`in ${issues} issue(s) · orq dash lists them`}${c.r}`);
   }
 
-  section("MONITOR", m("CI/CD", "CI/CD"));
+  section("MONITOR", "CI/CD");
   const ciMark: Record<CiEntry["state"], string> = { passed: `${c.ok}✓`, failed: `${c.err}✗`, running: `${c.acc}●`, queued: `${c.mut}‖`, none: `${c.mut}·` };
   for (const e of s.ci.entries) {
     const reviewMark = W >= 72 && e.bot?.sha === e.sha ? " R" : "";
     out.push(` ${ciMark[e.state]}${c.r} ${c.ink}${fit(e.issue, 10)}${c.r} ${c.ink2}${fit(e.repo, 14)}${c.r} ${c.mut}${fit(e.branch, 24)}${c.r} ${c.ink}${(e.pr ? `#${e.pr}` : "-").padEnd(6)}${c.r} ${c.ink2}${e.state}${reviewMark}${c.r}`);
   }
-  if (!s.ci.entries.length) out.push(` ${c.mut}${s.ci.age === undefined ? m("collecting...", "coletando...") : m("no issue worktree has an open PR", "nenhuma worktree de issue tem PR aberto")}${c.r}`);
+  if (!s.ci.entries.length) out.push(` ${c.mut}${s.ci.age === undefined ? "collecting..." : "no issue worktree has an open PR"}${c.r}`);
 
-  section("MIXER", m("quota", "cota"));
+  section("MIXER", "quota");
   const win = (v: string, tag: string) => {
     const n = /^(\d+)%?$/.exec(v)?.[1];
     return n !== undefined ? `${c.mut}${tag.padEnd(3)}${c.r} ${meter(Number(n), 6)} ${c.ink}${n.padStart(3)}%${c.r}`
@@ -607,26 +606,26 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     if (i) out.push("");
     out.push(" " + g.map((q) => `${c.b}${c.ink2}${fit(q.name.slice(0, cw - 2), cw)}${c.r}`).join(""));
     out.push(" " + g.map((q) => win(q.five, "5h") + "    ").join(""));
-    out.push(" " + g.map((q) => win(q.week, m("wk", "sem")) + "    ").join(""));
+    out.push(" " + g.map((q) => win(q.week, "wk") + "    ").join(""));
   }
-  if (folded.length) out.push(` ${c.mut}${m(`+${folded.length} per-model rows below 70%`, `+${folded.length} linhas por modelo abaixo de 70%`)}: ${[...new Set(folded.map((q) => q.name.split("/")[0]))].join(" ")}${c.r}`);
-  if (idle.length) out.push(` ${c.mut}${m("no quota collector", "sem coletor de cota")}: ${idle.map((q) => q.name).join(" ")}${c.r}`);
+  if (folded.length) out.push(` ${c.mut}${`+${folded.length} per-model rows below 70%`}: ${[...new Set(folded.map((q) => q.name.split("/")[0]))].join(" ")}${c.r}`);
+  if (idle.length) out.push(` ${c.mut}${"no quota collector"}: ${idle.map((q) => q.name).join(" ")}${c.r}`);
   const off = s.quota.lines.filter((q) => q.off);
-  if (off.length) out.push(` ${c.mut}${m("off (no agent uses it)", "desligada (nenhum agente usa)")}: ${off.map((q) => q.name).join(" ")}${c.r}`);
+  if (off.length) out.push(` ${c.mut}${"off (no agent uses it)"}: ${off.map((q) => q.name).join(" ")}${c.r}`);
   const blocks = Object.entries(s.blocks).sort();
   for (const [k, b] of blocks)
-    out.push(` ${c.wrn}■${c.r} ${c.ink}${k.padEnd(14)}${c.r} ${c.mut}${m("blocked until", "bloqueado até")} ${when(b.until)}  ${b.reason ?? ""}${c.r}`);
-  out.push(s.quota.age === undefined ? ` ${c.mut}${m("collecting...", "coletando...")}${c.r}`
-    : ` ${c.mut}${dur(Math.round(s.quota.age / 1000))} ${m("ago", "atrás")}${c.r}`);
+    out.push(` ${c.wrn}■${c.r} ${c.ink}${k.padEnd(14)}${c.r} ${c.mut}${"blocked until"} ${when(b.until)}  ${b.reason ?? ""}${c.r}`);
+  out.push(s.quota.age === undefined ? ` ${c.mut}${"collecting..."}${c.r}`
+    : ` ${c.mut}${dur(Math.round(s.quota.age / 1000))} ${"ago"}${c.r}`);
 
-  section("CHARTS", `${m("scoreboard, 7 days", "placar, 7 dias")} · ${s.workspaces[0] ?? "-"}`);
+  section("CHARTS", `${"scoreboard, 7 days"} · ${s.workspaces[0] ?? "-"}`);
   const top = [...s.scoreboard].sort((a, b) => b.n - a.n).slice(0, 8);
-  if (top.length) out.push(` ${c.mut}${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(12)} ${m("model", "modelo").padEnd(20)} ${"n".padStart(4)} ${"ok%".padStart(5)} ${m("approved%", "aprov%").padStart(10)} ${"min".padStart(6)}${c.r}`);
+  if (top.length) out.push(` ${c.mut}${"role".padEnd(7)} ${"agent".padEnd(12)} ${"model".padEnd(20)} ${"n".padStart(4)} ${"ok%".padStart(5)} ${"approved%".padStart(10)} ${"min".padStart(6)}${c.r}`);
   for (const x of top)
     out.push(` ${c.ink2}${x.role.padEnd(7)}${c.r} ${c.ink}${fit(x.display ?? x.agent, 12)}${c.r} ${c.mut}${fit(x.model, 20)}${c.r} ${c.ink}${String(x.n).padStart(4)} ${String(x.ok).padStart(5)} ${(x.approved === null ? "-" : `${x.approved}%`).padStart(10)} ${String(x.min ?? "-").padStart(6)}${c.r}`);
-  if (!top.length) out.push(` ${c.mut}${m("no runs yet", "nenhuma execução ainda")}${c.r}`);
+  if (!top.length) out.push(` ${c.mut}${"no runs yet"}${c.r}`);
 
-  out.push("", `${c.rul}${"─".repeat(W - 2)}${c.r}`, ` ${c.mut}${m("q quit · r quota · l language · t theme", "q sai · r cota · l idioma · t tema")}${c.r}`);
+  out.push("", `${c.rul}${"─".repeat(W - 2)}${c.r}`, ` ${c.mut}${"q quit · r quota · t theme"}${c.r}`);
   return out;
 }
 
@@ -665,7 +664,7 @@ export async function board(argv: string[]): Promise<number> {
       const quotaLine = cachedQuota.lines.filter((q) => !q.off && (q.five !== "-" || q.week !== "-"))
         .map((q) => `${q.name} ${q.five}/${q.week}`).join(" ") || "-";
       const unreviewed = (await frontReviews(frontFolders(scope()))).filter((f) => f.unreviewed).length;
-      const reviewLine = unreviewed ? ` · ${m(`unreviewed ${unreviewed}`, `sem revisão aprovada ${unreviewed}`)}` : "";
+      const reviewLine = unreviewed ? ` · ${`unreviewed ${unreviewed}`}` : "";
       console.log(`q ${waiters} · run ${running} · ${quotaLine}${reviewLine}`);
     } catch { console.log("q - · run - · quota -"); }
     return 0;
@@ -721,11 +720,7 @@ export async function board(argv: string[]): Promise<number> {
       inp.on("data", (k: string) => {
         if (k === "q" || k === "\x03" || k === "\x1b") return quit();
         if (k === "r") rmSync(qfile(), { force: true });
-        else if (k === "l") {
-          const next = m("en", "pt") === "pt" ? "en" : "pt";
-          try { setValue("ui", "lang", next); } catch { /* read-only config: toggle for this board only */ }
-          setLang(next);
-        } else if (k === "t") {
+        else if (k === "t") {
           theme = THEMES[(THEMES.indexOf(theme) + 1) % THEMES.length];
           try { setValue("ui", "theme", theme); } catch { /* idem */ }
         } else return;

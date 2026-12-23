@@ -3,7 +3,6 @@
 // Colors are painted over the ASCII (24-bit when COLORTERM says so, else the 16 basic colors); NO_COLOR turns them off.
 import { readFileSync } from "node:fs";
 import type { Obj } from "./config.js";
-import { m } from "./i18n.js";
 
 export const ORC = [
   "            (@)                      *",
@@ -57,13 +56,13 @@ export function infoLines(cfg: Obj): string[] {
   const roles = (cfg.roles ?? {}) as Record<string, Obj>;
   const agents = Object.keys((cfg.agents ?? {}) as Obj);
   const who = (r?: Obj) => r?.agent ? String(r.agent) : r?.pool ? `auto (${(r.pool as string[]).join(", ")})` : undefined;
-  const lines = [`orq ${version()}`, m("orchestrate coding agents", "orquestrando agentes de código"), ""];
-  if (!agents.length) return [...lines, m("no agents yet — run `orq setup`", "nenhum agente ainda — rode `orq setup`")];
+  const lines = [`orq ${version()}`, "orchestrate coding agents", ""];
+  if (!agents.length) return [...lines, "no agents yet — run `orq setup`"];
   const conductor = who(roles.conductor), primary = who(roles.primary), reviewer = who(roles.reviewer);
-  if (conductor) lines.push(`${m("conductor", "conductor")}  ${conductor}`);
-  if (primary) lines.push(`${m("primary", "principal")}  ${primary}`);
-  if (reviewer) lines.push(`${m("reviewer", "revisor")}    ${reviewer}`);
-  if (!primary && !reviewer) lines.push(`${m("agents", "agentes")}    ${agents.join(", ")}`);
+  if (conductor) lines.push(`${"conductor"}  ${conductor}`);
+  if (primary) lines.push(`${"primary"}  ${primary}`);
+  if (reviewer) lines.push(`${"reviewer"}    ${reviewer}`);
+  if (!primary && !reviewer) lines.push(`${"agents"}    ${agents.join(", ")}`);
   return [...lines, "", "orq setup · orq pick · orq --help"];
 }
 

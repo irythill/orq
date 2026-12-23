@@ -1,5 +1,3 @@
-**English** · [Português](pt-BR/daily-use.md)
-
 # Daily use
 
 ## The flow of an issue
@@ -12,7 +10,9 @@
 - **Fix rounds converge.** A fix continues the implementer's session on the same model (`orq pick fix --same`, effort
   one level up), fixes only the listed blockers with a test each, and the next review, by the same reviewer, checks
   those blockers and the fix's own diff instead of starting over. The implementer ends with a `## Decisions` section, so
-  a deliberate choice doesn't come back as a blocker.
+  a deliberate choice doesn't come back as a blocker. A fix never leaves a design choice open: the conductor picks the
+  direction first, and when patches to one mechanism keep opening new holes it decides that mechanism's rules as a
+  whole and sends them as a fresh fix (`--fresh "redesign"`).
 - **Keep one session per worktree.** A finished write session blocks a new write prefix; continue it with `-R <session>`.
   Start another front only when the scope changes, using `--fresh "<reason>"` so `orq rounds` can show why it began.
 - **Nobody picks an agent by gut feeling.** `orq pick` decides from data: what each agent delivered in the history,
@@ -57,7 +57,7 @@ when the bindings can't be read. `orq up --print` displays the commands using th
 
 Open the conductor in any terminal, in your workspace folder (the one `orq setup` prepared):
 ```bash
-cd ~/Code/<workspace> && orq conductor [agent] [account|-] [model]   # any terminal: loads the conductor instructions, the workspace ORQ.md and the /issue skill
+cd ~/Code/<workspace> && orq conductor [agent] [account|-] [model]   # loads conductor instructions and the workspace map
 ```
 Choose the conductor with `orq setup --workspace <folder> --conductor codex`, then run `orq conductor` in that folder.
 `orq conductor codex - <model>` overrides the choice for one session; `-r <id>` resumes it. Claude Code is also a
@@ -65,10 +65,14 @@ tested conductor; the old `orq conductor <Claude account> <model>` syntax still 
 have the same name, use `--agent <name>` to select the agent explicitly. The `herdr-conductor` wrapper keeps opening Claude.
 Codex conductors keep `workspace-write` and approval prompts, with orq's state/config and repository Git metadata writable; network access is enabled for orchestration commands. In a plain terminal, child processes inherit Codex's sandbox; herdr and tmux start children outside the Codex process.
 
-`ORQ.md` holds the workspace map. Setup preserves an existing `CLAUDE.md`, copying it into `ORQ.md` on migration;
-otherwise it creates a `CLAUDE.md` pointer. `AGENTS.md` points to the map and holds the generated issue playbook,
-preserving text outside the generated block. Edit `ORQ.md` after migration. With no background commands, the conductor
-uses `orq wait` in the foreground. `orq handoff` still moves Claude accounts only.
+`ORQ.md` holds the workspace map. Setup preserves an existing `CLAUDE.md`, copying it into `ORQ.md` on migration and
+adding detected repos to its repository table (or a new `## Repositories` section, if it had none) without touching
+the rest of the content; otherwise it creates a marked `CLAUDE.md` pointer. `.orquestra-conductor.md` is the prompt
+loaded by `orq conductor`:
+it references installed native issue, status and setup skills, or embeds the missing workflows. Codex and OpenCode get
+a marked pointer in `AGENTS.md`; text outside the block is preserved. Re-runs refresh stale owned files and blocks.
+Edit `ORQ.md` after migration. Wait/resume instructions come from the selected harness capabilities. With no
+background commands, the conductor uses `orq wait` in the foreground. `orq handoff` still moves Claude accounts only.
 
 Defaults live in `[roles.conductor]` (`agent`, `account`, `model`). Interactive templates are separate from worker
 templates, keeping MCPs and normal permission prompts enabled. Override any built-in or add another CLI:
@@ -102,7 +106,9 @@ Variants:
 - **tmux:** run `orq conductor` in a pane; children open as tmux windows.
 - **Neither:** children run in the background and the conductor waits with `orq wait`.
 
-In the conductor: **`/issue DEMO-123`**. It answers in one line and moves on by itself at every completion signal
+When Claude Code's native skill is installed: **`/issue DEMO-123`**. Otherwise, and in other harnesses, ask it to take
+the issue ID; it follows the native skill or embedded playbook entry point. It answers in one line and moves on by
+itself at every completion signal
 (`[HERDR-AGENT DONE]` in a herdr pane, otherwise the `[ORQ AGENT DONE]` line printed by `orq wait`).
 You only come back when it asks for a decision or says it's done.
 
@@ -121,6 +127,8 @@ file on demand. Ended issues collapse and age out according to `ui.board_retenti
 On a recorded front, **Verify**, **Re-pick reviewer** and **Resume** offer the matching `orq` command. Each action
 shows its command before dispatch; Resume also asks for a plain-text follow-up prompt and a reason. Actions need the
 per-run token URL, and are unavailable when the recorded front lacks the required repo, base, review prompt or session.
+Files follow the `/issue` names (`verify-<front>`, `review-<front>-<n>`, `fix-<n>.md`), so `orq rounds` and `orq stats`
+count them. The base comes from the front's last `orq verify`, else from the repo's `origin/HEAD`.
 
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval

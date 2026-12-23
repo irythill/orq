@@ -6,7 +6,6 @@
 //   no free shell when headless (agy)        → reviewer only, diff attached
 //   trusted, else largest plan, not conductor → primary
 //   vendor ≠ primary's                       → reviewer (cross review)
-import { m } from "./i18n.js";
 import { BUILTIN_VENDORS } from "./roles.js";
 
 export type Plan = "free" | "small" | "large" | "payg";
@@ -33,7 +32,7 @@ const RANK: Record<Plan, number> = { large: 3, free: 2, payg: 1, small: 0 };
 
 export function suggestRoles(a: Answers): Proposal {
   const names = Object.keys(a.agents);
-  if (!names.length) throw new Error(m("no agent to set up", "nenhum agente para configurar"));
+  if (!names.length) throw new Error("no agent to set up");
   const vendor = (n: string) => a.agents[n].vendor ?? BUILTIN_VENDORS[n] ?? n;
   const reasons: string[] = [], notices: string[] = [];
   const isConductor = (n: string) => n === a.conductor;
@@ -47,11 +46,10 @@ export function suggestRoles(a: Answers): Proposal {
     || Number(isConductor(x)) - Number(isConductor(y))
     || RANK[a.agents[y].plan] - RANK[a.agents[x].plan]);
   const primary = byPlan(implCands.length ? implCands : names)[0];
-  const why = a.agents[primary].trust ? m("the one you trust most", "o que você mais confia")
-    : m("largest plan apart from the conductor's", "maior plano fora o do conductor");
+  const why = a.agents[primary].trust ? "the one you trust most"
+    : "largest plan apart from the conductor's";
   reasons.push(`primary = ${primary}: ${why}`);
-  if (!canImpl(primary)) notices.push(m(`${primary} only reads when headless: it can't implement well`,
-    `${primary} só lê no modo headless: não implementa bem`));
+  if (!canImpl(primary)) notices.push(`${primary} only reads when headless: it can't implement well`);
 
   const workers = implCands.filter((n) => n !== primary && !["small", "payg"].includes(a.agents[n].plan));
   const opinion = names.filter((n) => n !== primary && a.agents[n].plan === "small");
@@ -61,14 +59,11 @@ export function suggestRoles(a: Answers): Proposal {
   if (single) reviewers = [primary];
 
   if (single) {
-    notices.push(m("One agent does everything; reviews run in a fresh session. Cross-vendor review catches more — consider a second agent.",
-      "Um agente faz tudo; a revisão roda numa sessão nova. Revisão entre fornecedores pega mais erros — considere um segundo agente."));
+    notices.push("One agent does everything; reviews run in a fresh session. Cross-vendor review catches more — consider a second agent.");
   } else if (!otherVendor.length) {
-    notices.push(m(`All agents are from ${vendor(primary)}: cross-vendor review is off (rule = "any"); review uses another session/model.`,
-      `Todos os agentes são de ${vendor(primary)}: revisão entre fornecedores desligada (rule = "any"); a revisão usa outra sessão/modelo.`));
+    notices.push(`All agents are from ${vendor(primary)}: cross-vendor review is off (rule = "any"); review uses another session/model.`);
   } else {
-    reasons.push(`reviewer = ${reviewers.join(", ")}: ` + m(`vendor different from ${primary}'s (cross review)`,
-      `fornecedor diferente do de ${primary} (revisão cruzada)`));
+    reasons.push(`reviewer = ${reviewers.join(", ")}: ` + `vendor different from ${primary}'s (cross review)`);
   }
 
   const agents: Proposal["agents"] = {};
@@ -80,11 +75,11 @@ export function suggestRoles(a: Answers): Proposal {
     agents[n] = { vendor: vendor(n), roles, ...(ans.quota ? { quota: ans.quota } : {}) };
     if (isConductor(n) && n !== primary && !single) {
       agents[n].shared = true;
-      reasons.push(`${n}: shared — ` + m("shares quota with the conductor", "divide cota com o conductor"));
+      reasons.push(`${n}: shared — ` + "shares quota with the conductor");
     }
-    if (ans.plan === "small" && !single) reasons.push(`${n}: opinion — ` + m("small plan or monthly allowance", "plano pequeno ou franquia mensal"));
-    if (ans.plan === "payg" && n !== primary) reasons.push(`${n}: ` + m("pay-as-you-go → reviews (few tokens)", "pague-por-uso → revisa (poucos tokens)"));
-    if (READ_ONLY.has(n) && n !== primary) reasons.push(`${n}: ` + m("reviews only (reads when headless, diff attached)", "só revisa (só lê no headless, diff anexado)"));
+    if (ans.plan === "small" && !single) reasons.push(`${n}: opinion — ` + "small plan or monthly allowance");
+    if (ans.plan === "payg" && n !== primary) reasons.push(`${n}: ` + "pay-as-you-go → reviews (few tokens)");
+    if (READ_ONLY.has(n) && n !== primary) reasons.push(`${n}: ` + "reviews only (reads when headless, diff attached)");
   }
 
   const roles: Proposal["roles"] = {
@@ -97,8 +92,8 @@ export function suggestRoles(a: Answers): Proposal {
 
   const quality = a.preset === "quality" || (a.preset !== "economy" && a.parallel <= 2);
   const weights = quality ? { quality: 0.55, tokens: 0.3, speed: 0.15 } : { quality: 0.4, tokens: 0.45, speed: 0.15 };
-  reasons.push(quality ? m("weights favor quality (few tasks at once)", "pesos priorizam qualidade (poucas tarefas por vez)")
-    : m("weights favor tokens (several tasks at once)", "pesos priorizam tokens (várias tarefas por vez)"));
+  reasons.push(quality ? "weights favor quality (few tasks at once)"
+    : "weights favor tokens (several tasks at once)");
 
   // Memory: ~60 % of RAM for agents; rarely more than two peak at once, so it is split by min(parallel, 2); 2–8 GB
   // each. Tests get a bit more, up to 40 % of RAM.

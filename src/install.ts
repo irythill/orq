@@ -1,99 +1,113 @@
 // What a fresh `npm i -g @irythill/orq` still needs, done by `orq setup` on any OS (install.sh is a Linux extra):
-//   skills      orq's skills (skills/*/SKILL.md, shipped in the package) linked into ~/.claude/skills and each Claude
-//               account's skills folder — a junction on Windows (no admin rights), a copy if linking fails. A real
-//               folder, or a link to another live copy (a clone of the repo), is never touched.
-//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map, pointers and the /issue playbook
-//               in the conductor's format (orq instructions)
+//   skills      orq's skills (skills/*/SKILL.md, shipped in the package) linked into each configured harness's own
+//               documented skills folder (src/skill-support.ts) — a junction on Windows (no admin rights), a copy
+//               if linking fails. A real folder, or a link to another live copy (a clone of the repo), is never
+//               touched. A harness with no documented skill folder gets generated workflow instructions.
+//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map and entry points for issue, status and setup
 //   environment what orq found: git, terminal host, memory cap, keyring, the shell's completion line
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeAccounts } from "./accounts.js";
-import { loadConfig, type Obj } from "./config.js";
+import { getPath, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { capabilities, strategyText } from "./harness.js";
-import { m } from "./i18n.js";
 import { backend } from "./keyring.js";
 import { hasKernelCap } from "./process.js";
+import { skillSupport } from "./skill-support.js";
 import { detectHost } from "./terminal.js";
-import { appendMissingRepos, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
+import { appendMissingRepos, appendRepoSection, detectWorkspaceRepos, fillWorkspaceTemplate } from "./setup-repos.js";
 
 export const PKG = fileURLToPath(new URL("..", import.meta.url));
 const SKILLS = join(PKG, "skills");
 
 const real = (p: string) => { try { return realpathSync(p); } catch { return undefined; } };
 
-/** Skill folders of every Claude account (~/.claude always, like install.sh). */
-export function skillRoots(): string[] {
-  return [...new Set([join(homedir(), ".claude"), ...claudeAccounts().map((a) => a.dir)].map((d) => join(d, "skills")))];
+/** Compare an orq-owned copied skill with its source, ignoring the copy marker. */
+function sameSkillCopy(src: string, dst: string): boolean {
+  const names = (dir: string) => readdirSync(dir).filter((name) => name !== ".orq-copy").sort();
+  const a = names(src), b = names(dst);
+  if (a.length !== b.length || a.some((name, i) => name !== b[i])) return false;
+  return a.every((name) => {
+    const left = join(src, name), right = join(dst, name), ls = lstatSync(left), rs = lstatSync(right);
+    if (ls.isDirectory() && rs.isDirectory()) return sameSkillCopy(left, right);
+    return ls.isFile() && rs.isFile() && readFileSync(left).equals(readFileSync(right));
+  });
+}
+
+/** Harnesses to install skills for: every `[agents.*]` plus the conductor (default "claude", same as `orq
+ *  instructions`'s fallback, for a config that hasn't set one yet). */
+export function configuredHarnesses(cfg: Obj): string[] {
+  const agents = new Set(Object.keys((cfg.agents ?? {}) as Obj));
+  agents.add(String(getPath(cfg, "roles.conductor.agent") ?? "claude"));
+  return [...agents];
+}
+
+/** Skill folders to install into, per configured harness: a documented root when supported, else none. */
+export function skillRoots(agent: string): string[] {
+  return skillSupport(agent).supported ? skillSupport(agent).roots() : [];
 }
 
 /** Link each of orq's skills into each root; one line per skill and root. */
-export function installSkills(roots = skillRoots()): string[] {
+export function installSkills(roots: string[]): string[] {
   const out: string[] = [];
   const skills = readdirSync(SKILLS).filter((s) => existsSync(join(SKILLS, s, "SKILL.md")));
   for (const root of roots) for (const s of skills) {
     const src = join(SKILLS, s), dst = join(root, s);
     let st;
+    let staleCopy = false;
     try { st = lstatSync(dst); } catch { /* missing */ }
     if (st && !st.isSymbolicLink()) {
-      // A copy made by an earlier `orq setup` (no links on this system) is refreshed; anything else is the user's.
-      if (existsSync(join(dst, ".orq-copy"))) { rmSync(dst, { recursive: true, force: true }); st = undefined; }
-      else { out.push(`  ${m("skip", "pulei")}    ${dst} ${m("(a real folder, not a link: move it away to install)", "(uma pasta de verdade, não um link: tire-a do caminho para instalar)")}`); continue; }
+      if (existsSync(join(dst, ".orq-copy"))) {
+        if (sameSkillCopy(src, dst)) { out.push(`  ok      ${dst}`); continue; }
+        rmSync(dst, { recursive: true, force: true }); st = undefined; staleCopy = true;
+      }
+      else { out.push(`  ${"skip"}    ${dst} ${"(a real folder, not a link: move it away to install)"}`); continue; }
     }
     if (st) {
       const to = real(dst);
       if (to === real(src)) { out.push(`  ok      ${dst}`); continue; }
-      if (to && existsSync(join(to, "SKILL.md"))) { out.push(`  ${m("keep", "mantive")}  ${dst} → ${readlinkSync(dst)}`); continue; }
-      rmSync(dst, { force: true }); // dangling (e.g. an old node version's global folder)
+      if (to && existsSync(join(to, "SKILL.md"))) { out.push(`  ${"keep"}  ${dst} → ${readlinkSync(dst)}`); continue; }
+      rmSync(dst, { force: true });
     }
     mkdirSync(root, { recursive: true });
     try {
       symlinkSync(src, dst, process.platform === "win32" ? "junction" : "dir");
-      out.push(`  link    ${dst} → ${src}`);
+      out.push(`  ${staleCopy ? "refreshed" : "missing"} ${dst} → ${src}`);
     } catch {
       cpSync(src, dst, { recursive: true });
-      writeAtomic(join(dst, ".orq-copy"), m("copied by orq setup; refreshed on every run\n", "copiado pelo orq setup; atualizado a cada execução\n"));
-      out.push(`  ${m("copy", "cópia")}    ${dst}`);
+      writeAtomic(join(dst, ".orq-copy"), "copied by orq setup; refreshed when the source changes\n");
+      out.push(`  ${staleCopy ? "refreshed" : "missing"} ${dst} — copied`);
     }
   }
   return out;
 }
 
-/** Prepare a conductor's workspace folder; `fmt` = claude (SKILL.md) | agents (AGENTS.md). */
+/** Prepare the workspace map and generate entry points for the selected conductor harness. */
 export function prepareWorkspace(dir: string, fmt: "claude" | "agents", name = basename(resolve(dir)), conductor = fmt === "claude" ? "claude" : "unknown"): string[] {
   const ws = resolve(dir), out: string[] = [];
   const map = join(ws, "ORQ.md"), legacy = join(ws, "CLAUDE.md");
   mkdirSync(ws, { recursive: true });
   const repos = detectWorkspaceRepos(ws);
   if (!existsSync(map)) {
-    const t = existsSync(legacy) ? readFileSync(legacy, "utf8") :
-      fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
-    writeAtomic(map, t);
-    out.push(m(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`,
-      `  criado ${map}${repos.length ? ` — detectei ${repos.length} repos` : ""}`));
+    if (existsSync(legacy)) {
+      const migrated = appendRepoSection(readFileSync(legacy, "utf8"), repos);
+      writeAtomic(map, migrated.contents);
+      out.push(`  created ${map} — migrated from ${legacy}${migrated.added.length ? `; added repos: ${migrated.added.join(", ")}` : ""}`);
+    } else {
+      const t = fillWorkspaceTemplate(readFileSync(join(PKG, "templates", "workspace.CLAUDE.md"), "utf8"), ws, name, repos);
+      writeAtomic(map, t);
+      out.push(`  created ${map}${repos.length ? ` — detected ${repos.length} repos` : ""}`);
+    }
   } else {
     const current = readFileSync(map, "utf8"), result = appendMissingRepos(current, repos);
     if (result.added.length) writeAtomic(map, result.contents);
-    out.push(m(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`,
-      `  ok      ${map} (mantido${result.added.length ? `; repos adicionados: ${result.added.join(", ")}` : ""})`));
+    out.push(`  ok      ${map} (kept${result.added.length ? `; added repos: ${result.added.join(", ")}` : ""})`);
   }
-  if (fmt === "claude" && !existsSync(legacy)) writeAtomic(legacy, "# orq workspace\n\nRead `ORQ.md` for the workspace map and orchestration settings.\n");
-  // The conductor's instructions (what `orq conductor` looks for): regenerated on every run.
-  const ci = join(ws, ".orquestra-conductor.md");
-  const t = readFileSync(join(PKG, "templates", "conductor.instructions.md"), "utf8");
-  let cfg: Obj = {};
-  try { cfg = loadConfig(ws).cfg; } catch { /* no config yet */ }
-  const waiting = strategyText(conductor, capabilities(conductor, cfg, process.env));
-  writeAtomic(ci, t.split("{{WORKSPACE}}").join(ws).split("{{NAME}}").join(name).split("{{WAIT_STRATEGY}}").join(waiting));
-  out.push(`  ${m("wrote", "escrevi")}   ${ci}`);
   const format = fmt === "claude" ? "claude" : "agents";
   const r = spawnSync(process.execPath, [join(PKG, "dist", "cli.js"), "instructions", format, "-w", ws,
-    ...(conductor !== "claude" && conductor !== "unknown" ? ["--conductor", conductor] : [])], { encoding: "utf8" });
+    "--conductor", conductor, "--name", name], { encoding: "utf8" });
   if (r.status !== 0) throw new Error(r.stderr || `orq instructions ${format} failed`);
-  out.push(`  ${r.stdout.trim()}`);
+  if (r.stdout.trim()) out.push(...r.stdout.trimEnd().split(/\r?\n/));
   return out;
 }
 
@@ -111,7 +125,7 @@ export function userShell(): Shell | undefined {
 /** The line that turns completion on, per shell. */
 export const completionLine = (s: Shell) => ({
   bash: `echo 'eval "$(orq completion bash)"' >> ~/.bashrc`,
-  zsh: `echo 'eval "$(orq completion zsh)"' >> ~/.zshrc   # ${m("after compinit", "depois do compinit")}`,
+  zsh: `echo 'eval "$(orq completion zsh)"' >> ~/.zshrc   # ${"after compinit"}`,
   fish: "orq completion fish > ~/.config/fish/completions/orq.fish",
   powershell: "Add-Content $PROFILE 'orq completion powershell | Out-String | Invoke-Expression'",
 }[s]);
@@ -126,13 +140,13 @@ export function environment(cfg: Obj): string[] {
   const kb = backend(), sh = userShell();
   return [
     row("node", process.version),
-    row("git", has("git") ? "ok" : m("MISSING — required (worktrees, diffs, tests): install git", "FALTANDO — obrigatório (worktrees, diffs, testes): instale o git")),
-    row("terminal", `${host} ${m("(children: herdr tab, tmux window or background; machine.terminal)", "(filhos: aba do herdr, janela do tmux ou segundo plano; machine.terminal)")}`),
-    row(m("memory", "memória"), mode === "off" ? "off" : mode === "watchdog" || !hasKernelCap()
-      ? m("watchdog (samples the process tree; machine.mem_enforce)", "vigia (amostra a árvore de processos; machine.mem_enforce)")
-      : m("kernel (systemd scope)", "kernel (scope do systemd)")),
-    row("keyring", kb === "native" ? "ok" : kb === "cli" ? m("OS command (native module did not load)", "comando do SO (o módulo nativo não carregou)")
-      : m("none — Antigravity/macOS Claude quota shows ?", "nenhum — a cota do Antigravity/Claude no macOS mostra ?")),
-    row("shell", sh ? `${sh} — ${m("completion", "autocompletar")}: ${completionLine(sh)}` : m("unknown — orq completion bash|zsh|fish|powershell", "desconhecido — orq completion bash|zsh|fish|powershell")),
+    row("git", has("git") ? "ok" : "MISSING — required (worktrees, diffs, tests): install git"),
+    row("terminal", `${host} ${"(children: herdr tab, tmux window or background; machine.terminal)"}`),
+    row("memory", mode === "off" ? "off" : mode === "watchdog" || !hasKernelCap()
+      ? "watchdog (samples the process tree; machine.mem_enforce)"
+      : "kernel (systemd scope)"),
+    row("keyring", kb === "native" ? "ok" : kb === "cli" ? "OS command (native module did not load)"
+      : "none — Antigravity/macOS Claude quota shows ?"),
+    row("shell", sh ? `${sh} — ${"completion"}: ${completionLine(sh)}` : "unknown — orq completion bash|zsh|fish|powershell"),
   ];
 }

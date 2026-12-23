@@ -3,7 +3,7 @@ name: orq-status
 description: Read-only summary of the orq orchestration in chat — test queue, running agents, conductors and their issues, quota per agent/account, active blocks and the recent scoreboard (orq stats). Use when the user says "/orq-status", "how's the queue", "what's running", "how much quota is left" or asks for an orq status report.
 ---
 
-# /orq-status — orchestration status in chat
+# Orchestration status
 
 **Read only.** Collect, summarize, stop. Do not dispatch, kill, unblock, or claim anything: if something looks
 wrong, point it out and suggest the command, but let the user decide. Talk to the user in the user's language.
@@ -17,8 +17,9 @@ orq stats --days ${DAYS:-7}                                                     
 - `orq board --once` (plain text when piped; `--json` for exact fields) already gathers the test queue (TRANSPORT), running agents (TRACKS), conductors with their
   claimed issues (MASTER) and quota (MIXER). Its quota comes from a cache refreshed in the background: if MIXER says
   "collecting..." (or the cache is old and the user asked about quota), run `orq quota` directly instead.
-- The user passed a number (`/orq-status 30`)? Use it as `--days`. `-w <workspace>` → pass it to `orq stats -w` and
-  as `-w <workspace>` to the board.
+- If the user requests a reporting period (for example, "show status for the last 30 days"), pass that number to
+  `orq stats --days`. Treat a numeric skill argument as a day count as well. If the user specifies a workspace,
+  pass `-w <workspace>` to both `orq stats` and `orq board`.
 - A command missing or failing (e.g. herdr not running): say so in one line and summarize what the others returned.
   `orq quota` exiting 1 is a known quirk (last agent not requested), not a failure — use its output.
 
