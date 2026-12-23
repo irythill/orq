@@ -61,7 +61,7 @@ jobs:
           npm i -g --no-audit --no-fund --prefix "$t/prefix" (Get-Item "$t/irythill-orq-*.tgz").FullName
           $env:PATH = "$t/prefix$sep$t/prefix/bin$sep$env:PATH"
           $env:HOME = "$t/home"; $env:USERPROFILE = "$t/home"; $env:APPDATA = "$t/appdata"; $env:LOCALAPPDATA = "$t/localappdata"
-          $env:XDG_CONFIG_HOME = "$t/cfg"; $env:XDG_STATE_HOME = "$t/state"; $env:ORQ_LANG = 'en'
+          $env:XDG_CONFIG_HOME = "$t/cfg"; $env:XDG_STATE_HOME = "$t/state"
           orq --version
           orq setup --install
           if (-not (Test-Path "$t/home/.claude/skills/issue/SKILL.md")) { throw 'skills not linked' }

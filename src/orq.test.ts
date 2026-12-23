@@ -32,7 +32,6 @@ import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
 
-process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 test("agent display names fall back to IDs and remain separate from IDs", () => {
@@ -96,7 +95,7 @@ test("agent child title keeps the task title by default and sanitizes a configur
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
   // A fake home too: nothing a test runs may reach the real ~/.claude, ~/.config/orq or ~/.local/state/orq.
-  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"), ORQ_LANG: "en",
+  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"),
     HOME: join(root, "home"), USERPROFILE: join(root, "home"), APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata") };
   for (const k of ["ORQ_CONFIG", "CLAUDE_CONFIG_DIR", "CLAUDE_ACCOUNTS_FILE"]) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
@@ -595,15 +594,20 @@ test("config: broken file exits 2", () => {
   assert.match(r.stderr, /error reading/);
 });
 
-test("set and lang write the config file", () => {
+test("set writes the config file", () => {
   const { env, run } = sandbox();
   assert.equal(run("set", "ui", "theme", "lcd").status, 0);
-  assert.equal(run("lang", "pt").stdout.trim(), "Idioma do orq: Português");
-  assert.match(run("lang").stdout, /^pt \(ui.lang = pt\)/);
-  assert.equal(run("lang", "toggle").stdout.trim(), "orq language: English");
   const text = readFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.toml"), "utf8");
-  assert.equal(text, "\n[ui]\ntheme = \"lcd\"\nlang = \"en\"\n");
-  assert.equal(run("lang", "xx").status, 2);
+  assert.equal(text, "\n[ui]\ntheme = \"lcd\"\n");
+});
+
+test("a leftover ui.lang in the config and ORQ_LANG in the env are silently ignored", () => {
+  const { root, env } = sandbox();
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.toml"), "[ui]\nlang = \"pt\"\ntheme = \"lcd\"\n");
+  const r = spawnSync(process.execPath, [CLI, "config", "get", "ui.theme"], { env: { ...env, ORQ_LANG: "pt" }, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "lcd");
 });
 
 test("block: add, list, remove, expire", () => {
@@ -1615,7 +1619,7 @@ test("copilotFromUser reads AI credits from chat when premium_interactions is em
     premium_interactions: { percent_remaining: 0, has_quota: false, entitlement: 0 },
     chat: { percent_remaining: 98.8, has_quota: true, entitlement: 200 } } });
   assert.equal(Math.round((q.week as number) * 10), 12);
-  assert.match(q.note ?? "", /credit|crédito/);
+  assert.match(q.note ?? "", /credit/);
 });
 
 
@@ -3458,8 +3462,6 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   assert.ok(!o.stdout.includes("\x1b"), "no escape codes when piped");
   for (const s of ["TRANSPORT", "verify ABC-1 api", "impl-api", "claude-opus-5", "· Edit", "runner gone", "rc=3", "me@box", "42%",
     "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed", "PLANS", "api", "choose response shape"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
-  const pt = spawnSync(process.execPath, [CLI, "board", "--once", "-w", ws], { env: { ...env, ORQ_LANG: "pt" }, encoding: "utf8" });
-  assert.ok(pt.stdout.includes("fila de testes"), pt.stdout);
 });
 
 test("board: snapshot resolves display names from config and the terminal renders them", async (t) => {
@@ -4382,8 +4384,8 @@ test("completion: scripts per shell, each one checked by its own shell when it i
   const bash = run("completion", "bash").stdout;
   assert.match(bash, /complete -o default -F _orq orq/);
   if (process.platform !== "win32" && has("bash", ["--version"])) {
-    const r = sh("bash", ["-c", 'eval "$ORQ_COMP"; COMP_WORDS=(orq la); COMP_CWORD=1; _orq; echo "${COMPREPLY[*]}"; COMP_WORDS=(orq lock ""); COMP_CWORD=2; _orq; echo "${COMPREPLY[*]}"'], bash);
-    assert.equal(r.stdout, "lang\nwait release run status\n", r.stderr);
+    const r = sh("bash", ["-c", 'eval "$ORQ_COMP"; COMP_WORDS=(orq loc); COMP_CWORD=1; _orq; echo "${COMPREPLY[*]}"; COMP_WORDS=(orq lock ""); COMP_CWORD=2; _orq; echo "${COMPREPLY[*]}"'], bash);
+    assert.equal(r.stdout, "lock\nwait release run status\n", r.stderr);
   }
   const zsh = run("completion", "zsh").stdout;
   if (has("zsh", ["--version"])) {
@@ -4391,18 +4393,18 @@ test("completion: scripts per shell, each one checked by its own shell when it i
     assert.equal(r.stdout.trim(), "ok", r.stderr);
   }
   const fish = run("completion", "fish").stdout;
-  assert.match(fish, /-a lang -d 'language of orq\\'s messages'/);
+  assert.match(fish, /-a lock -d 'test queue'/);
   if (has("fish", ["--version"])) {
-    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq la"; complete -C "orq lang to"'], fish);
-    assert.match(r.stdout, /^lang\tlanguage of orq's messages\ntoggle\n$/, r.stderr);
+    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq loc"; complete -C "orq lock wa"'], fish);
+    assert.match(r.stdout, /^lock\ttest queue\nwait\n$/, r.stderr);
   }
   const ps = run("completion", "powershell").stdout;
   assert.equal(run("completion", "pwsh").stdout, ps);
   const pwsh = ["pwsh", "powershell"].find((c) => has(c, ["-NoProfile", "-Command", "exit 0"]));
   if (pwsh) {
     const r = sh(pwsh, ["-NoProfile", "-NonInteractive", "-Command", "Invoke-Expression $env:ORQ_COMP; " +
-      "(TabExpansion2 'orq la' 6).CompletionMatches.CompletionText; (TabExpansion2 'orq lock ' 9).CompletionMatches.CompletionText -join ','"], ps);
-    assert.equal(r.stdout.trim().split(/\r?\n/).join("|"), "lang|wait,release,run,status", r.stderr);
+      "(TabExpansion2 'orq loc' 7).CompletionMatches.CompletionText; (TabExpansion2 'orq lock ' 9).CompletionMatches.CompletionText -join ','"], ps);
+    assert.equal(r.stdout.trim().split(/\r?\n/).join("|"), "lock|wait,release,run,status", r.stderr);
   }
 });
 

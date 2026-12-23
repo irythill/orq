@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import { writeAtomic } from "../fsutil.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { capabilities, loopTimeout, strategy, strategyText } from "../harness.js";
-import { m } from "../i18n.js";
 import { skillSupport } from "../skill-support.js";
 
 export const USAGE = `orq instructions claude|agents [-w <workspace>] [--conductor <agent>] [--print]   generate conductor entry points
@@ -60,30 +59,21 @@ export function skillState(agent: string): { installed: Set<SkillName>; missing:
 
 /** Give Claude Code its slash entry points and other skill harnesses their native skill names. */
 function entryPoint(name: SkillName, native: boolean, agent: string): string {
-  const labels: Record<SkillName, [string, string]> = {
-    issue: ["Issue work", "Trabalho em issues"],
-    "orq-status": ["Status", "Status"],
-    "orq-setup": ["Setup", "Configuração"],
+  const labels: Record<SkillName, string> = { issue: "Issue work", "orq-status": "Status", "orq-setup": "Setup" };
+  const en = labels[name];
+  const trigger: Record<SkillName, string> = {
+    issue: "when the user asks to take an issue or gives an issue ID",
+    "orq-status": "when the user asks for orchestration status",
+    "orq-setup": "when the user asks to configure or set up orq",
   };
-  const [en, pt] = labels[name];
-  const trigger: Record<SkillName, [string, string]> = {
-    issue: ["when the user asks to take an issue or gives an issue ID", "quando o usuário pedir para assumir uma issue ou informar um ID"],
-    "orq-status": ["when the user asks for orchestration status", "quando o usuário pedir o status da orquestração"],
-    "orq-setup": ["when the user asks to configure or set up orq", "quando o usuário pedir para configurar o orq"],
-  };
-  const [whenEn, whenPt] = trigger[name];
+  const whenEn = trigger[name];
   if (native && agent === "claude") {
     const command = name === "issue" ? "/issue <ID>" : `/${name}`;
-    return `- ${m(en, pt)}: use \`${command}\` when ${m(whenEn, whenPt)}.`;
+    return `- ${en}: use \`${command}\` when ${whenEn}.`;
   }
-  if (native) return `- ${m(en, pt)}: use the native \`${name}\` skill when ${m(whenEn, whenPt)}.`;
-  const section: Record<SkillName, [string, string]> = {
-    issue: ["Issue playbook", "Manual de issues"],
-    "orq-status": ["Status workflow", "Fluxo de status"],
-    "orq-setup": ["Setup workflow", "Fluxo de configuração"],
-  };
-  const [sectionEn, sectionPt] = section[name];
-  return `- ${m(en, pt)}: follow the embedded ${m(sectionEn, sectionPt)} below when ${m(whenEn, whenPt)}.`;
+  if (native) return `- ${en}: use the native \`${name}\` skill when ${whenEn}.`;
+  const section: Record<SkillName, string> = { issue: "Issue playbook", "orq-status": "Status workflow", "orq-setup": "Setup workflow" };
+  return `- ${en}: follow the embedded ${section[name]} below when ${whenEn}.`;
 }
 
 /** Merge an owned block while preserving all text outside it, including older orq issue blocks. */
@@ -116,8 +106,7 @@ export function renderWorkspaceInstructions(ws: string, agent: string, cfg: Obj,
   const fallback = SKILLS.filter((name) => !native.has(name));
   const sections = fallback.map((name) => {
     const title = name === "issue" ? "Issue playbook" : name === "orq-status" ? "Status workflow" : "Setup workflow";
-    const ptTitle = name === "issue" ? "Manual de issues" : name === "orq-status" ? "Fluxo de status" : "Fluxo de configuração";
-    return `## ${m(title, ptTitle)}\n\n${skillBody(name)}`;
+    return `## ${title}\n\n${skillBody(name)}`;
   }).join("\n\n");
   const waiting = strategyText(agent, capabilities(agent, cfg, process.env));
   const template = readFileSync(TEMPLATE, "utf8");
@@ -140,12 +129,10 @@ export function generateInstructions(ws: string, agent: string, cfg: Obj = {}, n
   const mainFile = join(dir, ".orquestra-conductor.md");
   const out: string[] = [];
   for (const name of missing) {
-    out.push(m(`  missing native skill ${name} for ${agent} — embedded instructions included`,
-      `  falta a skill nativa ${name} para ${agent} — instruções incorporadas`));
+    out.push(`  missing native skill ${name} for ${agent} — embedded instructions included`);
   }
   for (const name of stale) {
-    out.push(m(`  stale native skill ${name} for ${agent} — embedded current instructions`,
-      `  skill nativa ${name} desatualizada para ${agent} — instruções atuais incorporadas`));
+    out.push(`  stale native skill ${name} for ${agent} — embedded current instructions`);
   }
   const existed = existsSync(mainFile), oldMain = existed ? readFileSync(mainFile, "utf8") : "";
   const legacyMain = /^# Conductor \".*\" — /.test(oldMain) && !oldMain.includes(MAIN_BEGIN);
@@ -153,26 +140,26 @@ export function generateInstructions(ws: string, agent: string, cfg: Obj = {}, n
   const mainValue = mergeOwnedBlock(mainBase, main);
   if (oldMain !== mainValue) writeAtomic(mainFile, mainValue);
   out.push(!existed || (!legacyMain && !oldMain.includes(MAIN_BEGIN))
-    ? m(`  missing ${mainFile} entry block — created`, `  faltava o bloco de entrada em ${mainFile} — criado`)
+    ? `  missing ${mainFile} entry block — created`
     : oldMain !== mainValue
-    ? m(`  refreshed ${mainFile}`, `  atualizado ${mainFile}`)
-    : m(`  ok      ${mainFile}`, `  ok      ${mainFile}`));
+    ? `  refreshed ${mainFile}`
+    : `  ok      ${mainFile}`);
   if (agents) {
     const file = join(dir, "AGENTS.md"), existed = existsSync(file), old = existed ? readFileSync(file, "utf8") : "";
     const hadOwnedBlock = old.includes(BEGIN) || old.includes(LEGACY_BEGIN);
     const value = mergeOwnedBlock(old, agents);
     if (old !== value) writeAtomic(file, value);
     out.push(!existed || !hadOwnedBlock
-      ? m(`  missing ${file} entry block — created`, `  faltava o bloco de entrada em ${file} — criado`)
+      ? `  missing ${file} entry block — created`
       : old !== value
-      ? m(`  refreshed ${file}`, `  atualizado ${file}`)
-      : m(`  ok      ${file}`, `  ok      ${file}`));
+      ? `  refreshed ${file}`
+      : `  ok      ${file}`);
   } else {
     const file = join(dir, "AGENTS.md");
     if (existsSync(file)) {
       const old = readFileSync(file, "utf8"), value = removeOwnedBlock(old);
       if (old !== value) value ? writeAtomic(file, value) : rmSync(file);
-      if (old !== value) out.push(m(`  refreshed ${file} (removed stale orq block)`, `  atualizado ${file} (bloco antigo do orq removido)`));
+      if (old !== value) out.push(`  refreshed ${file} (removed stale orq block)`);
     }
   }
   if (agent === "claude") {
@@ -183,16 +170,16 @@ export function generateInstructions(ws: string, agent: string, cfg: Obj = {}, n
     const value = mergeOwnedBlock(old === legacyPointer ? "" : old, block);
     if (old !== value) writeAtomic(file, value);
     out.push(!existed || !hadOwnedBlock
-      ? m(`  missing ${file} entry block — created`, `  faltava o bloco de entrada em ${file} — criado`)
+      ? `  missing ${file} entry block — created`
       : old !== value
-      ? m(`  refreshed ${file}`, `  atualizado ${file}`)
-      : m(`  ok      ${file}`, `  ok      ${file}`));
+      ? `  refreshed ${file}`
+      : `  ok      ${file}`);
   } else {
     const file = join(dir, "CLAUDE.md");
     if (existsSync(file)) {
       const old = readFileSync(file, "utf8"), value = removeOwnedBlock(old);
       if (old !== value) value ? writeAtomic(file, value) : rmSync(file);
-      if (old !== value) out.push(m(`  refreshed ${file} (removed stale orq block)`, `  atualizado ${file} (bloco antigo do orq removido)`));
+      if (old !== value) out.push(`  refreshed ${file} (removed stale orq block)`);
     }
   }
   return out;
@@ -222,14 +209,11 @@ export async function instructions(argv: string[]): Promise<number> {
     console.log(`conductor ${agent}: ${s}`);
     console.log(`  background=${caps.background} resume_on_completion=${caps.resumeOnCompletion} foreground_wait=${caps.foregroundWait} prompt_delivery=${caps.promptDelivery} foreground_timeout=${caps.foregroundTimeout}s`);
     console.log(s === "background-task"
-      ? m("  ends its turn after dispatch; orq wait in the background wakes it (fallback: foreground loop)",
-        "  encerra o turno após o dispatch; o orq wait em background o acorda (fallback: loop em foreground)")
+      ? "  ends its turn after dispatch; orq wait in the background wakes it (fallback: foreground loop)"
       : s === "manual"
-      ? m("  cannot continue by itself: reports pending prefixes and waits for the user's message",
-        "  não continua sozinho: informa os prefixos pendentes e espera a mensagem do usuário")
-      : m(`  stays active: orq wait --any --timeout ${loopTimeout(caps)} in a loop; it does NOT resume by itself after ending a turn`,
-        `  fica ativo: orq wait --any --timeout ${loopTimeout(caps)} em loop; NÃO retoma sozinho depois de encerrar o turno`));
-    console.log(m(`  override: agents.${agent}.conductor.capabilities`, `  ajuste: agents.${agent}.conductor.capabilities`));
+      ? "  cannot continue by itself: reports pending prefixes and waits for the user's message"
+      : `  stays active: orq wait --any --timeout ${loopTimeout(caps)} in a loop; it does NOT resume by itself after ending a turn`);
+    console.log(`  override: agents.${agent}.conductor.capabilities`);
     return 0;
   }
   const rendered = renderWorkspaceInstructions(ws, agent, cfg, name);

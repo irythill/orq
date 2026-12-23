@@ -213,7 +213,7 @@ Bash is the problem (no bash on native Windows; GNU vs BSD tools on macOS). Type
 remaining bash/Python scripts keep working until ported; old names stay as thin wrappers.
 
 ## 6. Steps (each ships on its own; Linux keeps working the whole time)
-1. ✅ **Skeleton:** `orq` CLI in TypeScript, i18n; `orq config`, `orq set`, `orq lang`, `orq block`.
+1. ✅ **Skeleton:** `orq` CLI in TypeScript; `orq config`, `orq set`, `orq block`.
 2. ✅ **Quota:** `orq quota` with QuotaSources and `[quota]`. Removes the Omarchy dependency.
 3. ✅ **CI on Linux, macOS and Windows** for everything already in TS. Portability is proven from here on, not at the end.
 4. ✅ **Modular roles and agents:** `[roles]` and AgentDef in the config (old format still read); port `orq-pick` with

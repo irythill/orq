@@ -15,7 +15,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
 import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
@@ -33,7 +32,7 @@ export async function verify(argv: string[]): Promise<number> {
     else if (/^-[wrdbog]$/.test(a) && i + 1 < argv.length) o[a[1]] = argv[++i];
     else { console.error(USAGE); return 2; }
   }
-  for (const f of "wrdbo") if (!o[f]) { console.error(`${m("missing", "faltou")} -${f}\n${USAGE}`); return 2; }
+  for (const f of "wrdbo") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
   const out = resolve(o.o);
   mkdirSync(dirname(out), { recursive: true });
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
@@ -52,7 +51,7 @@ async function run(j: TestJob): Promise<number> {
   let NEW = 0, claims: string[] = [], split = true, reason = "", loadErrors: string[] = [], notRun: string[] = [];
   return inJob(j, `verify ${basename(dirname(O))} ${R}`, Number(getPath(cfg, "machine.test_slots") ?? 1), async (c) => {
     const diff = git(WT, "diff", "--name-only", "--diff-filter=d", `origin/${B}...HEAD`);
-    if (diff === undefined) throw new Error(m(`git diff against origin/${B} failed in ${WT}`, `o git diff contra origin/${B} falhou em ${WT}`));
+    if (diff === undefined) throw new Error(`git diff against origin/${B} failed in ${WT}`);
     const changedFiles = diff.split(/\r?\n/).filter(Boolean);
     runDesignMetrics(cfg, R, WT, B, changedFiles, O);
     const tc = testCommand(cfg, R, WT);
@@ -82,8 +81,8 @@ async function run(j: TestJob): Promise<number> {
       return mine.code === 0;
     }
     if (!mine.failed) {
-      c.say(m(`no test report in ${WT} (did the runner die? see ${O}.log)`, `sem relatório de testes em ${WT} (o runner morreu? veja ${O}.log)`));
-      throw new Error(m("the test run failed", "a execução dos testes falhou"));
+      c.say(`no test report in ${WT} (did the runner die? see ${O}.log)`);
+      throw new Error("the test run failed");
     }
     if (mine.loadErrors?.length) {
       loadErrors = mine.loadErrors;
@@ -172,7 +171,7 @@ function runDesignMetrics(cfg: Record<string, unknown>, repo: string, wt: string
 async function onBase(j: TestJob, c: Ctx, tc: TestCmd, failed: string[], cap: ReturnType<typeof testCap>, set: (f: string[]) => void): Promise<string> {
   const REPO = join(j.ws, j.repo), B = j.base, BWT = join(j.ws, ".worktrees", `verifybase-${j.repo}-${process.pid}`);
   if (git(REPO, "fetch", "-q", "origin", B) === undefined)
-    c.say(m(`WARNING: fetching origin/${B} failed; using the local origin/${B}`, `AVISO: o fetch de origin/${B} falhou; usando o origin/${B} local`));
+    c.say(`WARNING: fetching origin/${B} failed; using the local origin/${B}`);
   mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
   if (git(REPO, "worktree", "add", "-q", "--detach", BWT, `origin/${B}`) === undefined)
     return `WARNING: could not create a worktree at origin/${B}; every failure counts as new`;

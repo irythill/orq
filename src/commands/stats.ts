@@ -3,7 +3,6 @@ import { statSync } from "node:fs";
 import { join } from "node:path";
 import { agentDisplayName } from "../agents.js";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { expand, workspacesSeenInAgentState } from "../paths.js";
 import { collectRuns, rows, secondReviewerStats, underclassStats } from "../stats.js";
 
@@ -28,8 +27,7 @@ export function stats(argv: string[]): number {
   try { hasHistory = statSync(join(ws, ".orquestra")).isDirectory(); } catch { /* no local run history */ }
   if (!hasHistory) {
     const seen = workspacesSeenInAgentState().slice(0, 5).map((x) => x.workspace);
-    console.error(m(`orq stats: no .orquestra/ folder in ${ws}; workspaces with runs: ${seen.join(", ") || "none found"}`,
-      `orq stats: não há pasta .orquestra/ em ${ws}; workspaces com execuções: ${seen.join(", ") || "nenhum encontrado"}`));
+    console.error(`orq stats: no .orquestra/ folder in ${ws}; workspaces with runs: ${seen.join(", ") || "none found"}`);
     return 1;
   }
   const cfg = loadConfig(ws).cfg;
@@ -39,11 +37,10 @@ export function stats(argv: string[]): number {
   const underclass = underclassStats(ws, days, underclassRounds);
   if (json) { console.log(JSON.stringify(onlySecond ? second : onlyUnderclass ? underclass : rs, null, 2)); return 0; }
   if (!onlySecond && !onlyUnderclass) {
-    console.log(m(`Scoreboard for the last ${days} days in ${ws} (${runs.length} runs; medians per run)`,
-      `Placar dos últimos ${days} dias em ${ws} (${runs.length} execuções; medianas por execução)`) + "\n");
-    const hdr = `${m("role", "papel").padEnd(7)} ${m("agent", "agente").padEnd(24)} ${m("model", "modelo").padEnd(22)} ${"n".padStart(4)} `
-      + `${"ok%".padStart(5)} ${m("approved%", "aprov%").padStart(12)} ${"min".padStart(6)} ${m("new tok", "tok novos").padStart(10)} `
-      + `${m("total tok", "tok total").padStart(10)} ${"loop%".padStart(9)} ${"halluc%".padStart(9)}`;
+    console.log(`Scoreboard for the last ${days} days in ${ws} (${runs.length} runs; medians per run)` + "\n");
+    const hdr = `${"role".padEnd(7)} ${"agent".padEnd(24)} ${"model".padEnd(22)} ${"n".padStart(4)} `
+      + `${"ok%".padStart(5)} ${"approved%".padStart(12)} ${"min".padStart(6)} ${"new tok".padStart(10)} `
+      + `${"total tok".padStart(10)} ${"loop%".padStart(9)} ${"halluc%".padStart(9)}`;
     console.log(hdr + "\n" + "-".repeat(hdr.length));
     for (const x of [...rs].sort((a, b) => ORDER.indexOf(a.role) - ORDER.indexOf(b.role) || b.n - a.n)) {
       const ap = x.approved !== null ? `${x.approved}% (${x.n_appr})` : "-";
@@ -54,10 +51,10 @@ export function stats(argv: string[]): number {
     }
     const designRows = rs.filter((x) => x.role === "review" && x.design);
     if (designRows.length) {
-      console.log(`\n${m("Design rubric", "Rubrica de design")}`);
-      const dh = `${m("reviewer", "revisor").padEnd(14)} ${m("model", "modelo").padEnd(22)} ${m("reviews", "revisões").padStart(7)} `
-        + `${m("per review", "por revisão").padStart(10)} ${m("per 100 lines", "por 100 linhas").padStart(14)} `
-        + `${m("accepted", "aceitos").padStart(12)} ${m("invalid", "inválidos").padStart(12)} ${m("add/remove", "ad./rem.").padStart(10)} ${m("extra rounds", "rodadas extras").padStart(13)}`;
+      console.log(`\n${"Design rubric"}`);
+      const dh = `${"reviewer".padEnd(14)} ${"model".padEnd(22)} ${"reviews".padStart(7)} `
+        + `${"per review".padStart(10)} ${"per 100 lines".padStart(14)} `
+        + `${"accepted".padStart(12)} ${"invalid".padStart(12)} ${"add/remove".padStart(10)} ${"extra rounds".padStart(13)}`;
       console.log(dh + "\n" + "-".repeat(dh.length));
       for (const x of designRows) {
         const d = x.design!;
@@ -69,33 +66,31 @@ export function stats(argv: string[]): number {
       }
     }
   }
-  if (onlySecond && !second.pairs) console.log(m("No paired reviews with both verdicts.", "Nenhum par de revisões com os dois vereditos."));
+  if (onlySecond && !second.pairs) console.log("No paired reviews with both verdicts.");
   if (second.pairs) {
-    console.log(`${onlySecond ? "" : "\n"}${m("Second reviewer", "Segundo revisor")} (${second.pairs} ${m("paired verdicts", "pares com veredito")})`);
-    const sh = `${m("level", "nível").padEnd(9)} ${m("diff lines", "linhas diff").padEnd(12)} ${m("pairs", "pares").padStart(5)} ${m("only-second catches", "achados só do segundo").padStart(22)} ${m("rate", "taxa").padStart(6)}`;
+    console.log(`${onlySecond ? "" : "\n"}${"Second reviewer"} (${second.pairs} ${"paired verdicts"})`);
+    const sh = `${"level".padEnd(9)} ${"diff lines".padEnd(12)} ${"pairs".padStart(5)} ${"only-second catches".padStart(22)} ${"rate".padStart(6)}`;
     console.log(sh + "\n" + "-".repeat(sh.length));
     for (const g of second.groups)
       console.log(`${g.level.padEnd(9)} ${g.bucket.padEnd(12)} ${String(g.pairs).padStart(5)} ${String(g.onlySecondCatches).padStart(22)} ${`${g.rate}%`.padStart(6)}`);
-    console.log(`${m("total", "total").padEnd(9)} ${"".padEnd(12)} ${String(second.pairs).padStart(5)} ${String(second.onlySecondCatches).padStart(22)} ${`${second.rate}%`.padStart(6)}`);
+    console.log(`${"total".padEnd(9)} ${"".padEnd(12)} ${String(second.pairs).padStart(5)} ${String(second.onlySecondCatches).padStart(22)} ${`${second.rate}%`.padStart(6)}`);
   }
-  if (onlyUnderclass && !underclass.byLevel.length) console.log(m("No implementation fronts to classify.", "Nenhuma frente de implementação para classificar."));
+  if (onlyUnderclass && !underclass.byLevel.length) console.log("No implementation fronts to classify.");
   if (underclass.byLevel.length) {
     const lead = onlySecond || onlyUnderclass ? "" : "\n";
-    console.log(`${lead}${m(`Under-classification (≥${underclassRounds} rounds, or an escalated fix)`,
-      `Subclassificação (≥${underclassRounds} rodadas, ou um fix escalado)`)}`);
-    const gh = `${m("key", "chave").padEnd(28)} ${"n".padStart(4)} ${m("under", "sub").padStart(7)} ${m("rate", "taxa").padStart(6)}`;
-    console.log(m("by level:", "por nível:") + "\n" + gh + "\n" + "-".repeat(gh.length));
+    console.log(`${lead}${`Under-classification (≥${underclassRounds} rounds, or an escalated fix)`}`);
+    const gh = `${"key".padEnd(28)} ${"n".padStart(4)} ${"under".padStart(7)} ${"rate".padStart(6)}`;
+    console.log("by level:" + "\n" + gh + "\n" + "-".repeat(gh.length));
     for (const g of underclass.byLevel)
       console.log(`${g.key.padEnd(28)} ${String(g.n).padStart(4)} ${String(g.under).padStart(7)} ${`${g.rate}%`.padStart(6)}`);
-    console.log("\n" + m("by classifier:", "por classificador:") + "\n" + gh + "\n" + "-".repeat(gh.length));
+    console.log("\n" + "by classifier:" + "\n" + gh + "\n" + "-".repeat(gh.length));
     for (const g of underclass.byClassifier) {
       const classifier = /^([^/]+)\/(.+)$/.exec(g.key);
       const label = classifier ? `${agentDisplayName(cfg, classifier[1])}/${classifier[2]}` : g.key;
       console.log(`${label.slice(0, 28).padEnd(28)} ${String(g.n).padStart(4)} ${String(g.under).padStart(7)} ${`${g.rate}%`.padStart(6)}`);
     }
     const o = underclass.overrides;
-    if (o.n) console.log("\n" + m(`Explicit --level overrode the classifier's suggestion in ${o.rate}% of ${o.n} suggestions (${o.overridden}).`,
-      `--level explícito substituiu a sugestão do classificador em ${o.rate}% de ${o.n} sugestões (${o.overridden}).`));
+    if (o.n) console.log("\n" + `Explicit --level overrode the classifier's suggestion in ${o.rate}% of ${o.n} suggestions (${o.overridden}).`);
   }
   return 0;
 }

@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { m } from "./i18n.js";
 
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
 const MARKER = ".orq-deps-lock.json";
@@ -118,26 +117,14 @@ export interface DepsMismatch { file: string; message: string }
 
 function refuse(file: string, worktree: string, mainRepo: string, drifted: boolean): DepsMismatch {
   const message = drifted
-    ? m(
-      `${file} in ${worktree} doesn't match what's installed in ${mainRepo} (its linked node_modules): the worktree ` +
+    ? `${file} in ${worktree} doesn't match what's installed in ${mainRepo} (its linked node_modules): the worktree ` +
         `would silently run with the wrong dependencies. Fix: \`orq deps -r ${mainRepo} -b <base> -w ${worktree}\` to ` +
         `refresh the main checkout and the link, or re-run with --deps-mismatch install to give this worktree its own ` +
-        `install, or --deps-mismatch ignore to dispatch anyway.`,
-      `${file} em ${worktree} não bate com o que está instalado em ${mainRepo} (seu node_modules linkado): a worktree ` +
-        `rodaria com dependências erradas sem avisar. Correção: \`orq deps -r ${mainRepo} -b <base> -w ${worktree}\` ` +
-        `para atualizar o checkout principal e o link, ou repita com --deps-mismatch install para instalar só nesta ` +
-        `worktree, ou --deps-mismatch ignore para rodar mesmo assim.`,
-    )
-    : m(
-      `can't verify ${file} in ${worktree} against what's installed in ${mainRepo} (its linked node_modules): no ` +
+        `install, or --deps-mismatch ignore to dispatch anyway.`
+    : `can't verify ${file} in ${worktree} against what's installed in ${mainRepo} (its linked node_modules): no ` +
         `orq-deps marker there, and no usable package-manager install metadata to fall back on either. Fix: \`orq ` +
         `deps -r ${mainRepo} -b <base> -w ${worktree}\` to relink and record a marker, or re-run with ` +
-        `--deps-mismatch install to give this worktree its own install, or --deps-mismatch ignore to dispatch anyway.`,
-      `não dá para verificar ${file} em ${worktree} contra o que está instalado em ${mainRepo} (seu node_modules ` +
-        `linkado): não há marcador do orq deps lá, nem metadados de instalação do gerenciador de pacotes utilizáveis. ` +
-        `Correção: \`orq deps -r ${mainRepo} -b <base> -w ${worktree}\` para relinkar e gravar um marcador, ou repita ` +
-        `com --deps-mismatch install para instalar só nesta worktree, ou --deps-mismatch ignore para rodar mesmo assim.`,
-    );
+        `--deps-mismatch install to give this worktree its own install, or --deps-mismatch ignore to dispatch anyway.`;
   return { file, message };
 }
 

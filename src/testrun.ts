@@ -13,7 +13,6 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { m } from "./i18n.js";
 import { acquire, release } from "./lock.js";
 import { handoffFile, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
@@ -113,25 +112,24 @@ export function testCommand(cfg: Obj, repo: string, dir: string): TestCmd | stri
     const { preset, script, wholeSuite } = detect(dir);
     if (wholeSuite) return { name: "custom", all: "npm test", ext: JS_EXT, what: "JS/TS" };
     return preset ? { name: preset, ...PRESETS[preset] }
-      : m(`unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`,
-        `runner não suportado: '${script}' — defina repos.${repo}.test na config do workspace (um preset: ${Object.keys(PRESETS).join(", ")}; ou um comando com {report})`);
+      : `unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`;
   }
   if (typeof conf === "string") {
     if (PRESETS[conf]) return { name: conf, ...PRESETS[conf] };
-    if (!conf.trim()) return bad(m("empty", "vazio"));
+    if (!conf.trim()) return bad("empty");
     return { name: "custom", all: conf, files: conf.includes("{files}") ? conf : undefined, ext: /./, what: "" };
   }
-  if (typeof conf !== "object" || conf === null || Array.isArray(conf)) return bad(m("a preset, a command or a table", "um preset, um comando ou uma tabela"));
+  if (typeof conf !== "object" || conf === null || Array.isArray(conf)) return bad("a preset, a command or a table");
   const t = conf as Obj, str = (k: string) => (typeof t[k] === "string" && t[k] ? String(t[k]) : undefined);
   const preset = str("preset");
-  if (preset && !PRESETS[preset]) return bad(m(`unknown preset '${preset}' (${Object.keys(PRESETS).join(", ")})`, `preset desconhecido '${preset}' (${Object.keys(PRESETS).join(", ")})`));
+  if (preset && !PRESETS[preset]) return bad(`unknown preset '${preset}' (${Object.keys(PRESETS).join(", ")})`);
   const base: Omit<TestCmd, "name" | "all"> = preset ? PRESETS[preset] : { ext: /./, what: "" };
   const all = str("all") ?? (preset ? PRESETS[preset].all : undefined);
-  if (!all) return bad(m("'all' (the whole-suite command) or 'preset' is required", "'all' (o comando da suíte toda) ou 'preset' é obrigatório"));
+  if (!all) return bad("'all' (the whole-suite command) or 'preset' is required");
   let ext = base.ext, what = base.what;
   if (str("ext")) {
     try { ext = new RegExp(str("ext")!); } catch (e) { return bad(`ext: ${(e as Error).message}`); }
-    what = m(`matching ${str("ext")}`, `que case com ${str("ext")}`);
+    what = `matching ${str("ext")}`;
   }
   return { name: preset ?? "custom", all, files: str("files") ?? (str("all") ? undefined : base.files),
     related: str("related") ?? (str("all") ? undefined : base.related), ext, what };
@@ -380,14 +378,13 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     writeAtomic(`${O}.done`, `${fields} at=${new Date().toISOString()}\n`);
     rmSync(`${O}.pid`, { force: true });
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`);
-    say(`[${j.cmd} ${m("finished", "terminou")}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
+    say(`[${j.cmd} ${"finished"}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
   };
   const stop = () => { if (c.child) killTree(c.child); finish(); process.exit(130); };
   const sigs: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGBREAK", "SIGHUP"] : ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const s of sigs) process.on(s, stop);
   try {
-    await acquire("verify", process.pid, label, slots, () => say(m("another verification is running; waiting for my turn...",
-      "outra verificação em andamento; aguardando a vez...")));
+    await acquire("verify", process.pid, label, slots, () => say("another verification is running; waiting for my turn..."));
     if (await body(c)) st = "ok";
   } catch (e) {
     say(`orq ${j.cmd}: ${(e as Error).message}`);

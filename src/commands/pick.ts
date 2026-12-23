@@ -9,7 +9,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { isCommitBase, missingBinary } from "../agents.js";
 import { DEFAULTS, loadConfig, merge, type Obj } from "../config.js";
-import { m } from "../i18n.js";
 import { acctKey, asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose, pickSecondReview, secondReview, type PickInput, type ReviewCount } from "../pick.js";
 import { expand, stateDir } from "../paths.js";
 import { collect, type Source } from "../quota.js";
@@ -85,7 +84,7 @@ function explainCandidates(res: ReturnType<typeof choose>): void {
   for (const c of res.cands)
     console.error(`${c === res.best ? "→" : " "} ${res.mode === "fixed" ? "  fixed" : (c.score >= 0 ? "+" : "") + c.score.toFixed(3)}  `
       + `${c.agent.padEnd(12)} ${c.model.padEnd(24)} ${c.why}`);
-  for (const n of res.notes) console.error(`  ${m("out", "fora")}: ${n}`);
+  for (const n of res.notes) console.error(`  ${"out"}: ${n}`);
 }
 
 export async function pick(argv: string[]): Promise<number> {
@@ -94,9 +93,9 @@ export async function pick(argv: string[]): Promise<number> {
   if (role === "fix" && argv[1] === "--same") {
     const f = argv[2];
     if (!f || argv.length > 3) { console.error(USAGE); return 2; }
-    if (!existsSync(f)) { console.error(`orq pick: ${m("no such file: ", "arquivo não existe: ")}${f}`); return 2; }
+    if (!existsSync(f)) { console.error(`orq pick: ${"no such file: "}${f}`); return 2; }
     const prev = readFileSync(f, "utf8").trim();
-    if (!/(^|\s)-a \S/.test(prev)) { console.error(`orq pick: ${m("not a pick: ", "não é um pick: ")}${f}`); return 2; }
+    if (!/(^|\s)-a \S/.test(prev)) { console.error(`orq pick: ${"not a pick: "}${f}`); return 2; }
     console.log(escalate(prev));
     return 0;
   }
@@ -140,12 +139,11 @@ export async function pick(argv: string[]): Promise<number> {
       const planText = planFile ? readFileSync(resolve(expand(planFile)), "utf8") : "";
       const result = await suggestTaskLevel(cfg, issueText, planText, worktree);
       classification = result.suggestion;
-      if (result.warning) console.error(`orq pick: ${m("warning", "aviso")}: ${result.warning}; ${m("keeping", "mantendo")} --level ${level}`);
+      if (result.warning) console.error(`orq pick: ${"warning"}: ${result.warning}; ${"keeping"} --level ${level}`);
       level = finalTaskLevel(level, explicitLevel, classification);
-      if (classification) console.error(`orq pick: ${m(`classifier suggests ${classification.level} — ${classification.reason}; pick uses ${level} (${classification.agent}/${classification.model})`,
-        `classificador sugere ${classification.level} — ${classification.reason}; o pick usa ${level} (${classification.agent}/${classification.model})`)}`);
+      if (classification) console.error(`orq pick: ${`classifier suggests ${classification.level} — ${classification.reason}; pick uses ${level} (${classification.agent}/${classification.model})`}`);
     } catch {
-      console.error(`orq pick: ${m("warning", "aviso")}: ${m("classifier input unavailable; keeping the current level", "entrada do classificador indisponível; mantendo o nível atual")} (${level})`);
+      console.error(`orq pick: ${"warning"}: ${"classifier input unavailable; keeping the current level"} (${level})`);
     }
   }
   const agents = (cfg.agents ?? {}) as Record<string, Obj>;
@@ -160,8 +158,7 @@ export async function pick(argv: string[]): Promise<number> {
     const declared = r.mode === "auto"
       ? r.pool.filter((n) => agents[n] && !exclude.has(n) && !(n in blocked) && !missingBinary(cfg, n) && modelFor(agents[n], role, level)) : [];
     if (declared.length > 1) {
-      console.error(`orq pick: ${m(`more than one agent eligible for ${role} (${declared.join(", ")}) before quota checks: pass --impl-agent or --impl-vendor`,
-        `mais de um agente elegível para ${role} (${declared.join(", ")}) antes da checagem de quota: informe --impl-agent ou --impl-vendor`)}`);
+      console.error(`orq pick: ${`more than one agent eligible for ${role} (${declared.join(", ")}) before quota checks: pass --impl-agent or --impl-vendor`}`);
       return 2;
     }
   }
@@ -184,9 +181,9 @@ export async function pick(argv: string[]): Promise<number> {
   const pickInput: PickInput = { cfg, role, level, implVendor, implAgent, exclude, reviewAgents, commitBase, net, missing, stats, quota: parseQuota(qt), windows: parseWindows(qt),
     blocks: new Set(Object.keys(loadBlocks())), recent, cooling, liveByAgent, liveByAccount };
   const res = choose(pickInput);
-  for (const wn of res.warnings ?? []) console.error(`orq pick: ${m("warning", "aviso")}: ${wn}`);
+  for (const wn of res.warnings ?? []) console.error(`orq pick: ${"warning"}: ${wn}`);
   if (!res.best) {
-    console.error(`orq pick: ${m("no candidate for ", "nenhum candidato para ")}${role}`
+    console.error(`orq pick: ${"no candidate for "}${role}`
       + (res.notes.length ? `; ${res.notes.join("; ")}` : ""));
     return 3;
   }
@@ -220,10 +217,10 @@ export async function pick(argv: string[]): Promise<number> {
     if (secondPick && !secondPick.result.best) {
       const reason = secondPick.result.notes.slice(-3).join("; ");
       decision = { want: false, why: `${decision.why}; no eligible agent${reason ? ` (${reason})` : ""}` };
-      console.error(`orq pick: ${m("second reviewer unavailable", "segundo revisor indisponível")}: ${decision.why}`);
-      if (count === "2") console.error(`orq pick: ${m("warning", "aviso")}: ${m("--count 2 requested, but no eligible second reviewer was found", "--count 2 solicitado, mas nenhum segundo revisor elegível foi encontrado")}`);
+      console.error(`orq pick: ${"second reviewer unavailable"}: ${decision.why}`);
+      if (count === "2") console.error(`orq pick: ${"warning"}: ${"--count 2 requested, but no eligible second reviewer was found"}`);
     } else if (!decision.want && count === "auto" && secondPick?.result.best) {
-      console.error(`orq pick: ${m("second reviewer skipped", "segundo revisor ignorado")}: ${decision.why}`);
+      console.error(`orq pick: ${"second reviewer skipped"}: ${decision.why}`);
     }
     if (explain) {
       if (secondPick) {

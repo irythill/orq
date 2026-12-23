@@ -7,7 +7,6 @@
  */
 import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "node:child_process";
 import { getPriority, setPriority } from "node:os";
-import { m } from "./i18n.js";
 
 export type MemMode = "auto" | "kernel" | "watchdog" | "off";
 
@@ -25,7 +24,7 @@ const PRIO: Record<Priority, { nice: number; props: string[] }> = {
 export function parsePriority(v: unknown): Priority | undefined {
   if (v === undefined || v === "") return undefined;
   if (v === "low" || v === "normal" || v === "idle") return v;
-  throw new Error(m(`invalid agent_priority: ${String(v)} (low | normal | idle)`, `agent_priority inválido: ${String(v)} (low | normal | idle)`));
+  throw new Error(`invalid agent_priority: ${String(v)} (low | normal | idle)`);
 }
 
 /** V8 heap (MB) for node tools an agent runs under `cap` bytes: the cap covers the whole tree, so leave 1 GB for the
@@ -58,7 +57,7 @@ export function parseSize(s: string | number | undefined): number | undefined {
   if (s === undefined || s === "" || s === "off" || s === false as unknown) return undefined;
   if (typeof s === "number") return s;
   const r = /^(\d+(?:\.\d+)?)\s*([KMGT]?)i?B?$/i.exec(s.trim());
-  if (!r) throw new Error(m(`invalid size: ${s} (e.g. 4G, 512M, off)`, `tamanho inválido: ${s} (ex.: 4G, 512M, off)`));
+  if (!r) throw new Error(`invalid size: ${s} (e.g. 4G, 512M, off)`);
   return Math.round(Number(r[1]) * 1024 ** "BKMGT".indexOf((r[2] || "B").toUpperCase()));
 }
 
@@ -238,8 +237,7 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
     sampling = false;
     if (used > o.cap! && !killed) {
       killed = true;
-      console.error(m(`orq: memory ${gb(used)} over the cap (${gb(o.cap!)}): killing the process tree`,
-        `orq: memória ${gb(used)} acima do limite (${gb(o.cap!)}): encerrando a árvore de processos`));
+      console.error(`orq: memory ${gb(used)} over the cap (${gb(o.cap!)}): killing the process tree`);
       killTree(child.pid!, !o.tty);
     }
   }, o.intervalMs ?? 1000);

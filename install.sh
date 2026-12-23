@@ -11,7 +11,6 @@
 set -uo pipefail
 
 ROOT=$(cd "$(dirname "$0")" && pwd)
-. "$ROOT/setup/orq-i18n.sh"   # English-only installer messages
 BIN="$HOME/.local/bin"
 UNIT_DIR="$HOME/.config/systemd/user"
 ACCOUNTS="${CLAUDE_ACCOUNTS_FILE:-$HOME/.config/claude-accounts}"
@@ -22,14 +21,14 @@ for a in "$@"; do
     --dry-run|-n) DRY=1 ;;
     --uninstall) UNINSTALL=1 ;;
     -h|--help) sed -n "2,10p" "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) echo "$(m "unknown option" "unknown option"): $a (--help)" >&2; exit 2 ;;
+    *) echo "unknown option: $a (--help)" >&2; exit 2 ;;
   esac
 done
 
 if [ -t 1 ]; then R=$'\e[31m' G=$'\e[32m' Y=$'\e[33m' B=$'\e[1m' N=$'\e[0m'; else R='' G='' Y='' B='' N=''; fi
 WARNINGS=0
 say()  { echo "$@"; }
-warn() { echo "${Y}$(m warn warn)${N}  $*"; WARNINGS=$((WARNINGS + 1)); }
+warn() { echo "${Y}warn${N}  $*"; WARNINGS=$((WARNINGS + 1)); }
 run()  { if [ "$DRY" = 1 ]; then echo "  [dry-run] $*"; else "$@"; fi; }
 row()  { printf '  %-8s %-18s %s\n' "$1" "$2" "$3"; }  # status, name, detail
 
@@ -41,7 +40,7 @@ link() {
     [ "$(readlink "$dst")" = "$src" ] && { echo "  ok      $dst"; return; }
     echo "  relink  $dst -> $src (was: $(readlink "$dst"))"
   elif [ -e "$dst" ]; then
-    warn "$dst $(m "exists and is not a symlink: skipped (move it away and re-run)" "exists and is not a symlink: skipped (move it away and re-run)")"; return
+    warn "$dst exists and is not a symlink: skipped (move it away and re-run)"; return
   else
     echo "  link    $dst -> $src"
   fi
@@ -55,7 +54,7 @@ unlink_ours() {
   t=$(readlink "$dst")
   case "$t" in
     "$ROOT"/*) echo "  remove  $dst"; run rm -f "$dst" ;;
-    *) echo "  keep    $dst ($(m "points to $t, not this repo" "points to $t, not this repo"))" ;;
+    *) echo "  keep    $dst (points to $t, not this repo)" ;;
   esac
 }
 
@@ -83,16 +82,16 @@ if [ "$UNINSTALL" = 1 ]; then
   while read -r root; do
     while read -r s; do unlink_ours "$root/$(basename "$s")"; done < <(skills)
   done < <(skill_roots | sort -u)
-  say "${B}$(m "herdr service" "herdr service")${N}"
+  say "${B}herdr service${N}"
   unit="$UNIT_DIR/herdr.service"
   if [ -L "$unit" ] && [ "$(readlink "$unit")" = "$ROOT/setup/herdr.service" ]; then
-    say "  $(m "the herdr server keeps running; to stop it" "the herdr server keeps running; to stop it"): systemctl --user disable --now herdr"
+    say "  the herdr server keeps running; to stop it: systemctl --user disable --now herdr"
     unlink_ours "$unit"
     systemd_ok && run systemctl --user daemon-reload
   else
     unlink_ours "$unit"
   fi
-  say "${B}$(m "orq timers" "orq timers")${N}"
+  say "${B}orq timers${N}"
   for u in orq-gc orq-handoff; do
     # Stop and disable the timer (the user may have enabled it), then remove our links and drop-ins.
     if systemd_ok && [ -L "$UNIT_DIR/$u.timer" ] && [[ "$(readlink "$UNIT_DIR/$u.timer")" == "$ROOT"/* ]]; then
@@ -108,7 +107,7 @@ if [ "$UNINSTALL" = 1 ]; then
   if command -v herdr >/dev/null && herdr plugin list 2>/dev/null | grep -q "$ROOT/herdr-plugin"; then
     say "  remove  plugin orq"; run herdr plugin unlink orq >/dev/null
   fi
-  say "$(m "Done. ~/.config/orq/, history and workspaces were left untouched." "Done. ~/.config/orq/, history and workspaces were left untouched.")"
+  say "Done. ~/.config/orq/, history and workspaces were left untouched."
   exit 0
 fi
 
@@ -119,47 +118,47 @@ say "${B}requirements${N}"
 ERRORS=0
 for c in git jq python3 node npm; do
   if command -v "$c" >/dev/null; then row "${G}ok${N}" "$c" "$(command -v "$c")"
-  else row "${R}MISSING${N}" "$c" "$(m "required: install it with your package manager" "required: install it with your package manager")"; ERRORS=$((ERRORS + 1)); fi
+  else row "${R}MISSING${N}" "$c" "required: install it with your package manager"; ERRORS=$((ERRORS + 1)); fi
 done
 if command -v node >/dev/null; then
   if node -e 'process.exit(+process.versions.node.split(".")[0] < 22 ? 1 : 0)'; then row "${G}ok${N}" "node >= 22" "$(node -v)"
-  else row "${R}MISSING${N}" "node >= 22" "$(node -v): $(m "too old, update it" "too old, update it")"; ERRORS=$((ERRORS + 1)); fi
+  else row "${R}MISSING${N}" "node >= 22" "$(node -v): too old, update it"; ERRORS=$((ERRORS + 1)); fi
 fi
 if command -v python3 >/dev/null; then
   pyv=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')
   if python3 -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then row "${G}ok${N}" "python TOML" "python $pyv (tomllib)"
   elif python3 -c 'import tomli' 2>/dev/null; then row "${G}ok${N}" "python TOML" "python $pyv + tomli"
-  else row "${Y}warn${N}" "python TOML" "python $pyv < 3.11: $(m "use config.json or" "use config.json or"): pip install --user tomli"; WARNINGS=$((WARNINGS + 1)); fi
+  else row "${Y}warn${N}" "python TOML" "python $pyv < 3.11: use config.json or: pip install --user tomli"; WARNINGS=$((WARNINGS + 1)); fi
 fi
-if systemd_ok; then row "${G}ok${N}" "systemd --user" "$(m works works)"
-else row "${Y}warn${N}" "systemd --user" "$(m "not available: no herdr service, no per-agent memory cap (WSL2: enable systemd in /etc/wsl.conf)" "not available: no herdr service, no per-agent memory cap (WSL2: enable systemd in /etc/wsl.conf)")"; WARNINGS=$((WARNINGS + 1)); fi
+if systemd_ok; then row "${G}ok${N}" "systemd --user" "works"
+else row "${Y}warn${N}" "systemd --user" "not available: no herdr service, no per-agent memory cap (WSL2: enable systemd in /etc/wsl.conf)"; WARNINGS=$((WARNINGS + 1)); fi
 if command -v herdr >/dev/null; then row "${G}ok${N}" "herdr" "$(command -v herdr)"
 else
-  row "${Y}$(m warn warn)${N}" "herdr" "$(m "missing; install it (read the script first):" "missing; install it (read the script first):")"
+  row "${Y}warn${N}" "herdr" "missing; install it (read the script first):"
   echo "             curl -fsSL https://herdr.dev/install.sh -o /tmp/herdr-install.sh && less /tmp/herdr-install.sh && sh /tmp/herdr-install.sh"
   WARNINGS=$((WARNINGS + 1))
 fi
 AGENTS=0
 for c in claude codex opencode agy copilot; do
   if command -v "$c" >/dev/null; then row "${G}ok${N}" "agent: $c" "$(command -v "$c")"; AGENTS=$((AGENTS + 1))
-  else row "-" "agent: $c" "$(m "not found (optional)" "not found (optional)")"; fi
+  else row "-" "agent: $c" "not found (optional)"; fi
 done
-[ "$AGENTS" = 0 ] && warn "$(m "no agent CLI found: install and log in to at least one" "no agent CLI found: install and log in to at least one")"
+[ "$AGENTS" = 0 ] && warn "no agent CLI found: install and log in to at least one"
 if [ "$ERRORS" -gt 0 ]; then
-  echo "${R}$(m error error)${N}: $(m "$ERRORS required tool(s) missing (git, jq, python3, node >= 22, npm). Install them and re-run." "$ERRORS required tool(s) missing (git, jq, python3, node >= 22, npm). Install them and re-run.")" >&2
+  echo "${R}error${N}: $ERRORS required tool(s) missing (git, jq, python3, node >= 22, npm). Install them and re-run." >&2
   exit 1
 fi
 
 # --- orq CLI (TypeScript) -----------------------------------------------------------------------------------------
 # Built into dist.new and swapped in with mv: scripts in use never see a half-built dist/.
 say ""
-say "${B}$(m "orq CLI (build)" "orq CLI (build)")${N}"
+say "${B}orq CLI (build)${N}"
 if [ "$DRY" = 1 ]; then echo "  [dry-run] npm ci && tsc --outDir dist.new && mv dist.new dist"
 elif (cd "$ROOT" && npm ci --no-audit --no-fund --loglevel=error >/dev/null && rm -rf dist.new       && npx --no-install tsc --outDir dist.new); then
   rm -rf "$ROOT/dist.old"; [ -d "$ROOT/dist" ] && mv "$ROOT/dist" "$ROOT/dist.old"; mv "$ROOT/dist.new" "$ROOT/dist"; rm -rf "$ROOT/dist.old"
   echo "  ok      $ROOT/dist"
 else
-  echo "${R}$(m error error)${N}: $(m "build failed (see above)" "build failed (see above)")" >&2; exit 1
+  echo "${R}error${N}: build failed (see above)" >&2; exit 1
 fi
 
 # --- scripts ------------------------------------------------------------------------------------------------------
@@ -168,31 +167,31 @@ say "${B}scripts → $BIN${N}"
 while read -r f; do link "$f" "$BIN/$(basename "$f")"; done < <(scripts)
 case ":$PATH:" in
   *":$BIN:"*) ;;
-  *) warn "$BIN $(m "is not on PATH: add" "is not on PATH: add")  export PATH=\"\$HOME/.local/bin:\$PATH\"  $(m "to ~/.bashrc (or ~/.zshrc)" "to ~/.bashrc (or ~/.zshrc)")" ;;
+  *) warn "$BIN is not on PATH: add  export PATH=\"\$HOME/.local/bin:\$PATH\"  to ~/.bashrc (or ~/.zshrc)" ;;
 esac
 
 # --- herdr service ------------------------------------------------------------------------------------------------
 say ""
-say "${B}$(m "herdr service" "herdr service")${N}"
+say "${B}herdr service${N}"
 if command -v herdr >/dev/null && systemd_ok; then
   link "$ROOT/setup/herdr.service" "$UNIT_DIR/herdr.service"
   [ -x "$BIN/herdr" ] || warn "the service runs $BIN/herdr, which does not exist (herdr is at $(command -v herdr)): link it there"
   run systemctl --user daemon-reload
   if systemctl --user is-active --quiet herdr 2>/dev/null; then
-    echo "  ok      $(m "herdr service already running (not restarted)" "herdr service already running (not restarted)")"
+    echo "  ok      herdr service already running (not restarted)"
     run systemctl --user enable herdr --quiet
   else
     run systemctl --user enable --now herdr
   fi
 else
-  say "  $(m "skipped (needs herdr and systemd --user). Once both are there, re-run this or do it by hand:" "skipped (needs herdr and systemd --user). Once both are there, re-run this or do it by hand:")"
+  say "  skipped (needs herdr and systemd --user). Once both are there, re-run this or do it by hand:"
   say "    mkdir -p $UNIT_DIR && ln -sfn $ROOT/setup/herdr.service $UNIT_DIR/herdr.service"
   say "    systemctl --user daemon-reload && systemctl --user enable --now herdr"
 fi
 
 # --- orq gc timer (installed, never enabled here) -------------------------------------------------------------
 say ""
-say "${B}$(m "orq gc timer" "orq gc timer")${N}"
+say "${B}orq gc timer${N}"
 if systemd_ok; then
   link "$ROOT/setup/orq-gc.service" "$UNIT_DIR/orq-gc.service"
   link "$ROOT/setup/orq-gc.timer" "$UNIT_DIR/orq-gc.timer"
@@ -213,7 +212,7 @@ if systemd_ok; then
       ;;
     *)
       node_dir=$(dirname "$node_bin")
-      say "  $(m "node found outside the services' default PATH ($node_dir, mise active-version PATH or nvm): writing a drop-in (re-run this installer after switching node versions)" "node found outside the services' default PATH ($node_dir, mise active-version PATH or nvm): writing a drop-in (re-run this installer after switching node versions)")"
+      say "  node found outside the services' default PATH ($node_dir, mise active-version PATH or nvm): writing a drop-in (re-run this installer after switching node versions)"
       for u in orq-gc.service orq-handoff.service; do
         run mkdir -p "$UNIT_DIR/$u.d"
         if [ "$DRY" = 1 ]; then echo "  [dry-run] write $UNIT_DIR/$u.d/orq-node.conf"
@@ -226,38 +225,38 @@ if systemd_ok; then
       ;;
   esac
   run systemctl --user daemon-reload
-  say "  $(m "to hand conductors off before an account runs out, set the workspace and enable it:" "to hand conductors off before an account runs out, set the workspace and enable it:")"
+  say "  to hand conductors off before an account runs out, set the workspace and enable it:"
   say "    systemctl --user edit orq-handoff.service   # [Service] Environment=ORQ_HANDOFF_WORKSPACE=<workspace>"
   say "    systemctl --user enable --now orq-handoff.timer"
-  say "  $(m "to remove merged worktrees daily, set the workspace and enable it:" "to remove merged worktrees daily, set the workspace and enable it:")"
+  say "  to remove merged worktrees daily, set the workspace and enable it:"
   say "    systemctl --user edit orq-gc.service   # [Service] Environment=ORQ_GC_WORKSPACE=<workspace>"
   say "    systemctl --user enable --now orq-gc.timer"
 else
-  say "  $(m "skipped (needs systemd --user)" "skipped (needs systemd --user)")"
+  say "  skipped (needs systemd --user)"
 fi
 
 # --- skills -------------------------------------------------------------------------------------------------------
 say ""
-say "${B}$(m "Claude skills" "Claude skills")${N}"
+say "${B}Claude skills${N}"
 while read -r root; do
   while read -r s; do link "$s" "$root/$(basename "$s")"; done < <(skills)
 done < <(skill_roots | sort -u)
 
 # --- herdr plugin (board overlay) ---------------------------------------------------------------------------------
 say ""
-say "${B}$(m "herdr plugin" "herdr plugin")${N}"
+say "${B}herdr plugin${N}"
 if command -v herdr >/dev/null; then
   if herdr plugin list 2>/dev/null | grep -q "$ROOT/herdr-plugin"; then echo "  ok      plugin orq"
   else echo "  link    plugin orq -> $ROOT/herdr-plugin"; run herdr plugin link "$ROOT/herdr-plugin" >/dev/null; fi
-  if ! grep -q 'orq.lang-toggle' "$HOME/.config/herdr/config.toml" 2>/dev/null; then
-    say "  $(m "optional keys — add to ~/.config/herdr/config.toml, then: herdr server reload-config" "optional keys — add to ~/.config/herdr/config.toml, then: herdr server reload-config")"
+  if ! grep -q 'orq.board' "$HOME/.config/herdr/config.toml" 2>/dev/null; then
+    say "  optional keys — add to ~/.config/herdr/config.toml, then: herdr server reload-config"
     sed -n '2,6p' "$ROOT/herdr-plugin/herdr-plugin.toml" | sed 's/^# \{0,3\}/      /'
     say "      [[keys.command]] key = \"prefix+shift+b\" type = \"plugin_action\" command = \"orq.board\""
   fi
 else
-  say "  $(m "skipped (herdr not installed)" "skipped (herdr not installed)")"
+  say "  skipped (herdr not installed)"
 fi
 
 say ""
-if [ "$WARNINGS" -gt 0 ]; then say "$(m "Done with $WARNINGS warning(s) (see above)." "Done with $WARNINGS warning(s) (see above).")"; else say "Done."; fi
+if [ "$WARNINGS" -gt 0 ]; then say "Done with $WARNINGS warning(s) (see above)."; else say "Done."; fi
 say "${B}next:${N} orq setup (or /orq-setup inside Claude)"

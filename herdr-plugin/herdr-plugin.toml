@@ -2,20 +2,15 @@
 #   [[keys.command]]
 #   key = "prefix+L"
 #   type = "plugin_action"
-#   command = "orq.lang-toggle"
-#   description = "orq: switch language (en/pt)"
+#   command = "orq.board"
+#   description = "orq: open the board"
 # Commands run through a login shell so ~/.local/bin (where install.sh links orq) is on PATH.
 id = "orq"
 name = "orq"
 version = "0.1.0"
 min_herdr_version = "0.9.0"
-description = "orq helpers: language switch and the live board"
+description = "orq helpers: the live board"
 platforms = ["linux", "macos"]
-
-[[actions]]
-id = "lang-toggle"
-title = "orq: switch language (en/pt)"
-command = ["bash", "-lc", "orq-lang toggle --notify"]
 
 [[actions]]
 id = "board"

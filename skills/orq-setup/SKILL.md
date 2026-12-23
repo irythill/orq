@@ -83,10 +83,6 @@ Explain simply, then suggest the example's values and ask if they want to change
   Merge and deploy stay manual.
 - `machine.agent_mem_max` / `test_mem_max` come from `orq setup`
   (RAM and parallel tasks) — the user may change them.
-- **Language** of orq's messages (board, notices, CLI): `[ui] lang = "auto" | "en" | "pt"` (auto = system locale).
-  Suggest the language the user is talking to you in. Mention they can switch any time with `orq lang toggle`, the
-  `l` key in `orq board`, or a herdr key bound to the `orq.lang-toggle` action (see the comments in
-  `herdr-plugin/herdr-plugin.toml`).
 - **Board theme**: `[ui] theme = "gunmetal"` (default, dark) | `"chrome"` (light) | `"lcd"` (green) | `"terminal"`.
   Light terminal → suggest `chrome`; they can cycle with `t` inside `orq board`.
 

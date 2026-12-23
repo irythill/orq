@@ -1,5 +1,4 @@
 // orq feed — what the agents told the conductor, in plain words, from <state>/notices.jsonl (src/notice.ts).
-import { m } from "../i18n.js";
 import { type Ev, logFile, readLog } from "../notice.js";
 
 export const USAGE = "orq feed [-n N] [-f]            the agents' messages to the conductor in plain words (-f: follow live)";
@@ -10,20 +9,19 @@ export function sayLine(line: string): string {
   if (done) {
     const [, title, st, rest = "", answer] = done;
     const rc = /\brc=(\d+)/.exec(rest)?.[1];
-    const head = st === undefined || st === "ok" ? m(`✓ ${title} finished`, `✓ ${title} terminou`)
-      : st === "unconfirmed" ? m(`? ${title} ended, result not confirmed yet`, `? ${title} acabou, resultado ainda não confirmado`)
-      : m(`✗ ${title} ${st === "died" ? "died" : st === "killed" ? "was stopped" : "failed"}${rc && rc !== "0" ? ` (exit ${rc})` : ""}`,
-        `✗ ${title} ${st === "died" ? "morreu" : st === "killed" ? "foi parado" : "falhou"}${rc && rc !== "0" ? ` (saída ${rc})` : ""}`);
-    return answer ? `${head} — ${m("answer", "resposta")}: ${answer}` : head;
+    const head = st === undefined || st === "ok" ? `✓ ${title} finished`
+      : st === "unconfirmed" ? `? ${title} ended, result not confirmed yet`
+      : `✗ ${title} ${st === "died" ? "died" : st === "killed" ? "was stopped" : "failed"}${rc && rc !== "0" ? ` (exit ${rc})` : ""}`;
+    return answer ? `${head} — ${"answer"}: ${answer}` : head;
   }
   const ci = /^\[ORQ CI\] (.*?) failed(?: \((\w+)\))?$/.exec(line);
-  if (ci) return m(`✗ CI failed on ${ci[1]}`, `✗ CI falhou em ${ci[1]}`) + (ci[2] ? ` (${ci[2].slice(0, 7)})` : "");
+  if (ci) return `✗ CI failed on ${ci[1]}` + (ci[2] ? ` (${ci[2].slice(0, 7)})` : "");
   const review = /^\[ORQ CI\] (.*?) review by (\S+)/.exec(line);
-  if (review) return m(`• ${review[2]} reviewed ${review[1]}`, `• ${review[2]} revisou ${review[1]}`);
+  if (review) return `• ${review[2]} reviewed ${review[1]}`;
   const retry = /^\[HERDR-AGENT RETRY\] (.*?) status=\S+.*? → \S+ \S+ -a (\S+)/.exec(line);
   if (retry) {
     const who = retry[1].replace(/ \S+$/, ""), from = /\S+$/.exec(retry[1])?.[0];
-    return m(`↻ ${who}: ${from} failed, retrying with ${retry[2]}`, `↻ ${who}: ${from} falhou, refazendo com ${retry[2]}`);
+    return `↻ ${who}: ${from} failed, retrying with ${retry[2]}`;
   }
   const warn = /^\[ORQ AGENT WARN\] (.*)$/.exec(line);
   if (warn) return `! ${warn[1]}`;
@@ -37,14 +35,14 @@ export function sayEvent(e: Ev): string | undefined {
     case "notice": return sayLine(e.line ?? "");
     case "try":
       if (d.startsWith("sent")) return undefined;
-      if (d.startsWith("typing")) return m("  … held: someone was typing in the conductor, trying again soon", "  … segurado: alguém digitava no conductor, nova tentativa em breve");
-      if (d.startsWith("blocked")) return m("  … the conductor had a dialog open, trying again", "  … o conductor tinha um diálogo aberto, nova tentativa");
-      if (d.startsWith("no-agent")) return m("  … no agent in the conductor's pane, trying again", "  … nenhum agente no pane do conductor, nova tentativa");
-      return m(`  … attempt ${e.n ?? "?"} failed: ${d}`, `  … tentativa ${e.n ?? "?"} falhou: ${d}`);
-    case "delivered": return m("  → delivered to the conductor", "  → entregue ao conductor");
-    case "failed": return m(`  ✗ NOT delivered to the conductor${d ? `: ${d}` : ""}`, `  ✗ NÃO entregue ao conductor${d ? `: ${d}` : ""}`);
-    case "ack": return m(`• the conductor took up ${e.issue}`, `• o conductor assumiu ${e.issue}`);
-    case "redirect": return m(`• conductor moved: ${d}`, `• conductor mudou: ${d}`);
+      if (d.startsWith("typing")) return "  … held: someone was typing in the conductor, trying again soon";
+      if (d.startsWith("blocked")) return "  … the conductor had a dialog open, trying again";
+      if (d.startsWith("no-agent")) return "  … no agent in the conductor's pane, trying again";
+      return `  … attempt ${e.n ?? "?"} failed: ${d}`;
+    case "delivered": return "  → delivered to the conductor";
+    case "failed": return `  ✗ NOT delivered to the conductor${d ? `: ${d}` : ""}`;
+    case "ack": return `• the conductor took up ${e.issue}`;
+    case "redirect": return `• conductor moved: ${d}`;
   }
 }
 
@@ -68,7 +66,7 @@ export async function feed(argv: string[]): Promise<number> {
     }
   };
   const all = readLog();
-  if (!all.length && !follow) { console.log(m(`nothing yet (${logFile()})`, `nada ainda (${logFile()})`)); return 0; }
+  if (!all.length && !follow) { console.log(`nothing yet (${logFile()})`); return 0; }
   all.slice(0, -Math.max(1, n || 30)).forEach((e) => seen.add(key(e)));
   show(all);
   if (!follow) return 0;
