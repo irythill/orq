@@ -130,7 +130,10 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.match(html, /Agent belongs to a workspace outside this dash/);
     assert.match(html, /Array\.isArray\(s\.workspaces\)&&s\.workspaces\.includes\(a\.workspace\)/);
     assert.match(html, /dialog\[open\]/);
-    assert.match(html, /addEventListener\('pointerdown'/);
+    const renderAgents = html.slice(html.indexOf("function renderAgents("), html.indexOf("\n\nfunction tickAgents"));
+    assert.match(renderAgents, /if\(button\)button\.focus\(\)/);
+    assert.doesNotMatch(renderAgents, /openTail/);
+    assert.match(html, /addEventListener\('mousedown',event=>\{if\(event\.button===0&&!tail\.disabled\)\{event\.preventDefault\(\);openTail\(a\)\}\}\)/);
     assert.match(html, /panel\.focus\(\)/);
     const response = await fetch(`${base}/api/board`);
     assert.equal(response.status, 200);

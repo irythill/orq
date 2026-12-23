@@ -302,7 +302,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
       const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
-      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('pointerdown',event=>{if(event.button===0&&!tail.disabled)openTail(a)});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
+      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('mousedown',event=>{if(event.button===0&&!tail.disabled){event.preventDefault();openTail(a)}});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -318,7 +318,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
       r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
         el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
-    c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button){button.focus();const agent=live.find(a=>a.unit===focusedUnit);if(agent)openTail(agent)}}}
+    c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
 
 function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
