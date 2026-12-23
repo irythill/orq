@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.35.0] — 2026-12-23
+
 ### Changed
 - Docs and scripts are English-only; `README.pt-BR.md` removed (#379).
 - CLI output is English-only; `ui.lang` and `ORQ_LANG` are ignored (#379).
@@ -14,8 +16,21 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   `reason=loop` stop the conductor saves the uncommitted change and checks the prompt for an open choice first. The
   diagnosis's `INSTRUCTION:` line asks for one concrete direction. Prompted by a fix round that rewrote one file 40
   times while choosing between two strategies.
-
-## [0.35.0] — 2026-12-22
+- Workspace instructions now generate issue, status and setup entry points for the selected conductor. Installed native
+  skills are referenced without copying their playbooks; missing or unsupported skills get embedded sections in
+  `.orquestra-conductor.md`. Only Claude Code entry points use slash commands, Codex/OpenCode keep a marked
+  `AGENTS.md` pointer block, stale owned content is refreshed, and wait/resume text follows harness capabilities. (#124)
+- `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
+  saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
+  tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
+  waits for the verify.
+- `orq setup --install` is harness-aware: it links orq's skills into each configured agent's own documented skills
+  folder (Claude: `~/.claude/skills` and each account; Codex: `~/.agents/skills`; OpenCode:
+  `~/.config/opencode/skills`) instead of always writing Claude's. `~/.claude` is only touched when Claude is among
+  the configured agents or conductor. A harness with no documented skills folder (including any custom/unknown
+  agent) gets a generic-fallback notice instead of a guessed path. A config that fails to load (e.g. a broken
+  workspace config found while searching up from the current folder) installs nothing rather than guessing Claude.
+  (#124)
 
 ### Fixed
 - The deps-mismatch install test no longer fails on macOS, where the temp dir sits behind the `/var` → `/private/var`
@@ -34,23 +49,6 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   continuation. (#124)
 - `orq agent` refuses a write dispatch into a worktree whose linked `node_modules` doesn't match its own lockfile, naming the lockfile and the fix; `--deps-mismatch ignore` dispatches anyway, `--deps-mismatch install` gives the worktree its own install instead, leaving the main checkout untouched. `orq deps` now records the lockfile hash it links against. (#347)
 - A run guard loop stop (`reason=loop`) now names what looped on the `.done` line, and on the `[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]` notice: `file=<path> edits=<n>` for a repeated edit, `cmd=<command> count=<n>` for a repeated command, `error=<message> count=<n>` for a repeated tool error, `turns=<n>` for no progress — plus `dirty=yes|no` for whether the worktree still has uncommitted changes at the cut. (#362)
-
-### Changed
-- Workspace instructions now generate issue, status and setup entry points for the selected conductor. Installed native
-  skills are referenced without copying their playbooks; missing or unsupported skills get embedded sections in
-  `.orquestra-conductor.md`. Only Claude Code entry points use slash commands, Codex/OpenCode keep a marked
-  `AGENTS.md` pointer block, stale owned content is refreshed, and wait/resume text follows harness capabilities. (#124)
-- `/issue` playbook: each round runs `orq verify` and the cross review in parallel instead of one after the other,
-  saving the length of the test run per round. Reviews no longer get the verify report attached; a round with failing
-  tests waits for its review and sends one follow-up. With the design rubric on and a design report, the review still
-  waits for the verify.
-- `orq setup --install` is harness-aware: it links orq's skills into each configured agent's own documented skills
-  folder (Claude: `~/.claude/skills` and each account; Codex: `~/.agents/skills`; OpenCode:
-  `~/.config/opencode/skills`) instead of always writing Claude's. `~/.claude` is only touched when Claude is among
-  the configured agents or conductor. A harness with no documented skills folder (including any custom/unknown
-  agent) gets a generic-fallback notice instead of a guessed path. A config that fails to load (e.g. a broken
-  workspace config found while searching up from the current folder) installs nothing rather than guessing Claude.
-  (#124)
 
 ## [0.34.2] — 2026-12-21
 
