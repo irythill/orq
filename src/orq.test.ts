@@ -140,6 +140,51 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
 
+test("dash agent tails use recorded run artifacts, bound logs, scrub output and stay available read-only", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-tail-")), oldState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  const workspace = join(root, "workspace"), artifactDir = join(workspace, ".orquestra", "ABC-123");
+  mkdirSync(artifactDir, { recursive: true });
+  const prefix = join(artifactDir, "impl"), agentsDir = join(root, "orq", "agents"); mkdirSync(agentsDir, { recursive: true });
+  const state = (unit: string, runPrefix: string, at = "2026-01-01T00:00:00.000Z") => writeFileSync(join(agentsDir, `${unit}.json`), JSON.stringify({ pid: process.pid, prefix: runPrefix, title: "Builder", agent: "codex", at }));
+  const job = (runPrefix: string, unit: string, format: string, tui = false) => writeFileSync(`${runPrefix}.job.json`, JSON.stringify({ prefix: runPrefix, unit, format, tui }));
+  const live = (unit: string, issue: string, stateName: "running" | "idle" | "ok" = "running") => ({ unit, title: "Build", agent: "codex", workspace, pid: process.pid, issue, label: issue, state: stateName, secs: 1, age: 1 });
+  const board = { at: new Date().toISOString(), workspaces: [workspace], queue: { holders: [], waiters: [] }, agents: [live("headless", "ABC-123"), live("screen", "ABC-123"), live("closed", "ABC-123"), live("ended", "ABC-123", "ok"), live("reused", "ABC-123")], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, scoreboard: [] } as unknown as Snapshot;
+  state("headless", prefix); job(prefix, "headless", "claude");
+  writeFileSync(`${prefix}.log`, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "visible token=hidden-value" }] } })}\n${JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "must not render" }] } })}\n`);
+  const bigPrefix = join(artifactDir, "large"); state("large", bigPrefix); job(bigPrefix, "large", "text"); writeFileSync(`${bigPrefix}.log`, Array.from({ length: 400 }, (_, i) => `line-${i}: ${"x".repeat(800)}`).join("\n") + "\nlast line\n");
+  const missingPrefix = join(artifactDir, "missing"); state("missing", missingPrefix); job(missingPrefix, "missing", "text");
+  board.agents.push(live("large", "ABC-123"), live("missing", "ABC-123"));
+  const screenPrefix = join(artifactDir, "screen"); state("screen", screenPrefix); job(screenPrefix, "screen", "text", true); writeFileSync(`${screenPrefix}.pane`, "pane-1\n");
+  const closedPrefix = join(artifactDir, "closed"); state("closed", closedPrefix); job(closedPrefix, "closed", "text", true); writeFileSync(`${closedPrefix}.pane`, "pane-closed\n");
+  const endedPrefix = join(artifactDir, "ended"); state("ended", endedPrefix); job(endedPrefix, "ended", "text", true); writeFileSync(`${endedPrefix}.pane`, "pane-reused\n"); writeFileSync(`${endedPrefix}.out.md`, "final answer\n");
+  const reusedPrefix = join(artifactDir, "reused"); state("reused", reusedPrefix, "2026-01-01T00:00:00.000Z"); job(reusedPrefix, "reused", "text"); writeFileSync(`${reusedPrefix}.log`, "stale output\n"); state("newer", reusedPrefix, "2026-01-02T00:00:00.000Z");
+  let paneReads = 0;
+  const server = createDashServer({ readOnly: true, workspaces: [workspace], getBoard: async () => board, readTailPane: (pane) => { paneReads++; return pane === "pane-1" ? "screen output\n" : undefined; } });
+  try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const tail = async (unit: string): Promise<Record<string, unknown>> => { const response = await fetch(`${base}/api/agents/${encodeURIComponent(unit)}/tail`); return { status: response.status, ...(response.status === 200 ? await response.json() as Record<string, unknown> : {}) }; };
+  try {
+    const formatted = await tail("headless"); assert.equal(formatted.state, "running"); assert.equal(formatted.source, "log"); assert.match(String(formatted.text), /visible token=\[redacted\]/); assert.doesNotMatch(String(formatted.text), /must not render|hidden-value|\{"type"/);
+    const large = await tail("large"); assert.equal(large.truncated, true); assert.ok(String(large.text).length <= 256 * 1024); assert.match(String(large.text), /last line/);
+    const screen = await tail("screen"); assert.equal(screen.source, "screen"); assert.equal(screen.text, "screen output\n");
+    const closed = await tail("closed"); assert.match(String(closed.notice), /closed or unavailable/);
+    const beforeEnded = paneReads, ended = await tail("ended"); assert.equal(ended.source, "answer"); assert.equal(ended.text, "final answer\n"); assert.equal(paneReads, beforeEnded, "ended unit must not read its pane");
+    assert.match(String((await tail("missing")).notice), /Log file is missing/);
+    assert.match(String((await tail("reused")).notice), /prefix has been reused/);
+    assert.equal((await tail("absent")).status, 404);
+    const crossSite = await fetch(`${base}/api/agents/headless/tail`, { headers: { "Sec-Fetch-Site": "cross-site" } }); assert.equal(crossSite.status, 403); await crossSite.text();
+    board.agents.push({ ...live("foreign", "ABC-123"), workspace: join(root, "outside") });
+    assert.equal((await tail("foreign")).status, 404);
+  } finally {
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("dash action API requires its token, accepted Host and same-origin JSON", async (t) => {
   const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [], scoreboard: [], fronts: [], quota: { lines: [] }, ci: { entries: [] } } as unknown as Snapshot;
   const server = createDashServer({ token: "test-token", getBoard: async () => board });
