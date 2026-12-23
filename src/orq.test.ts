@@ -290,6 +290,165 @@ test("dash actions switch agents, block accounts and release another conductor's
   }
 });
 
+test("dash front actions preview and dispatch recorded argv, and validate follow-up prompts", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-front-actions-")), workspace = join(root, "workspace");
+  const id = "ABC-237", wt = join(root, "worktree"), dir = join(workspace, ".orquestra", id), token = "front-action-token";
+  mkdirSync(dir, { recursive: true });
+  // Same shape as real records: no base in the agents' jobs, and the first Codex session only in <prefix>.id.
+  mkdirSync(join(workspace, "api", ".git", "worktrees", "wt"), { recursive: true });
+  mkdirSync(join(workspace, "api", ".git", "refs", "remotes", "origin"), { recursive: true });
+  writeFileSync(join(workspace, "api", ".git", "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+  mkdirSync(wt);
+  writeFileSync(join(wt, ".git"), `gitdir: ${join(workspace, "api", ".git", "worktrees", "wt")}\n`);
+  const impl = { repo: wt, dir: wt, agent: "builder", model: "model-a", effort: "low", account: "acct-a", prefix: join(dir, "impl-api"), ro: false, role: "impl" };
+  const reviewPrompt = join(dir, "review-api.md");
+  writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify(impl));
+  writeFileSync(join(dir, "impl-api.id"), "session-a\n");
+  writeFileSync(join(dir, "impl-api.md"), "Build it.\n");
+  writeFileSync(join(dir, "review-api.job.json"), JSON.stringify({ repo: wt, dir: wt, agent: "reviewer-a", ro: true, role: "review", prompt: join(dir, "review-api.prompt.md") }));
+  writeFileSync(join(dir, "review-api.prompt.md"), "Review the front.\n--- review-api.diff ---\nold diff\n");
+  writeFileSync(reviewPrompt, "Review the front.\n");
+  const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }], retentionHours: 24 };
+  const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
+  const launches: { args: string[]; cwd?: string }[] = [], picks: string[][] = [], recorded: unknown[][] = [];
+  const children: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = [];
+  let refuseResume = false;
+  const server = createDashServer({ token, getBoard: async () => board, getIssues: async () => issues,
+    pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium --level heavy" }; },
+    recordPick: (...args) => { recorded.push(args); },
+    spawnAction: (args, cwd, logFd) => {
+      launches.push({ args, cwd });
+      let script: string, scriptArgs: string[] = [];
+      if (args[0] === "verify") script = "setInterval(() => {}, 1000)";
+      else if (args.includes("--role")) {
+        script = `
+          const fs = require("node:fs");
+          fs.writeFileSync(process.argv[1], "{}");
+          let tick = 0;
+          const log = setInterval(() => {
+            fs.writeSync(1, "stdout " + ++tick + "\\n");
+            fs.writeSync(2, "stderr " + tick + "\\n");
+            if (tick === 10) clearInterval(log);
+          }, 100);
+        `;
+        scriptArgs = [`${args[args.indexOf("-o") + 1]}.job.json`];
+      } else if (refuseResume) {
+        script = 'setTimeout(() => { console.log("x".repeat(5000)); console.error("  round limit reached api_key=private  "); process.exitCode = 4 }, 200)';
+      }
+      else script = 'console.log("  follow-up accepted  ")';
+      const child = spawn(process.execPath, ["-e", script, ...scriptArgs], { cwd, stdio: ["ignore", logFd, logFd] });
+      children.push({ child, closed: new Promise((done) => child.once("close", done)) });
+      return child;
+    } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => new Promise<{ status: number; data: Record<string, unknown> }>((resolvePost, reject) => {
+      const host = `127.0.0.1:${address.port}`;
+      const req = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action",
+        headers: { host, origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, "sec-fetch-site": "same-origin", ...headers } }, (res) => {
+        let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", reject);
+        res.on("end", () => resolvePost({ status: res.statusCode ?? 0, data: JSON.parse(text) }));
+      });
+      req.on("error", reject); req.end(JSON.stringify(body));
+    });
+    const listed = await (await fetch(`http://127.0.0.1:${address.port}/api/issues`)).json() as { issues: { id: string; fronts: { actionUnavailable: unknown }[] }[]; retentionHours: number };
+    assert.equal(listed.retentionHours, 24, "the payload keeps its wrapper");
+    assert.equal(listed.issues[0].id, id);
+    assert.deepEqual(listed.issues[0].fronts[0].actionUnavailable, { verify: "", repick: "", resume: "" });
+    const target = { id, workspace, front: wt };
+    const verifyPreview = await post({ action: "verify", ...target, preview: true });
+    assert.equal(verifyPreview.status, 200);
+    assert.equal(verifyPreview.data.command, `orq verify -w ${JSON.stringify(workspace)} -r "api" -d ${JSON.stringify(wt)} -b "main" -o ${JSON.stringify(join(dir, "verify-api"))}`);
+    const verify = await post({ action: "verify", ...target, confirm: true });
+    assert.equal(verify.status, 200); assert.equal(verify.data.pid, children[0].child.pid);
+    assert.equal(verify.data.started, "timeout");
+    assert.equal(children[0].child.exitCode, null, "the launcher can outlive the startup window");
+    assert.deepEqual(launches.at(-1)?.args, ["verify", "-w", workspace, "-r", "api", "-d", wt, "-b", "main", "-o", join(dir, "verify-api")]);
+
+    const repickPreview = await post({ action: "review.repick", ...target, preview: true });
+    assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
+    assert.deepEqual(recorded, [], "a preview the user may cancel does not count in the rotation");
+    const repicked = await post({ action: "review.repick", ...target, confirm: true });
+    assert.equal(repicked.status, 200); assert.equal(repicked.data.pid, children[1].child.pid);
+    assert.equal(repicked.data.started, "artifact");
+    assert.equal(children[1].child.exitCode, null, "the artifact resolves the request while the launcher is still writing");
+    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "--level", "heavy", "-t", `${id} review api`, "-d", wt,
+      "-o", join(dir, "review-api-1"), "-b", "main", "-r", "--role", "review", "-i", join(dir, "impl-api.md"), "--", reviewPrompt]);
+    assert.equal(readFileSync(join(dir, "review-api-1.pick"), "utf8"), "-a reviewer-b -m model-b -e medium --level heavy\n");
+    assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main", "--no-record"]);
+    assert.deepEqual(recorded, [["review", "heavy", "reviewer-b", "model-b"]]);
+    await children[1].closed;
+    assert.equal(children[1].child.exitCode, 0);
+    const reviewerLog = readdirSync(dir).find((file) => /^review-api-1\.dash-.+\.log$/.test(file));
+    assert.ok(reviewerLog);
+    assert.match(readFileSync(join(dir, reviewerLog), "utf8"), /stdout 10\r?\nstderr 10\r?\n$/);
+
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "  ", preview: true })).status, 400);
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "x".repeat(8193), preview: true })).status, 400);
+    const followup = "Please address the remaining finding.\n";
+    const resumePreview = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, preview: true });
+    assert.equal(resumePreview.status, 200); assert.equal(resumePreview.data.followupFile, "fix-1.md");
+    assert.equal(existsSync(join(dir, "fix-1.md")), false);
+    const resumed = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, confirm: true });
+    assert.equal(resumed.status, 200); assert.equal(resumed.data.output, "follow-up accepted");
+    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "builder", "-t", `${id} fix1 api`, "-d", wt, "-o", impl.prefix, "-R", "session-a",
+      "--reason", "verify", "-m", "model-a", "-e", "low", "-c", "acct-a", "--", join(dir, "fix-1.md")]);
+    assert.equal(readFileSync(join(dir, "fix-1.md"), "utf8"), followup);
+    refuseResume = true;
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, preview: true })).status, 200);
+    const refused = await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, confirm: true });
+    assert.equal(refused.status, 409); assert.equal(refused.data.ok, false);
+    assert.equal(refused.data.error, "round limit reached api_key=[redacted]");
+    assert.equal(refused.data.pid, undefined);
+    assert.equal(existsSync(join(dir, "fix-2.md")), false, "a refused follow-up leaves no round behind");
+    assert.equal((await post({ action: "verify", ...target, confirm: true })).status, 400, "confirmation without preview is refused");
+    assert.equal((await post({ action: "verify", ...target, preview: true }, { "x-orq-token": "bad" })).status, 403, "work actions retain the token guard");
+    writeFileSync(join(dir, "verify-api.job.json"), JSON.stringify({ cmd: "verify", repo: "api", wt, base: "dev" }));
+    const fromVerify = await post({ action: "verify", ...target, preview: true });
+    assert.match(String(fromVerify.data.command), /-b "dev"/, "the last verify's base wins over origin/HEAD");
+    writeFileSync(join(dir, "verify-api.pid"), String(process.pid));
+    const running = await post({ action: "verify", ...target, preview: true });
+    assert.equal(running.status, 400); assert.match(String(running.data.error), /already running/);
+    rmSync(join(dir, "verify-api.job.json")); rmSync(join(dir, "verify-api.pid"));
+    rmSync(join(workspace, "api", ".git", "refs", "remotes", "origin", "HEAD"));
+    const noBase = await post({ action: "verify", ...target, preview: true });
+    assert.equal(noBase.status, 400); assert.match(String(noBase.data.error), /base/i);
+    rmSync(reviewPrompt, { force: true });
+    const noReviewPrompt = await post({ action: "review.repick", ...target, preview: true });
+    assert.equal(noReviewPrompt.status, 400); assert.match(String(noReviewPrompt.data.error), /review prompt/i);
+  } finally {
+    for (const { child } of children) child.kill();
+    await Promise.all(children.map(({ closed }) => closed));
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+  }
+});
+
+test("dash front actions report unavailable metadata and read-only blocks dispatch", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-front-unavailable-")), workspace = join(root, "workspace"), wt = join(root, "worktree");
+  const id = "ABC-238", dir = join(workspace, ".orquestra", id), token = "front-action-token";
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify({ repo: wt, dir: wt, agent: "builder", session: "s", prefix: join(dir, "impl-api") }));
+  const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }] };
+  const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
+  const server = createDashServer({ token, readOnly: true, getBoard: async () => board, getIssues: async () => issues, spawnAction: () => { throw new Error("must not dispatch"); } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    const host = `127.0.0.1:${address.port}`;
+    const response = await new Promise<{ status: number; body: string }>((resolvePost, reject) => {
+      const req = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action", headers: { host,
+        origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, "sec-fetch-site": "same-origin" } }, (res) => {
+        let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", reject);
+        res.on("end", () => resolvePost({ status: res.statusCode ?? 0, body: text }));
+      }); req.on("error", reject); req.end(JSON.stringify({ action: "verify", id, workspace, front: wt, preview: true }));
+    });
+    assert.equal(response.status, 405);
+  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {
   assert.deepEqual([quotaLevel("10%"), quotaLevel("70%"), quotaLevel("90%"), quotaLevel("-"), quotaLevel("?")], ["ok", "warn", "over", "unknown", "unknown"]);
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 0, tightest: "ok" }), "idle");
