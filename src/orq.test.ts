@@ -3,12 +3,12 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { DEFAULTS, merge } from "./config.js";
+import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
@@ -17,7 +17,8 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
 import { resolveRole } from "./roles.js";
@@ -29,8 +30,8 @@ import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName a
 import { createDashServer, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
+import { recordDepsLock } from "./deps-check.js";
 
-process.env.ORQ_LANG = "en"; // messages checked below are the English ones
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 test("agent display names fall back to IDs and remain separate from IDs", () => {
@@ -39,6 +40,47 @@ test("agent display names fall back to IDs and remain separate from IDs", () => 
   assert.equal(agentDisplayName({ agents: { codex: { display_name: "  " } } }, "codex"), "codex");
   assert.equal(terminalTitle(`Builder\u001b[31m\n${"x".repeat(100)}`).length, 80);
   assert.equal(terminalTitle("Build\u0007er\u001b[31m"), "Builder[31m");
+});
+
+test("Claude screen trust seeds only owned workspace/worktree paths and preserves account config", () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-claude-trust-")), account = join(root, "account"), ws = join(root, "workspace");
+  try {
+    const worktree = join(ws, ".worktrees", "GH-1"), foreign = join(root, "elsewhere");
+    mkdirSync(account, { recursive: true });
+    writeFileSync(join(account, ".claude.json"), JSON.stringify({ other: { keep: true }, projects: { [ws]: { setting: 7 } } }));
+    seedClaudeTrust(account, [...ownedClaudePaths(ws, worktree), ...ownedClaudePaths(ws, foreign)]);
+    const config = JSON.parse(readFileSync(join(account, ".claude.json"), "utf8"));
+    assert.deepEqual(config.other, { keep: true });
+    assert.deepEqual(config.projects[ws], { setting: 7, hasTrustDialogAccepted: true });
+    assert.deepEqual(config.projects[worktree], { hasTrustDialogAccepted: true });
+    assert.equal(config.projects[foreign], undefined);
+    const bad = join(root, "bad"); mkdirSync(bad); writeFileSync(join(bad, ".claude.json"), "{broken");
+    const warnings: string[] = [];
+    seedClaudeTrust(bad, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(bad, ".claude.json"), "utf8"), "{broken");
+    assert.equal(warnings.length, 1);
+    const odd = join(root, "odd"); mkdirSync(odd); writeFileSync(join(odd, ".claude.json"), '{"projects":[]}');
+    seedClaudeTrust(odd, [ws], (warning) => warnings.push(warning));
+    assert.equal(readFileSync(join(odd, ".claude.json"), "utf8"), '{"projects":[]}');
+    assert.equal(warnings.length, 2);
+    const empty = join(root, "empty");
+    seedClaudeTrust(empty, [ws]);
+    assert.deepEqual(JSON.parse(readFileSync(join(empty, ".claude.json"), "utf8")), { projects: { [ws]: { hasTrustDialogAccepted: true } } });
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("Claude read-only screen disables write tools without changing headless plan mode", () => {
+  assert.equal(modeFor(true, true, "claude", "--permission-mode plan", "--permission-mode auto"),
+    "--permission-mode dontAsk --disallowedTools Edit Write NotebookEdit Bash");
+  assert.equal(modeFor(true, false, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode plan");
+  assert.equal(modeFor(false, true, "claude", "--permission-mode plan", "--permission-mode auto"), "--permission-mode auto");
+});
+
+test("Claude cross-account -R starts a fresh screen session and keeps headless resume", () => {
+  assert.equal(freshScreenResume(true, "personal", "work"), true);
+  assert.equal(freshScreenResume(false, "personal", "work"), false);
+  assert.equal(freshScreenResume(true, "work", "work"), false);
+  assert.equal(freshScreenResume(true, undefined, "work"), false);
 });
 
 test("agent child title keeps the task title by default and sanitizes a configured label", () => {
@@ -53,7 +95,7 @@ test("agent child title keeps the task title by default and sanitizes a configur
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
   // A fake home too: nothing a test runs may reach the real ~/.claude, ~/.config/orq or ~/.local/state/orq.
-  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"), ORQ_LANG: "en",
+  const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"),
     HOME: join(root, "home"), USERPROFILE: join(root, "home"), APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata") };
   for (const k of ["ORQ_CONFIG", "CLAUDE_CONFIG_DIR", "CLAUDE_ACCOUNTS_FILE"]) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
@@ -552,15 +594,20 @@ test("config: broken file exits 2", () => {
   assert.match(r.stderr, /error reading/);
 });
 
-test("set and lang write the config file", () => {
+test("set writes the config file", () => {
   const { env, run } = sandbox();
   assert.equal(run("set", "ui", "theme", "lcd").status, 0);
-  assert.equal(run("lang", "pt").stdout.trim(), "Idioma do orq: Português");
-  assert.match(run("lang").stdout, /^pt \(ui.lang = pt\)/);
-  assert.equal(run("lang", "toggle").stdout.trim(), "orq language: English");
   const text = readFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.toml"), "utf8");
-  assert.equal(text, "\n[ui]\ntheme = \"lcd\"\nlang = \"en\"\n");
-  assert.equal(run("lang", "xx").status, 2);
+  assert.equal(text, "\n[ui]\ntheme = \"lcd\"\n");
+});
+
+test("a leftover ui.lang in the config and ORQ_LANG in the env are silently ignored", () => {
+  const { root, env } = sandbox();
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.toml"), "[ui]\nlang = \"pt\"\ntheme = \"lcd\"\n");
+  const r = spawnSync(process.execPath, [CLI, "config", "get", "ui.theme"], { env: { ...env, ORQ_LANG: "pt" }, cwd: root, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), "lcd");
 });
 
 test("block: add, list, remove, expire", () => {
@@ -1572,7 +1619,7 @@ test("copilotFromUser reads AI credits from chat when premium_interactions is em
     premium_interactions: { percent_remaining: 0, has_quota: false, entitlement: 0 },
     chat: { percent_remaining: 98.8, has_quota: true, entitlement: 200 } } });
   assert.equal(Math.round((q.week as number) * 10), 12);
-  assert.match(q.note ?? "", /credit|crédito/);
+  assert.match(q.note ?? "", /credit/);
 });
 
 
@@ -2553,20 +2600,53 @@ test("cli: --version is plain when piped; bare orq without a terminal keeps exit
   assert.equal(run().status, 2);
 });
 
-test("instructions: SKILL.md for Claude, an AGENTS.md block that keeps the user's text", () => {
-  const { root, run } = sandbox();
+test("instructions: fallback entry points preserve user text, refresh owned blocks and stay idempotent", () => {
+  const { root, env, run } = sandbox();
   const ws = join(root, "ws");
-  assert.equal(run("instructions", "claude", "-w", ws).status, 0);
-  assert.match(readFileSync(join(ws, ".claude", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  const initial = run("instructions", "claude", "-w", ws);
+  assert.equal(initial.status, 0);
+  assert.match(initial.stdout, /missing native skill issue for claude/);
+  assert.match(initial.stdout, /missing .*\.orquestra-conductor\.md/);
+  const claude = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+  assert.match(claude, /## Entry points/);
+  assert.match(claude, /## Issue playbook/);
+  assert.match(claude, /## Status workflow/);
+  assert.match(claude, /## Setup workflow/);
+  assert.doesNotMatch(claude, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.equal(existsSync(join(env.HOME!, ".claude")), false);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "AGENTS.md"), "# Mine\nkeep me\n");
-  assert.equal(run("instructions", "agents", "-w", ws).status, 0);
-  assert.equal(run("instructions", "agents", "-w", ws).status, 0);
+  assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
   const a = readFileSync(join(ws, "AGENTS.md"), "utf8");
-  assert.match(a, /^# Mine\nkeep me\n\n<!-- orq:issue begin/);
-  assert.equal(a.split("orq:issue begin").length, 2); // replaced, not appended twice
-  assert.doesNotMatch(a, /^name: issue/m);
-  assert.match(a, /orq wait/);
+  assert.match(a, /^# Mine\nkeep me\n\n<!-- orq:entrypoints begin/);
+  assert.match(a, /\.orquestra-conductor\.md/);
+  const before = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+  assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
+  assert.equal(readFileSync(join(ws, "AGENTS.md"), "utf8"), a);
+  assert.equal(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), before);
+  writeFileSync(join(ws, "AGENTS.md"), a.replace("Read `.orquestra-conductor.md`", "STALE"));
+  const refreshed = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(refreshed.stdout, /refreshed .*AGENTS\.md/);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /^# Mine\nkeep me\n\n<!-- orq:entrypoints begin/);
+  const mainFile = join(ws, ".orquestra-conductor.md"), customText = "# Mine\nKeep this note\n\n";
+  writeFileSync(mainFile, customText + readFileSync(mainFile, "utf8"));
+  const preserved = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(preserved.stdout, /ok +.*\.orquestra-conductor\.md/);
+  assert.match(readFileSync(mainFile, "utf8"), /^# Mine\nKeep this note\n\n<!-- orq:conductor begin/);
+  writeFileSync(mainFile, readFileSync(mainFile, "utf8").replace("## Entry points", "## Stale entry points"));
+  const stale = run("instructions", "agents", "-w", ws, "--conductor", "codex");
+  assert.match(stale.stdout, /refreshed .*\.orquestra-conductor\.md/);
+  assert.match(readFileSync(mainFile, "utf8"), /^# Mine\nKeep this note\n\n<!-- orq:conductor begin/);
+  assert.doesNotMatch(readFileSync(mainFile, "utf8"), /## Stale entry points/);
+  assert.match(readFileSync(mainFile, "utf8"), /## Issue playbook/);
+  const custom = join(root, "custom-ws");
+  assert.equal(run("setup", "--workspace", custom, "--conductor", "custom").status, 0);
+  const generated = readFileSync(join(custom, ".orquestra-conductor.md"), "utf8");
+  assert.match(generated, /## Issue playbook/);
+  assert.match(generated, /## Status workflow/);
+  assert.match(generated, /## Setup workflow/);
+  assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.equal(existsSync(join(custom, "AGENTS.md")), false);
   assert.equal(run("instructions", "nope").status, 2);
 });
 
@@ -3265,6 +3345,18 @@ test("denied commands round-trip through .done and stay parse-safe in wait and n
     `status=ok denied: ${command}; git status`);
 });
 
+test("doneField/readDoneField: a plain token is left as is, a value with whitespace is percent-encoded and round-trips", async () => {
+  const { doneField, readDoneField } = await import("./process.js");
+  assert.equal(doneField("edits", 6), "edits=6");
+  assert.equal(doneField("file", "/w/src/order.service.ts"), "file=/w/src/order.service.ts");
+  const cmd = doneField("cmd", "npm run lint --fix");
+  assert.doesNotMatch(cmd, /\s/);
+  const line = `status=fail rc=3 reason=loop ${cmd} count=4 at=x agent=agy`;
+  assert.equal(readDoneField(line, "cmd"), "npm run lint --fix");
+  assert.equal(readDoneField(line, "count"), "4");
+  assert.equal(readDoneField(line, "missing"), undefined);
+});
+
 test("agent: herdr completion and notice popup show decoded denials without stored metadata", async () => {
   const { herdrDoneLine } = await import("./commands/agent.js");
   const { encodeDeniedCommands } = await import("./process.js");
@@ -3275,6 +3367,45 @@ test("agent: herdr completion and notice popup show decoded denials without stor
   const line = herdrDoneLine("impl", fields, "/x.out.md");
   assert.equal(line, `[HERDR-AGENT DONE] impl ${summary} answer: /x.out.md`);
   assert.deepEqual(popup(line), { title: "✗ impl", body: summary });
+});
+
+test("agent: herdr completion of a loop stop keeps the offending command percent-encoded (spaces must not break key=value)", async () => {
+  const { herdrDoneLine } = await import("./commands/agent.js");
+  const { doneField } = await import("./process.js");
+  const fields = `status=fail rc=3 reason=loop ${doneField("cmd", "npm run lint --fix")} count=4 dirty=yes`;
+  const line = herdrDoneLine("impl", `${fields} at=2026-11-28T00:00:00.000Z agent=agy`, "/x.out.md");
+  assert.equal(line, `[HERDR-AGENT DONE] impl ${fields} answer: /x.out.md`);
+  assert.match(line, /\bcmd=npm%20run%20lint%20--fix\b/); // not decoded: a raw space in the notice would break key=value parsing
+});
+
+test("agent: a loop stop's herdr notice carries the same (still percent-encoded) loop fields as .done", async () => {
+  const { guardStopped } = await import("./commands/agent.js");
+  const { readLog, logFile } = await import("./notice.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-loopstop-"));
+  const st = mkdtempSync(join(tmpdir(), "orq-n-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    const O = join(root, "impl-x");
+    const job = {
+      agent: "fake", title: "impl-x", repo: root, dir: join(root, "w"), prefix: O, prompt: "", argv: [],
+      env: {}, unset: [], stdin: false, format: "claude", answer: "", parent: "w1:p9", host: "plain",
+      unit: "u1", mode: "off", throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+    } as unknown as Parameters<typeof guardStopped>[0];
+    guardStopped(job, {
+      reason: "loop", why: "`npm run lint --fix` run 4 times with no edit between",
+      fields: [["cmd", "npm run lint --fix"], ["count", 4]],
+    });
+    const done = readFileSync(`${O}.done`, "utf8");
+    assert.match(done, /\bcmd=npm%20run%20lint%20--fix\b/); // whitespace: percent-encoded on the .done line itself
+    assert.match(done, /\bdirty=no\b/); // "w" does not even exist: no uncommitted changes to report
+    const [n] = readLog(logFile());
+    assert.equal(n.ev, "notice");
+    // the herdr notice carries the same percent-encoded cmd field .done has, and the loop fields the old code dropped entirely
+    assert.equal(n.line, `[HERDR-AGENT DONE] impl-x status=fail rc=3 reason=loop cmd=npm%20run%20lint%20--fix count=4 dirty=no answer: ${O}.out.md`);
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("Antigravity implementer allowlist omits unscoped filesystem commands", () => {
@@ -3331,8 +3462,6 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
   assert.ok(!o.stdout.includes("\x1b"), "no escape codes when piped");
   for (const s of ["TRANSPORT", "verify ABC-1 api", "impl-api", "claude-opus-5", "· Edit", "runner gone", "rc=3", "me@box", "42%",
     "no quota collector: opencode", "copilot", "CHARTS", "MONITOR", "ABC-1 r0/2", "failed", "PLANS", "api", "choose response shape"]) assert.ok(o.stdout.includes(s), `missing ${s}\n${o.stdout}`);
-  const pt = spawnSync(process.execPath, [CLI, "board", "--once", "-w", ws], { env: { ...env, ORQ_LANG: "pt" }, encoding: "utf8" });
-  assert.ok(pt.stdout.includes("fila de testes"), pt.stdout);
 });
 
 test("board: snapshot resolves display names from config and the terminal renders them", async (t) => {
@@ -3626,7 +3755,7 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
 });
 
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {
-  const { testCommand, expandCmd, words, junitFailures, detect } = await import("./testrun.js");
+  const { testCommand, expandCmd, words, junitFailures, detect, isTestFile } = await import("./testrun.js");
   const dir = mkdtempSync(join(tmpdir(), "orq-tc-"));
   const pj = (test: string) => writeFileSync(join(dir, "package.json"), JSON.stringify({ scripts: { test } }));
   const cmd = (test?: unknown) => testCommand(test === undefined ? {} : { repos: { api: { test } } }, "api", dir);
@@ -3649,6 +3778,14 @@ test("testrun: the repo's test command from config or package.json, templates, J
   assert.equal((cmd("make test") as { files?: string }).files, undefined);
   const t = cmd({ preset: "bun", ext: "\\.tsx?$" }) as { files?: string; ext: RegExp; what: string };
   assert.ok(t.files?.startsWith("bun test {files}") && t.ext.test("a.tsx") && !t.ext.test("a.js"));
+  assert.equal(isTestFile(cmd("node") as import("./testrun.js").TestCmd, "src/a.test.ts"), true);
+  assert.equal(isTestFile(cmd("node") as import("./testrun.js").TestCmd, "src/a_test.mjs"), true);
+  assert.equal(isTestFile(cmd("node") as import("./testrun.js").TestCmd, "src/a.spec.tsx"), true);
+  assert.equal(isTestFile(cmd("node") as import("./testrun.js").TestCmd, "tests/helper.ts"), false);
+  assert.equal(isTestFile(cmd("pytest") as import("./testrun.js").TestCmd, "pkg/test_helper.py"), true);
+  assert.equal(isTestFile(cmd("pytest") as import("./testrun.js").TestCmd, "pkg/example_test.py"), true);
+  assert.equal(isTestFile(cmd("pytest") as import("./testrun.js").TestCmd, "tests/helper.py"), false);
+  assert.equal(isTestFile(cmd("go") as import("./testrun.js").TestCmd, "pkg/example_test.go"), true);
   assert.equal((cmd({ preset: "jest", all: "jest --ci" }) as { related?: string }).related, undefined); // own all: no preset modes
   assert.match(cmd({ preset: "nope" }) as string, /unknown preset 'nope'/);
   assert.match(cmd({ files: "x {files}" }) as string, /'all' .* or 'preset' is required/);
@@ -3661,19 +3798,21 @@ test("testrun: the repo's test command from config or package.json, templates, J
   const node = `<?xml version="1.0"?><testsuites><testsuite name="grp"><testcase name="one" classname="grp" file="${dir}/sub/a.test.mjs">
 <failure message="1 == 2">Error &lt;testcase name="fake"&gt;</failure></testcase><testcase name="two" classname="grp" file="${dir}/sub/a.test.mjs"/></testsuite>
 <testcase name="top fails" classname="test" file="${dir}/sub/a.test.mjs"><failure message="x"/></testcase><!-- <testcase name="c"><failure/></testcase> --></testsuites>`;
-  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3 });
+  assert.deepEqual(junitFailures(node, dir), { failed: ["sub/a.test.mjs :: grp one", "sub/a.test.mjs :: top fails"], loadErrors: [], total: 3, perFile: true, fileCounts: { "sub/a.test.mjs": 3 } });
   const load = `<?xml version="1.0" encoding="utf-8"?><testsuites><testcase name="${dir}/src/orq.test.ts" time="0.1" classname="test" file="${dir}/src/orq.test.ts" failure="test failed"><failure type="testCodeFailure" message="test failed">ERR_MODULE_NOT_FOUND</failure></testcase></testsuites>`;
-  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1 });
+  assert.deepEqual(junitFailures(load, dir), { failed: ["src/orq.test.ts"], loadErrors: ["src/orq.test.ts"], total: 1, perFile: true, fileCounts: { "src/orq.test.ts": 1 } });
   // bun: a suite per file (dropped), nested describes, relative file.
   const bun = `<testsuites name="bun test"><testsuite name="sub/a.test.ts" file="sub/a.test.ts"><testsuite name="grp" file="sub/a.test.ts">
 <testsuite name="inner" file="sub/a.test.ts"><testcase name="one" classname="inner &gt; grp" file="sub/a.test.ts"><failure type="AssertionError"/></testcase>
 </testsuite><testcase name="two" classname="grp" file="sub/a.test.ts" /></testsuite><testcase name="top" classname="" file="sub/a.test.ts"><error/></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3 });
+  assert.deepEqual(junitFailures(bun, dir), { failed: ["sub/a.test.ts :: grp inner one", "sub/a.test.ts :: top"], loadErrors: [], total: 3, perFile: true, fileCounts: { "sub/a.test.ts": 3 } });
   // pytest (xunit1): the root suite "pytest" gives way to the classname. gotestsum: no file, the package as the name.
   const py = `<testsuites><testsuite name="pytest"><testcase classname="tests.test_x.TestA" name="test_y" file="tests/test_x.py"><failure/></testcase></testsuite></testsuites>`;
   assert.deepEqual(junitFailures(py, dir).failed, ["tests/test_x.py :: tests.test_x.TestA test_y"]);
   const go = `<testsuites><testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"><failure><![CDATA[<testcase>]]></failure></testcase></testsuite></testsuites>`;
-  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1 });
+  assert.deepEqual(junitFailures(go, dir), { failed: ["example.com/m/pkg TestX"], loadErrors: [], total: 1, perFile: false, fileCounts: {} });
+  const skipped = `<testsuite file="sub/skipped.test.ts"><testcase name="one"><skipped/></testcase></testsuite>`;
+  assert.deepEqual(junitFailures(skipped, dir), { failed: [], loadErrors: [], total: 1, perFile: true, fileCounts: {} });
 });
 
 test("setup repos: detects direct Git children and fills and safely extends the workspace map", async () => {
@@ -3875,6 +4014,71 @@ if (out) fs.writeFileSync(out, '<testsuites><testcase name="' + file + '" classn
   assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
 });
 
+test("verify: changed test files require per-file execution data; XML and JSON load errors keep precedence", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(ws, ".orq"), { recursive: true }); mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "tests", "old.test.js"), "test(\"old\", () => {});\n");
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("node:fs"), out = process.argv.find((x) => x.startsWith("--junit="))?.slice(8), mode = fs.readFileSync("mode", "utf8").trim();
+const tc = (f) => '<testcase name="case" file="' + f + '" />';
+const newFile = "tests/new.test.js", oldFile = "tests/old.test.js";
+let body = tc(oldFile);
+if (mode === "load") body = '<testcase classname="test" name="' + newFile + '" file="' + process.cwd() + '/' + newFile + '"><failure/></testcase>';
+if (mode === "run") body += tc(newFile);
+if (mode === "go") body = '<testsuite name="example.com/m/pkg"><testcase classname="example.com/m/pkg" name="TestX"/></testsuite>';
+if (mode.startsWith("json-")) {
+  const result = mode === "json-status" ? { status: "failed", assertionResults: [] } : { failureMessage: "Could not load suite" };
+  fs.writeFileSync(out, JSON.stringify({ numTotalTests: 0, testResults: [{ name: newFile, ...result }] }));
+} else fs.writeFileSync(out, '<testsuites>' + body + '</testsuites>');
+`);
+  writeFileSync(join(repo, "mode"), "load\n");
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  git("update-ref", "refs/remotes/origin/main", "HEAD"); git("checkout", "-qb", "feat");
+  writeFileSync(join(repo, "tests", "new.test.js"), "throw new Error('setup failed');\n");
+  writeFileSync(join(repo, "tests", "helper.ts"), "export const helper = 1;\n");
+  git("add", "."); git("commit", "-qm", "new spec");
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs --junit={report}"\n`);
+  const O = join(ws, ".orquestra", "X-318", "verify-api"), verify = () => run("verify", "-x", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=load-error load-error=tests\/new\.test\.js /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Could not load\ntests\/new\.test\.js/);
+
+  for (const mode of ["json-status", "json-message"]) {
+    writeFileSync(join(repo, "mode"), `${mode}\n`);
+    r = verify();
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=load-error load-error=tests\/new\.test\.js /);
+    assert.match(readFileSync(`${O}.txt`, "utf8"), /## Could not load\ntests\/new\.test\.js/);
+  }
+
+  writeFileSync(join(repo, "mode"), "omit\n");
+  r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail new=1 reason=new-test-not-run not-run=tests\/new\.test\.js /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Not run\ntests\/new\.test\.js/);
+
+  writeFileSync(join(repo, "mode"), "run\n");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
+
+  writeFileSync(join(repo, "example_test.go"), "package example\n");
+  git("add", "example_test.go"); git("commit", "-qm", "new Go test file");
+  writeFileSync(join(repo, "mode"), "go\n");
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api.test]\npreset = "go"\nall = "node runner.cjs --junit={report}"\n`);
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok new=0 /);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /^# The runner report has no per-file data, so unrun tests can't be detected\.$/m);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("setup --install: skills linked into each Claude account, kept when they are the user's; --workspace", () => {
   const { root, env, run } = sandbox(), home = join(root, "home");
   writeFileSync(join(root, "accounts"), `work ${join(root, "claude-work")}\n`);
@@ -3894,7 +4098,7 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   const ws = join(root, "ws");
   mkdirSync(ws);
   assert.equal(run("setup", "--workspace", ws, "--conductor", "codex").status, 0);
-  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:issue begin/);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /orq:entrypoints begin/);
   assert.match(readFileSync(join(ws, "ORQ.md"), "utf8"), new RegExp(`ws ecosystem \\(${ws.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\)`));
   assert.equal(existsSync(join(ws, "CLAUDE.md")), false);
   assert.equal(existsSync(join(ws, ".orquestra")), false);
@@ -3902,22 +4106,180 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   assert.equal(run("config", "-w", ws, "get", "roles.conductor.agent").stdout.trim(), "codex");
   writeFileSync(join(ws, "CLAUDE.md"), "mine\n");
   assert.equal(run("setup", "--workspace", ws, "--conductor", "claude").status, 0);
-  assert.equal(readFileSync(join(ws, "CLAUDE.md"), "utf8"), "mine\n"); // never overwritten
-  assert.ok(existsSync(join(ws, ".claude", "skills", "issue", "SKILL.md")));
+  assert.match(readFileSync(join(ws, "CLAUDE.md"), "utf8"), /^mine\n\n<!-- orq:entrypoints begin/);
+  assert.ok(existsSync(join(ws, ".orquestra-conductor.md")));
+  assert.equal(existsSync(join(ws, ".claude")), false);
 });
 
-test("setup --workspace creates only the selected conductor instructions and leaves workspace data dirs lazy", () => {
+test("setup --install is harness-aware: Codex and OpenCode get their own documented skills folder, never ~/.claude", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq");
+  mkdirSync(cfgDir, { recursive: true });
+
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  let r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for codex/);
+  assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  r = run("setup", "--install"); // idempotent re-run: nothing re-linked
+  assert.match(r.stdout, /ok +\S+issue/);
+  assert.doesNotMatch(r.stdout, /link /);
+  const issueSkill = join(home, ".agents", "skills", "issue");
+  rmSync(issueSkill, { recursive: true, force: true });
+  mkdirSync(issueSkill, { recursive: true });
+  writeFileSync(join(issueSkill, "SKILL.md"), "stale\n");
+  writeFileSync(join(issueSkill, ".orq-copy"), "owned\n");
+  r = run("setup", "--install");
+  assert.ok(r.stdout.includes(`refreshed ${issueSkill}`), r.stdout);
+  assert.notEqual(readFileSync(join(issueSkill, "SKILL.md"), "utf8"), "stale\n");
+
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { opencode: {} }, roles: { conductor: { agent: "opencode" } } }));
+  r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for opencode/);
+  assert.match(readFileSync(join(home, ".config", "opencode", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+
+  // Claude re-enters the mix (as a reviewer agent, not the conductor): now ~/.claude gets written too, alongside codex.
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { claude: {}, codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(readFileSync(join(home, ".claude", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+  assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
+});
+
+test("workspace instruction fixtures expose issue, status and setup natively or as embedded workflows", () => {
+  for (const agent of ["claude", "codex", "opencode", "custom"]) {
+    const { root, env, run } = sandbox(), home = join(root, "home"), configDir = join(env.XDG_CONFIG_HOME!, "orq");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "config.json"), JSON.stringify({
+      agents: { [agent]: {} }, roles: { conductor: { agent } },
+    }));
+    const installed = run("setup", "--install");
+    assert.equal(installed.status, 0, installed.stderr);
+    const ws = join(root, "workspace");
+    const prepared = run("setup", "--workspace", ws, "--conductor", agent);
+    assert.equal(prepared.status, 0, prepared.stderr);
+    const generated = readFileSync(join(ws, ".orquestra-conductor.md"), "utf8");
+    const hasNative = agent !== "custom";
+    assert.match(generated, /## Entry points/);
+    if (hasNative) {
+      assert.doesNotMatch(generated, /## (?:Issue playbook|Status workflow|Setup workflow)/);
+      if (agent === "claude") {
+        for (const skill of ["issue <ID>", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
+      } else {
+        for (const skill of ["issue", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
+        assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      }
+      if (agent === "codex" || agent === "opencode") assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /\.orquestra-conductor\.md/);
+      if (agent !== "claude") assert.equal(existsSync(join(home, ".claude")), false);
+    } else {
+      assert.match(generated, /^## Issue playbook\r?\n\r?\nYou are the \*\*orchestrator\*\*/m);
+      assert.match(generated, /^## Status workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
+      assert.match(generated, /^## Setup workflow\r?\n\r?\nYou are setting up orq/m);
+      assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      assert.doesNotMatch(generated, /issue playbook <ID>|status workflow 30|issue playbook DEMO-123|In Claude Code/);
+      assert.match(generated, /show status for the last 30 days/);
+      assert.match(generated, /take issue DEMO-123/);
+      assert.doesNotMatch(readFileSync(join(ws, "ORQ.md"), "utf8"), /\/issue\b/);
+      assert.equal(existsSync(join(ws, "AGENTS.md")), false);
+      assert.equal(existsSync(join(home, ".claude")), false);
+      assert.equal(existsSync(join(home, ".agents")), false);
+      assert.equal(existsSync(join(home, ".config", "opencode")), false);
+    }
+  }
+});
+
+test("setup --install: a harness without native skills gets no guessed install path", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq");
+  mkdirSync(cfgDir, { recursive: true });
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { mycustom: {} }, roles: { conductor: { agent: "mycustom" } } }));
+  const r = run("setup", "--install");
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills for mycustom: no native skill folder — conductor instructions include the workflows/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  assert.equal(existsSync(join(home, ".agents")), false);
+  assert.equal(existsSync(join(home, ".config", "opencode")), false);
+});
+
+test("setup --check: read-only diagnostics name the right files/state and remediation, and write nothing (#124)", () => {
+  for (const agent of ["claude", "codex", "opencode", "custom"]) {
+    const { root, env, run } = sandbox(), cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), ws = join(root, "ws");
+    mkdirSync(cfgDir, { recursive: true });
+    mkdirSync(ws, { recursive: true });
+    // `noop` has no agents.noop.run at all (not a built-in, no override): exercises the "no agent definition" and
+    // "no conductor launch template" remediation regardless of what CLIs happen to be on the machine running this test.
+    const cfg: Obj = agent === "custom"
+      ? { agents: { custom: { run: "custom exec {prompt}" }, noop: {} }, roles: { conductor: { agent: "custom" } } }
+      : { agents: { [agent]: {}, noop: {} }, roles: { conductor: { agent } } };
+    writeFileSync(join(cfgDir, "config.json"), JSON.stringify(cfg));
+    const before = new Set(readdirSync(root, { recursive: true } as unknown as undefined));
+
+    const r = run("setup", "--check", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    assert.match(r.stdout, new RegExp(`Conductor: ${agent}`));
+    assert.match(r.stdout, /missing .*\.orquestra-conductor\.md \(loaded directly by `orq conductor`\)/);
+    if (agent === "codex" || agent === "opencode") assert.match(r.stdout, new RegExp(`missing .*AGENTS\\.md \\(${agent}'s native AGENTS\\.md discovery`));
+    else if (agent === "claude") assert.match(r.stdout, /missing .*CLAUDE\.md \(Claude Code's native CLAUDE\.md discovery/);
+    else assert.match(r.stdout, /custom has no documented native discovery file/);
+    if (agent === "custom") assert.match(r.stdout, /custom: generic fallback — no documented skill folder/);
+    else {
+      for (const skill of ["issue", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
+      // a missing/stale native skill must come with a concrete remedy, not just the bare state.
+      assert.match(r.stdout, new RegExp(`${agent}: missing or stale native skills — run \`orq setup --install\``));
+    }
+    assert.match(r.stdout, agent === "claude" ? /Continuation strategy: background-task/ : /Continuation strategy: foreground-loop/);
+    assert.match(r.stdout, /Identity\/event transport: (plain|herdr|tmux)/);
+    assert.match(r.stdout, /Support levels/);
+    assert.match(r.stdout, agent === "custom"
+      ? /custom \(custom\): worker=binary missing conductor-launch=no launch template \(agents\.<agent>\.conductor\.run\) unattended=foreground-loop/
+      : new RegExp(`${agent} \\(${agent}\\): worker=(?:ok|binary missing) conductor-launch=(?:ok|binary missing) unattended=`));
+    assert.match(r.stdout, /noop \(noop\): worker=no agent definition \(agents\.<agent>\.run\) conductor-launch=no launch template \(agents\.<agent>\.conductor\.run\) unattended=/);
+    assert.match(r.stdout, /Unsupported capabilities/);
+    // every reported gap in worker/conductor-launch support gets a concrete remedy, not just the bare state.
+    assert.match(r.stdout, /noop: no agent definition — add agents\.noop\.run to the config \(docs\/configuration\.md\)/);
+    assert.match(r.stdout, /noop: no conductor launch template — add agents\.noop\.conductor\.run to the config/);
+    if (agent === "custom") {
+      assert.match(r.stdout, /custom: its CLI is not on PATH — install it, or fix the command in agents\.custom\.run\./);
+      assert.match(r.stdout, /custom: no conductor launch template — add agents\.custom\.conductor\.run to the config/);
+    }
+
+    const after = new Set(readdirSync(root, { recursive: true } as unknown as undefined));
+    assert.deepEqual(after, before); // --check writes nothing, not even .orquestra-conductor.md or ORQ.md
+  }
+});
+
+test("setup --install: a config that fails to load installs nothing, never falls back to Claude", () => {
+  const { root, env, run } = sandbox(), home = join(root, "home"), cfgDir = join(env.XDG_CONFIG_HOME!, "orq"), ws = join(root, "ws");
+  mkdirSync(cfgDir, { recursive: true });
+  // The personal config picks Codex; a broken *workspace* config (found by searching up from cwd) still fails the
+  // whole load, so which harness is actually configured is unknown — this must not default to installing Claude.
+  writeFileSync(join(cfgDir, "config.json"), JSON.stringify({ agents: { codex: {} }, roles: { conductor: { agent: "codex" } } }));
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), "[ui\n");
+  const r = spawnSync(process.execPath, [CLI, "setup", "--install"], { env, cwd: ws, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /Skills: config failed to load/);
+  assert.doesNotMatch(r.stdout, /Skills for/);
+  assert.equal(existsSync(join(home, ".claude")), false);
+  assert.equal(existsSync(join(home, ".agents")), false);
+});
+
+test("setup --workspace creates selected conductor entry points and leaves workspace data dirs lazy", () => {
   const { root, run } = sandbox(), claude = join(root, "claude-ws"), codex = join(root, "codex-ws");
   mkdirSync(claude); mkdirSync(codex);
   let r = run("setup", "--workspace", claude, "--conductor", "claude");
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(claude, "CLAUDE.md")));
   assert.equal(existsSync(join(claude, "AGENTS.md")), false);
+  assert.ok(existsSync(join(claude, ".orquestra-conductor.md")));
+  assert.equal(existsSync(join(claude, ".claude")), false);
   assert.equal(existsSync(join(claude, ".orquestra")), false);
   assert.equal(existsSync(join(claude, ".worktrees")), false);
   r = run("setup", "--workspace", codex, "--conductor", "codex");
   assert.equal(r.status, 0, r.stderr);
   assert.ok(existsSync(join(codex, "AGENTS.md")));
+  assert.ok(existsSync(join(codex, ".orquestra-conductor.md")));
   assert.equal(existsSync(join(codex, "CLAUDE.md")), false);
   assert.equal(existsSync(join(codex, ".orquestra")), false);
   assert.equal(existsSync(join(codex, ".worktrees")), false);
@@ -3944,8 +4306,40 @@ test("setup: migrate a legacy map, preserve user instructions, keep JSON workspa
   r = run("setup", "--workspace", ws);
   assert.equal(r.status, 0, r.stderr);
   assert.equal(readFileSync(join(ws, "ORQ.md"), "utf8"), "Updated map\n");
-  assert.equal((readFileSync(join(ws, "AGENTS.md"), "utf8").match(/orq:issue begin/g) ?? []).length, 1);
+  assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /^My instructions\n/);
+  assert.equal((readFileSync(join(ws, "AGENTS.md"), "utf8").match(/orq:entrypoints begin/g) ?? []).length, 1);
   assert.ok(!existsSync(join(ws, ".orq", "workspace.toml")));
+});
+
+test("setup: migrating a legacy map without a repo table adds one listing detected repos", () => {
+  const { root, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "CLAUDE.md"), "# My repos\n\nSome handwritten notes.\n");
+  const repo = join(ws, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  const r = run("setup", "--workspace", ws, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  const map = readFileSync(join(ws, "ORQ.md"), "utf8");
+  assert.match(map, /# My repos\n\nSome handwritten notes\.\n/);
+  assert.match(map, /## Repositories\n\n\| Folder \| What it is.*\n\|---.*\n\| `api` \|/);
+});
+
+test("setup: migrating a legacy map with a repo table appends only the repos missing from it", () => {
+  const { root, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  writeFileSync(join(ws, "CLAUDE.md"),
+    "# My repos\n\n| Folder | What it is | Stack / PM | Group | Base | Verification | Checklist |\n|---|---|---|---|---|---|---|\n| `web` | — | Node.js | `web` | `main` | — | — |\n\n## Notes\n");
+  const repo = join(ws, "api");
+  mkdirSync(repo);
+  spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  const r = run("setup", "--workspace", ws, "--conductor", "codex");
+  assert.equal(r.status, 0, r.stderr);
+  const map = readFileSync(join(ws, "ORQ.md"), "utf8");
+  assert.match(map, /\| `web` \|/);
+  assert.match(map, /\| `api` \|/);
+  assert.match(map, /## Notes\n/);
+  assert.equal((map.match(/## Repositories/g) ?? []).length, 0); // no legacy section header to duplicate
 });
 
 test("setup: interactive write-config question defaults to yes; no writes config, prints how to redo it", () => {
@@ -3990,8 +4384,8 @@ test("completion: scripts per shell, each one checked by its own shell when it i
   const bash = run("completion", "bash").stdout;
   assert.match(bash, /complete -o default -F _orq orq/);
   if (process.platform !== "win32" && has("bash", ["--version"])) {
-    const r = sh("bash", ["-c", 'eval "$ORQ_COMP"; COMP_WORDS=(orq la); COMP_CWORD=1; _orq; echo "${COMPREPLY[*]}"; COMP_WORDS=(orq lock ""); COMP_CWORD=2; _orq; echo "${COMPREPLY[*]}"'], bash);
-    assert.equal(r.stdout, "lang\nwait release run status\n", r.stderr);
+    const r = sh("bash", ["-c", 'eval "$ORQ_COMP"; COMP_WORDS=(orq loc); COMP_CWORD=1; _orq; echo "${COMPREPLY[*]}"; COMP_WORDS=(orq lock ""); COMP_CWORD=2; _orq; echo "${COMPREPLY[*]}"'], bash);
+    assert.equal(r.stdout, "lock\nwait release run status\n", r.stderr);
   }
   const zsh = run("completion", "zsh").stdout;
   if (has("zsh", ["--version"])) {
@@ -3999,18 +4393,18 @@ test("completion: scripts per shell, each one checked by its own shell when it i
     assert.equal(r.stdout.trim(), "ok", r.stderr);
   }
   const fish = run("completion", "fish").stdout;
-  assert.match(fish, /-a lang -d 'language of orq\\'s messages'/);
+  assert.match(fish, /-a lock -d 'test queue'/);
   if (has("fish", ["--version"])) {
-    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq la"; complete -C "orq lang to"'], fish);
-    assert.match(r.stdout, /^lang\tlanguage of orq's messages\ntoggle\n$/, r.stderr);
+    const r = sh("fish", ["-c", 'echo $ORQ_COMP | source; complete -C "orq loc"; complete -C "orq lock wa"'], fish);
+    assert.match(r.stdout, /^lock\ttest queue\nwait\n$/, r.stderr);
   }
   const ps = run("completion", "powershell").stdout;
   assert.equal(run("completion", "pwsh").stdout, ps);
   const pwsh = ["pwsh", "powershell"].find((c) => has(c, ["-NoProfile", "-Command", "exit 0"]));
   if (pwsh) {
     const r = sh(pwsh, ["-NoProfile", "-NonInteractive", "-Command", "Invoke-Expression $env:ORQ_COMP; " +
-      "(TabExpansion2 'orq la' 6).CompletionMatches.CompletionText; (TabExpansion2 'orq lock ' 9).CompletionMatches.CompletionText -join ','"], ps);
-    assert.equal(r.stdout.trim().split(/\r?\n/).join("|"), "lang|wait,release,run,status", r.stderr);
+      "(TabExpansion2 'orq loc' 7).CompletionMatches.CompletionText; (TabExpansion2 'orq lock ' 9).CompletionMatches.CompletionText -join ','"], ps);
+    assert.equal(r.stdout.trim().split(/\r?\n/).join("|"), "lock|wait,release,run,status", r.stderr);
   }
 });
 
@@ -4604,6 +4998,32 @@ No new blocker or suggestion found in the fix diff.
   // Codex writes findings without a list marker: they count as findings (for orq rounds too).
   const bare = parseFindings("[blocker] src/process.ts:172 — wait() resolves twice\n\n[suggestion] docs", 1);
   assert.equal(bare.length, 2); assert.equal(bare[0].file, "src/process.ts"); assert.equal(bare[0].severity, "blocker");
+});
+
+test("rounds: a rejection verdict (VERDICT: CHANGES REQUESTED/REJECTED) counts as a verdict, never an approval", () => {
+  for (const rejected of ["VERDICT: CHANGES REQUESTED", "**VERDICT: CHANGES REQUESTED**", "Verdict: Rejected", "VERDICT: REQUEST CHANGES"])
+    { assert.equal(hasVerdict(rejected), true, rejected); assert.equal(reviewApproved(rejected), false, rejected); }
+  const changesRequested = `VERDICT: CHANGES REQUESTED
+
+**1. [blocker]** text — file.ts:12`;
+  assert.equal(hasVerdict(changesRequested), true);
+  assert.equal(reviewApproved(changesRequested), false);
+  assert.deepEqual(parseFindings(changesRequested, 0).map((f) => f.severity), ["blocker"]);
+});
+
+test("rounds: a numbered finding whose ordinal is itself bold is still parsed, tag in or out of the bold span", () => {
+  const tagInBold = parseFindings("**1. [blocker]** text — file.ts:12", 0);
+  assert.equal(tagInBold.length, 1);
+  assert.equal(tagInBold[0].severity, "blocker");
+  assert.equal(tagInBold[0].file, "file.ts");
+  const suggestionInBold = parseFindings("**1. [suggestion]** text — file.ts:12", 0);
+  assert.equal(suggestionInBold.length, 1);
+  assert.equal(suggestionInBold[0].severity, "suggestion");
+  assert.equal(suggestionInBold[0].file, "file.ts");
+  const tagAndTextBold = parseFindings("**1. [blocker] text** — file.ts:12", 0);
+  assert.equal(tagAndTextBold.length, 1);
+  assert.equal(tagAndTextBold[0].severity, "blocker");
+  assert.equal(tagAndTextBold[0].file, "file.ts");
 });
 
 test("review heads use completed verdicts in time order and keep each worktree's last approval", async (t) => {
@@ -5366,7 +5786,7 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     }
     assert.equal(resume[1], "resume");
     const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
-    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;
@@ -6602,7 +7022,7 @@ test("harness: wait strategy follows capabilities, not background-process suppor
   assert.equal(strategy(capabilities("claude", { agents: { claude: { conductor: { capabilities: { foreground_wait: false } } } } })), "background-task");
 });
 
-test("instructions: strategy diagnostics and per-conductor AGENTS.md block (#119)", () => {
+test("instructions: strategy diagnostics follow capabilities in conductor instructions (#119)", () => {
   const { root, run } = sandbox();
   const ws = join(root, "ws");
   mkdirSync(ws, { recursive: true });
@@ -6612,11 +7032,13 @@ test("instructions: strategy diagnostics and per-conductor AGENTS.md block (#119
   assert.equal(JSON.parse(run("instructions", "strategy", "-w", ws, "--conductor", "claude", "--json").stdout).strategy, "background-task");
   assert.equal(run("instructions", "agents", "-w", ws, "--conductor", "codex").status, 0);
   const a = readFileSync(join(ws, "AGENTS.md"), "utf8");
-  assert.match(a, /Waiting strategy: foreground loop \(codex\)/);
-  assert.doesNotMatch(a, /Waiting strategy: background task/);
-  // without --conductor, a Claude default must not leak the background wake-up into AGENTS.md
+  assert.match(a, /\.orquestra-conductor\.md/);
+  assert.doesNotMatch(a, /Waiting strategy/);
+  assert.match(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), /Waiting strategy: foreground loop \(codex\)/);
+  // without --conductor, an unknown harness gets its conservative strategy and no stale AGENTS block.
   assert.equal(run("instructions", "agents", "-w", ws).status, 0);
-  assert.doesNotMatch(readFileSync(join(ws, "AGENTS.md"), "utf8"), /Waiting strategy: background task/);
+  assert.equal(existsSync(join(ws, "AGENTS.md")), false);
+  assert.match(readFileSync(join(ws, ".orquestra-conductor.md"), "utf8"), /Waiting strategy: foreground loop \(unknown\)/);
 });
 
 test("release: a squash release excludes already published commits when calculating the next version", async () => {
@@ -6717,7 +7139,8 @@ test("run guard: the same file edited N times is a loop (fixture transcript)", a
   const mt = await meterOf("same-file.jsonl");
   assert.equal(mt.turns, 7);
   assert.equal(mt.edits["/w/src/order.service.ts"], 6);
-  assert.deepEqual(judge(mt, guardBudget({ same_file_edits: 6 }), new Set(), true).stop, { reason: "loop", why: "/w/src/order.service.ts edited 6 times" });
+  assert.deepEqual(judge(mt, guardBudget({ same_file_edits: 6 }), new Set(), true).stop,
+    { reason: "loop", why: "/w/src/order.service.ts edited 6 times", fields: [["file", "/w/src/order.service.ts"], ["edits", 6]] });
   assert.equal(judge(mt, guardBudget({ same_file_edits: 7 }), new Set(), true).stop, undefined);
   assert.equal(judge(mt, guardBudget(), new Set(), true).stop, undefined); // 0 = off
 });
@@ -6726,7 +7149,9 @@ test("run guard: a command repeated with no edit between is a loop; an edit star
   const { judge } = await import("./run-guard.js");
   const mt = await meterOf("same-command.jsonl");
   assert.equal(mt.cmds["npm run lint"], 4); // 3 before the edit are not counted
-  assert.match(judge(mt, guardBudget({ same_command: 4 }), new Set(), true).stop!.why, /`npm run lint` run 4 times/);
+  const stop = judge(mt, guardBudget({ same_command: 4 }), new Set(), true).stop!;
+  assert.match(stop.why, /`npm run lint` run 4 times/);
+  assert.deepEqual(stop.fields, [["cmd", "npm run lint"], ["count", 4]]);
   assert.equal(judge(mt, guardBudget({ same_command: 5 }), new Set(), true).stop, undefined);
 });
 
@@ -6734,7 +7159,10 @@ test("run guard: the same tool error in a row is a loop, even when its line numb
   const { judge } = await import("./run-guard.js");
   const mt = await meterOf("same-error.jsonl");
   assert.equal(mt.errRun, 5);
-  assert.match(judge(mt, guardBudget({ same_error: 5 }), new Set(), true).stop!.why, /5 times in a row: src\/a\.ts\(#,#\): error TS#/);
+  const stop = judge(mt, guardBudget({ same_error: 5 }), new Set(), true).stop!;
+  assert.match(stop.why, /5 times in a row: src\/a\.ts\(#,#\): error TS#/);
+  assert.equal(stop.fields![1][0], "count");
+  assert.equal(stop.fields![1][1], 5);
   const { feed } = await import("./run-guard.js");
   feed(mt, JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", is_error: true, content: "other error" }] } }));
   assert.equal(mt.errRun, 1);
@@ -6769,7 +7197,9 @@ test("run guard: no change in the worktree for N turns is a loop on write runs o
   progress(mt, "tree-a");
   mt.turns = 10; progress(mt, "tree-a");
   const b = guardBudget({ no_progress_turns: 10 });
-  assert.match(judge(mt, b, new Set(), true).stop!.why, /10 turns with no change/);
+  const stop = judge(mt, b, new Set(), true).stop!;
+  assert.match(stop.why, /10 turns with no change/);
+  assert.deepEqual(stop.fields, [["turns", 10]]);
   assert.equal(judge(mt, b, new Set(), false).stop, undefined);
   progress(mt, "tree-b");
   assert.equal(judge(mt, b, new Set(), true).stop, undefined);
@@ -6823,7 +7253,11 @@ setInterval(() => {}, 1000);\n`);
   assert.equal(r.status, 0, r.stderr);
   const w = run("wait", "--timeout", "60", O);
   assert.equal(w.status, 1, w.stdout + w.stderr);
-  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=loop /);
+  assert.match(w.stdout, /^\[ORQ AGENT DONE\] loop status=fail rc=3 reason=loop file=\/w\/src\/order\.service\.ts edits=6 dirty=no /m); // same loop detail in the DONE line itself
+  const done = readFileSync(`${O}.done`, "utf8");
+  assert.match(done, /^status=fail rc=3 reason=loop /);
+  assert.match(done, /\bfile=\/w\/src\/order\.service\.ts edits=6\b/); // what looped, straight on the .done line
+  assert.match(done, /\bdirty=no\b/); // "w" is not a git repo: no uncommitted changes to report
   assert.match(readFileSync(`${O}.out.md`, "utf8"), /stopped by orq: reason=loop \(\/w\/src\/order\.service\.ts edited 6 times\); readings: turns=7/);
   assert.match(readFileSync(`${O}.guard`, "utf8"), /stop reason=loop/);
   assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 7);
@@ -6922,4 +7356,133 @@ test("enabled: orq agent off/on writes the personal config and validates names",
   assert.match(readFileSync(f, "utf8"), /\[agents\.codex\.accounts\.c1\]\nenabled = false/);
   assert.match(run("agent", "on", "codex").stdout, /codex on/);
   assert.match(readFileSync(f, "utf8"), /enabled = true/);
+});
+
+test("deps-check: records a lockfile hash at link time and flags a worktree whose own lockfile drifted", async () => {
+  const { recordDepsLock, depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(main, "package-lock.json"), '{"v":1}');
+  recordDepsLock(main);
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  // the worktree's own lockfile still matches what was just installed: no mismatch.
+  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
+  assert.equal(depsMismatch(wt), undefined);
+  // the worktree's lockfile moved on (a local edit, or a base that moved without node_modules catching up).
+  writeFileSync(join(wt, "package-lock.json"), '{"v":2}');
+  const mismatch = depsMismatch(wt);
+  assert.equal(mismatch?.file, "package-lock.json");
+  assert.match(mismatch!.message, /package-lock\.json in .*doesn't match what's installed in .*its linked node_modules/);
+  assert.match(mismatch!.message, /orq deps -r/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: a marker that parses to non-object JSON (null, a number, an array) refuses instead of throwing", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
+  for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
+    writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
+    const mismatch = depsMismatch(wt);
+    assert.equal(mismatch?.file, "package-lock.json", malformed);
+    assert.match(mismatch!.message, /package-lock\.json/, malformed);
+  }
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_modules", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(join(wt, "node_modules"), { recursive: true }); // a real install, not a link
+  assert.equal(depsMismatch(wt), undefined, "unlinked node_modules");
+  rmSync(join(wt, "node_modules"), { recursive: true, force: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("deps-check: without a marker, falls back to npm's own install metadata — and refuses rather than passing silently when that isn't usable either", async () => {
+  const { depsMismatch } = await import("./deps-check.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-deps-check-"));
+  const main = join(root, "main"), wt = join(root, "wt");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
+  writeFileSync(join(main, "package-lock.json"), lock);
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  // no orq-deps marker (an install from before this check existed), but npm's own node_modules/.package-lock.json
+  // agrees with the worktree's lockfile: pass.
+  writeFileSync(join(main, "node_modules", ".package-lock.json"), lock);
+  assert.equal(depsMismatch(wt), undefined, "npm install metadata matches");
+  // the worktree's lockfile moved on from what npm actually installed: refuse.
+  writeFileSync(join(wt, "package-lock.json"), JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "2.0.0" } } }));
+  const drifted = depsMismatch(wt);
+  assert.equal(drifted?.file, "package-lock.json");
+  assert.match(drifted!.message, /doesn't match what's installed/);
+  // back in sync, but neither a marker nor npm's own install metadata exists any more: refuse, not pass silently.
+  rmSync(join(main, "node_modules", ".package-lock.json"));
+  writeFileSync(join(wt, "package-lock.json"), lock);
+  const unverifiable = depsMismatch(wt);
+  assert.equal(unverifiable?.file, "package-lock.json");
+  assert.match(unverifiable!.message, /can't verify/);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("agent: refuses a write run into a worktree whose linked deps don't match its lockfile, with an override flag",
+  { skip: process.platform === "win32" }, () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const main = join(root, "mainrepo"), wt = join(root, "worktree");
+  mkdirSync(join(main, "node_modules"), { recursive: true });
+  mkdirSync(wt, { recursive: true });
+  writeFileSync(join(main, "package-lock.json"), '{"v":1}');
+  recordDepsLock(main);
+  writeFileSync(join(wt, "package-lock.json"), '{"v":2}'); // the worktree's own lockfile drifted from what's installed
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  writeFileSync(join(root, "p.md"), "work\n");
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => { console.log("session id: s1"); console.log("done"); });\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, stdin: true, session: { from_log: "session id: (\\S+)" }, mem_max: "off",
+  } } }));
+  const O1 = join(root, ".orquestra", "GH-1", "impl");
+  const refused = run("agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O1, "--", join(root, "p.md"));
+  assert.equal(refused.status, 3, refused.stderr);
+  assert.match(refused.stderr, /package-lock\.json/);
+  assert.match(refused.stderr, /orq deps -r/);
+  assert.equal(existsSync(`${O1}.job.json`), false, "nothing started");
+  // the main checkout's own lockfile is reported, never touched or reverted.
+  assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
+
+  const ignored = run("agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O1, "--deps-mismatch", "ignore", "--", join(root, "p.md"));
+  assert.equal(ignored.status, 0, ignored.stderr);
+  assert.equal(run("wait", "--timeout", "60", O1).status, 0);
+
+  // --deps-mismatch install gives the worktree its own node_modules instead of the link, leaving the main checkout alone.
+  const O2 = join(root, ".orquestra", "GH-1", "impl2");
+  const bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "npm"), `#!/bin/sh\nmkdir -p node_modules\ntouch node_modules/installed-by-fake-npm\n`, { mode: 0o755 });
+  const envWithFakeNpm = { ...env, PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` };
+  // wt already has a finished write session (s1, above): a second write run on it needs --fresh for a new front.
+  const installed = spawnSync(process.execPath,
+    [CLI, "agent", "-a", "fake", "-t", "work", "-d", wt, "-o", O2, "--deps-mismatch", "install", "--fresh", "second scenario", "--", join(root, "p.md")],
+    { env: envWithFakeNpm, cwd: root, encoding: "utf8" });
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.equal(run("wait", "--timeout", "60", O2).status, 0);
+  assert.equal(lstatSync(join(wt, "node_modules")).isSymbolicLink(), false, "no longer linked to the main repo");
+  assert.ok(existsSync(join(wt, "node_modules", "installed-by-fake-npm")));
+  assert.ok(existsSync(join(main, "node_modules")), "main checkout untouched");
+  assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
 });

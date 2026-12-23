@@ -99,8 +99,17 @@ Which of these a conductor may use depends on its harness, not on its name: see
 [Conductor continuation](conductor-continuation.md).
 
 ### Conductor instructions — one source, several formats
-One generic instruction text (the `/issue` flow, protocol, rules). `orq setup` writes it in the chosen conductor's
-format: `SKILL.md` + `CLAUDE.md` (Claude Code), `AGENTS.md` (Codex, OpenCode), Copilot's instructions file.
+The shipped issue, status and setup skills are the instruction sources. `orq setup` generates
+`.orquestra-conductor.md` with a native skill reference when that skill is installed for the selected harness, and an
+embedded section when it is missing or unsupported. Claude Code gets slash skill references; Codex and OpenCode get
+their native skill names. The generated entry points do not ask other harnesses to use slash commands. `orq conductor`
+loads this file directly, and Codex/OpenCode also get a marked pointer block in `AGENTS.md`; custom text outside the
+block is preserved. Re-runs refresh stale generated content, and wait/resume instructions come from the harness
+capabilities in `src/harness.ts`. `orq setup --check` reports all of this read-only — it writes nothing and starts no
+agent — and keeps three levels of per-harness support distinct: **worker** (can run as implementer/reviewer),
+**conductor launch** (can open as the conductor), and **unattended continuation** (can resume itself afterward). A
+harness can have any one without the others, e.g. a CLI that implements fine but has no verified wake-up stays on the
+foreground loop as conductor.
 
 ### Shell and TerminalHost — adapt to where the user is
 - **Shell**: orq is a Node binary, so it runs the same in every shell (npm creates the right shim per OS). Per shell:
@@ -204,7 +213,7 @@ Bash is the problem (no bash on native Windows; GNU vs BSD tools on macOS). Type
 remaining bash/Python scripts keep working until ported; old names stay as thin wrappers.
 
 ## 6. Steps (each ships on its own; Linux keeps working the whole time)
-1. ✅ **Skeleton:** `orq` CLI in TypeScript, i18n; `orq config`, `orq set`, `orq lang`, `orq block`.
+1. ✅ **Skeleton:** `orq` CLI in TypeScript; `orq config`, `orq set`, `orq block`.
 2. ✅ **Quota:** `orq quota` with QuotaSources and `[quota]`. Removes the Omarchy dependency.
 3. ✅ **CI on Linux, macOS and Windows** for everything already in TS. Portability is proven from here on, not at the end.
 4. ✅ **Modular roles and agents:** `[roles]` and AgentDef in the config (old format still read); port `orq-pick` with

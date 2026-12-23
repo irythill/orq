@@ -14,7 +14,6 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { aliveOwner } from "./commands/claim.js";
 import { writeAtomic } from "./fsutil.js";
-import { m } from "./i18n.js";
 import { issueFromName, issuePattern } from "./issue.js";
 import { alive } from "./lock.js";
 import { stateDir } from "./paths.js";
@@ -169,7 +168,7 @@ function withCacheLock<T>(fn: () => T): T {
 }
 
 function notifyDesktop(issue: string, repo: string, state: CiState): void {
-  const title = state === "passed" ? m("CI passed", "CI passou") : m("CI failed", "CI falhou");
+  const title = state === "passed" ? "CI passed" : "CI failed";
   spawnSync("herdr", ["notification", "show", title, "--body", `${issue} ${repo}`], { stdio: "ignore" });
 }
 

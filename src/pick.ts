@@ -2,7 +2,6 @@
 import { isOff } from "./enabled.js";
 import { agentDef, baseCommit, canNet, usesPrompt } from "./agents.js";
 import type { Obj } from "./config.js";
-import { m } from "./i18n.js";
 import { humanReset } from "./quota.js";
 import { legacyRole, type PickRole, resolveRole, vendorOf } from "./roles.js";
 import type { Row } from "./stats.js";
@@ -184,8 +183,7 @@ export function levelless(a: Obj, role: PickRole): boolean {
 
 /** The warning text for `levelless`. */
 export const levelWarning = (agent: string, role: PickRole) =>
-  m(`${agent}'s ${role} models don't vary by level: --level changes nothing for it (only "default", or every level resolves to the same model+effort)`,
-    `os modelos de ${role} de ${agent} não variam por nível: --level não muda nada para ele (só "default", ou todo nível resolve pro mesmo modelo+esforço)`);
+  `${agent}'s ${role} models don't vary by level: --level changes nothing for it (only "default", or every level resolves to the same model+effort)`;
 
 // --- per-model quota ---------------------------------------------------------------------------------------------------
 // A collector may add lines "<account>/<model> 5h=.. week=.." or "<account>/<family>+<family> ..." (antigravity: one per model
@@ -244,15 +242,12 @@ export function legacyWarnings(cfg: Obj): string[] {
   const out: string[] = [];
   const pol = (cfg.policy ?? {}) as Obj;
   if (pol.pacing_penalty !== undefined)
-    out.push(m("policy.pacing_penalty is ignored: account pace is now part of weights.scarcity (0 = off)",
-      "policy.pacing_penalty é ignorado: o ritmo da conta agora entra em weights.scarcity (0 = desliga)"));
+    out.push("policy.pacing_penalty is ignored: account pace is now part of weights.scarcity (0 = off)");
   if ((pol.weights as Obj | undefined)?.reserve !== undefined)
-    out.push(m("policy.weights.reserve is ignored: use weights.scarcity and weights.shared",
-      "policy.weights.reserve é ignorado: use weights.scarcity e weights.shared"));
+    out.push("policy.weights.reserve is ignored: use weights.scarcity and weights.shared");
   for (const [n, a] of Object.entries((cfg.agents ?? {}) as Record<string, Obj>))
     if (a.reserve !== undefined && a.shared === undefined)
-      out.push(m(`agents.${n}.reserve is deprecated: read as shared = ${a.reserve}`,
-        `agents.${n}.reserve está obsoleto: lido como shared = ${a.reserve}`));
+      out.push(`agents.${n}.reserve is deprecated: read as shared = ${a.reserve}`);
   return out;
 }
 
@@ -338,10 +333,10 @@ function pickOnce(inp: PickInput): PickResult {
   const otherVendor = names.some((n) => n !== inp.implAgent && agents[n] && vendorOf(n, agents[n]) !== inp.implVendor);
   for (const name of names) {
     const a = agents[name];
-    if (!a) { out(name, m("not declared in [agents]", "não declarado em [agents]")); continue; }
-    if (inp.exclude.has(name)) { out(name, m("excluded (--exclude-agent)", "excluído (--exclude-agent)")); continue; }
-    if (isOff(a.enabled)) { out(name, m(`disabled (orq agent on ${name})`, `desligado (orq agent on ${name})`)); continue; }
-    if (inp.blocks.has(name)) { out(name, m("blocked (orq block -l)", "bloqueado (orq block -l)")); continue; }
+    if (!a) { out(name, "not declared in [agents]"); continue; }
+    if (inp.exclude.has(name)) { out(name, "excluded (--exclude-agent)"); continue; }
+    if (isOff(a.enabled)) { out(name, `disabled (orq agent on ${name})`); continue; }
+    if (inp.blocks.has(name)) { out(name, "blocked (orq block -l)"); continue; }
     const maxParallel = Number(a.max_parallel ?? 0);
     if (maxParallel > 0) {
       const live = inp.liveByAgent?.get(name) ?? 0;
@@ -350,33 +345,33 @@ function pickOnce(inp: PickInput): PickResult {
     const gone = inp.missing?.get(name);
     if (gone) { out(name, gone); continue; }
     if ((role === "review" || role === "opinion" || role === "watchdog") && name === inp.implAgent && someoneElse) {
-      out(name, m("it implemented this code", "foi quem implementou")); continue;
+      out(name, "it implemented this code"); continue;
     }
     if (role === "watchdog" && inp.reviewAgents?.has(name)) {
-      out(name, m("it reviewed this issue", "foi quem revisou")); continue;
+      out(name, "it reviewed this issue"); continue;
     }
     if ((role === "review" || role === "opinion" || role === "watchdog") && res.rule === "other-vendor" && inp.implVendor && otherVendor
         && vendorOf(name, a) === inp.implVendor) {
-      out(name, m("same vendor as the implementer", "mesmo fornecedor do implementador")); continue;
+      out(name, "same vendor as the implementer"); continue;
     }
     if (role === "review" && inp.avoidVendors?.has(vendorOf(name, a) ?? "")) {
-      out(name, m("same vendor as an existing reviewer", "mesmo fornecedor de um revisor existente")); continue;
+      out(name, "same vendor as an existing reviewer"); continue;
     }
     if (role === "review" && inp.commitBase && !takesBaseCommit(cfg, name)) {
-      out(name, m("can't review a commit base (base_commit = false)", "não revisa uma base que é commit (base_commit = false)")); continue;
+      out(name, "can't review a commit base (base_commit = false)"); continue;
     }
-    if (inp.net && !takesNet(cfg, name)) { out(name, m("no network (network = false, no net)", "sem rede (network = false, sem net)")); continue; }
-    if (role === "watchdog" && !takesPrompt(cfg, name)) { out(name, m("ignores prompts (a review tool)", "ignora prompts (ferramenta de revisão)")); continue; }
+    if (inp.net && !takesNet(cfg, name)) { out(name, "no network (network = false, no net)"); continue; }
+    if (role === "watchdog" && !takesPrompt(cfg, name)) { out(name, "ignores prompts (a review tool)"); continue; }
     const configured = modelsFor(a, role, level);
-    if (!configured) { out(name, m(`no model for ${role}/${level}`, `sem modelo para ${role}/${level}`)); continue; }
+    if (!configured) { out(name, `no model for ${role}/${level}`); continue; }
     const modelFiltered = role === "review" && inp.avoidModels?.size
       ? configured.filter(([mo]) => !inp.avoidModels!.has(mo) && !inp.avoidModels!.has(mo.split("/").pop() ?? mo)) : configured;
-    if (!modelFiltered.length) { out(name, m("same model as an existing reviewer", "mesmo modelo de um revisor existente")); continue; }
+    if (!modelFiltered.length) { out(name, "same model as an existing reviewer"); continue; }
     const cooled = modelFiltered.filter(([mo]) => inp.cooling?.has(coolKey(name, mo)));
     const mfs = modelFiltered.filter((c) => !cooled.includes(c));
     if (cooled.length) {
       const what = cooled.map(([mo]) => `${mo || "default"} (${inp.cooling!.get(coolKey(name, mo))}x)`).join(", ");
-      out(name, m(`cooling down: its latest reviews ended without a verdict: ${what}`, `em pausa: as últimas revisões terminaram sem veredito: ${what}`));
+      out(name, `cooling down: its latest reviews ended without a verdict: ${what}`);
       if (!mfs.length) continue;
     }
     // Quota: an agent with several accounts (claude) prefers one not projecting past the limit, then the least used.
@@ -386,21 +381,21 @@ function pickOnce(inp: PickInput): PickResult {
     // An account over its own max_parallel (agents.<x>.accounts.<n>.max_parallel) is held, same as a blocked one.
     const acctAccounts = (a.accounts as Record<string, Obj> | undefined) ?? {};
     const acctHold = (n: string): string | undefined => {
-      if (isOff(acctAccounts[n]?.enabled)) return m("disabled", "desligado");
-      if (inp.blocks.has(n)) return m("blocked", "bloqueado");
+      if (isOff(acctAccounts[n]?.enabled)) return "disabled";
+      if (inp.blocks.has(n)) return "blocked";
       const mp = Number(acctAccounts[n]?.max_parallel ?? 0), live = inp.liveByAccount?.get(acctKey(name, n)) ?? 0;
       return mp > 0 && live >= mp ? `held: max_parallel ${live}/${mp} (account ${n})` : undefined;
     };
     const held = qn.map((n) => [n, acctHold(n)] as const).filter(([, why]) => why);
     const accs = qn.filter((n) => !acctHold(n)).map((n) => [n, n in inp.quota ? inp.quota[n] : -1] as const);
     if (qn.length && !accs.length) {
-      out(name, held.length ? held.map(([n, why]) => `${n}: ${why}`).join(", ") : m("all accounts blocked", "todas as contas bloqueadas"));
+      out(name, held.length ? held.map(([n, why]) => `${n}: ${why}`).join(", ") : "all accounts blocked");
       continue;
     }
     const fix = accs.map(([n]) => inp.windows?.[n]?.expired).filter((x): x is string => Boolean(x));
     if (accs.length && fix.length === accs.length) { out(name, fix[0]); continue; }
     // An idle agy token with nothing cached: the fix is one agy run, not a quota number.
-    const noRead = m("no reading yet: run `agy models` once", "sem leitura ainda: rode `agy models` uma vez");
+    const noRead = "no reading yet: run `agy models` once";
     const idleNoData = ([n, v]: readonly [string, number | null]) => v === null && IDLE.test(inp.windows?.[n]?.note ?? "");
     if (accs.length && accs.every(idleNoData)) { out(name, noRead); continue; }
     const under = ([n, v]: readonly [string, number | null]) => {
@@ -424,12 +419,12 @@ function pickOnce(inp: PickInput): PickResult {
         // header below shows the base limits, so this account's own reduced limit must be spelled out here too.
         const h = headroomFor(cfg, name, n);
         const headroomNote = h && explicitHeadroom === undefined
-          ? ` (5h ${limit5(n)}% / ${m("week", "semana")} ${limitWeek(n)}%, headroom ${h})` : "";
+          ? ` (5h ${limit5(n)}% / ${"week"} ${limitWeek(n)}%, headroom ${h})` : "";
         return `${n}=${v}` + (q?.note ? ` (${q.note})` : "") + headroomNote
-          + (allKnown ? ` (${m("back", "volta")} ${humanReset(Math.max(...known))})` : "");
+          + (allKnown ? ` (${"back"} ${humanReset(Math.max(...known))})` : "");
       }).join(", ");
       const [h5, hw] = explicitHeadroom !== undefined ? [base5 - explicitHeadroom, baseWeek - explicitHeadroom] : [base5, baseWeek];
-      out(name, `${m("quota", "cota")} >= 5h ${h5}% / ${m("week", "semana")} ${hw}% ${m("or no data", "ou sem dados")}`
+      out(name, `${"quota"} >= 5h ${h5}% / ${"week"} ${hw}% ${"or no data"}`
         + (explicitHeadroom ? ` (headroom ${explicitHeadroom})` : "") + ` (${detail})`);
       continue;
     }
@@ -459,8 +454,8 @@ function pickOnce(inp: PickInput): PickResult {
         const five = (q.five ?? -1) >= limit5(acc), week = (q.week ?? -1) >= limitWeek(acc);
         if (!five && !week) return undefined;
         const at = [five ? q.resetFive : undefined, week ? q.resetWeek : undefined].filter((t): t is number => t !== undefined);
-        return `${model} ${five ? `5h ${q.five}%` : `${m("week", "semana")} ${q.week}%`}`
-          + (at.length ? ` (${m("back", "volta")} ${humanReset(Math.max(...at))})` : "");
+        return `${model} ${five ? `5h ${q.five}%` : `${"week"} ${q.week}%`}`
+          + (at.length ? ` (${"back"} ${humanReset(Math.max(...at))})` : "");
       };
       const skipped: string[] = [];
       let found = mfs.filter((c) => { const why = over(c[0]); if (why) skipped.push(why); return !why; });
@@ -480,8 +475,8 @@ function pickOnce(inp: PickInput): PickResult {
       exhausted.push(...skipped.map((x) => (ranked.length > 1 ? `${r.n}: ${x}` : x)));
       if (found.length) { chosen = r; mfx = found; break; }
     }
-    if (ranked.length && !chosen) { out(name, `${m("every model over its quota", "todo modelo acima da cota")}: ${exhausted.join(", ")}`); continue; }
-    if (exhausted.length) out(name, `${m("quota exhausted", "cota esgotada")}: ${exhausted.join(", ")}; ${m("using", "usando")} ${mfx.map((c) => c[0]).join(", ")}`);
+    if (ranked.length && !chosen) { out(name, `${"every model over its quota"}: ${exhausted.join(", ")}`); continue; }
+    if (exhausted.length) out(name, `${"quota exhausted"}: ${exhausted.join(", ")}; ${"using"} ${mfx.map((c) => c[0]).join(", ")}`);
     const acct = qn.length > 1 ? chosen?.n : undefined;
     const statRole = role === "fix" || role === "worker" ? "impl" : role;
     // One candidate per (agent, model) pair, each scored on its own stats row; a fixed role takes the first model.
@@ -499,7 +494,7 @@ function pickOnce(inp: PickInput): PickResult {
   if (res.mode === "fixed") {
     const c = pass[0];
     const best = c && { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score: 0, scarcity: c.scarcity,
-      why: m(`fixed by [roles.${res.section}]`, `fixo em [roles.${res.section}]`) };
+      why: `fixed by [roles.${res.section}]` };
     return { mode: "fixed", best, cands: best ? [best] : [], notes };
   }
 
@@ -535,18 +530,18 @@ function pickOnce(inp: PickInput): PickResult {
   const cands: Candidate[] = pass.map((c) => {
     const prior = Number(c.a.prior ?? 0.6), n = c.st?.n ?? 0;
     const appr = approvedOf(c.st), cost = costOf(c.st);
-    const d = axis(m("delivery", "entrega"), prior, successOf(c.st), appr ? c.st!.n_appr : n);
-    const t = axis(m("economy", "economia"), prior, cost && refTok ? Math.min(1, refTok / cost) : undefined, n);
-    const economy = `${t.txt} (${weighted ? m("weighted tokens", "tokens ponderados") : m("new tokens", "tokens novos")})`;
-    const s = axis(m("speed", "rapidez"), prior, c.st?.min && refMin ? Math.min(1, refMin / Math.max(c.st.min, 0.1)) : undefined, n);
+    const d = axis("delivery", prior, successOf(c.st), appr ? c.st!.n_appr : n);
+    const t = axis("economy", prior, cost && refTok ? Math.min(1, refTok / cost) : undefined, n);
+    const economy = `${t.txt} (${weighted ? "weighted tokens" : "new tokens"})`;
+    const s = axis("speed", prior, c.st?.min && refMin ? Math.min(1, refMin / Math.max(c.st.min, 0.1)) : undefined, n);
     // Share of judged runs without the failure, over the rows that measured it.
     const clean = (key: "loop" | "halluc") => {
       const rs = c.judged.filter((r) => r[key] != null && (r[`n_${key}`] ?? 0) > 0), nn = rs.reduce((x, r) => x + r[`n_${key}`]!, 0);
       return { obs: nn ? 1 - rs.reduce((x, r) => x + r[key]! * r[`n_${key}`]!, 0) / 100 / nn : undefined, nn };
     };
     const lc = clean("loop"), hc = clean("halluc");
-    const lp = LOOP_ROLES.has(role) ? axis(m("loop-free", "sem-loop"), prior, lc.obs, lc.nn) : undefined;
-    const hl = HALLUC_ROLES.has(role) ? axis(m("grounded", "fundamentado"), prior, hc.obs, hc.nn) : undefined;
+    const lp = LOOP_ROLES.has(role) ? axis("loop-free", prior, lc.obs, lc.nn) : undefined;
+    const hl = HALLUC_ROLES.has(role) ? axis("grounded", prior, hc.obs, hc.nn) : undefined;
     const used = inp.recent.filter((p) => p.agent === c.agent).length;
     // Exploration fades as samples come in and stops after explore_streak picks of the pair in a row (rotation stays per agent).
     const same = (p: { agent: string; model?: string }) => p.agent === c.agent && (p.model === undefined || p.model === c.model);
@@ -555,18 +550,18 @@ function pickOnce(inp: PickInput): PickResult {
     const capped = few(c.st) && streak >= w.explore_streak;
     const explore = few(c.st) && !capped ? w.explore * (k - n) / k : 0;
     const scarce = w.scarcity * c.scarcity;
-    const tags = [c.pace ? `${m("pace", "ritmo")}=${Math.round(c.pace)}%` : "", c.shared ? m("shared", "compartilhada") : "",
-      c.age ? `${m("reading", "leitura")}=${ageText(c.age)} ${m("old", "atrás")}` : ""].filter(Boolean).join(",");
+    const tags = [c.pace ? `${"pace"}=${Math.round(c.pace)}%` : "", c.shared ? "shared" : "",
+      c.age ? `${"reading"}=${ageText(c.age)} ${"old"}` : ""].filter(Boolean).join(",");
     const preferred = Boolean(res.mode === "auto" && res.prefer?.includes(c.agent)) && w.prefer > 0;
     const score = w.quality * d.v + w.tokens * t.v + w.speed * s.v + w.looping * (lp?.v ?? 0) + w.hallucination * (hl?.v ?? 0)
       - w.rotation * used
       - scarce + (preferred ? w.prefer : 0) + explore;
-    const why = `${d.txt} ${economy} ${s.txt} ${lp ? `${lp.txt} ` : ""}${hl ? `${hl.txt} ` : ""}${m("rotation", "rodízio")}=-${used} `
-      + (scarce >= 0.005 || c.shared || c.age ? `${m("scarcity", "escassez")}=-${scarce.toFixed(2)}${tags ? `(${tags})` : ""} ` : "")
-      + (preferred ? `${m("opinion", "opinião")}=+${w.prefer.toFixed(2)} ` : "")
-      + (explore ? `${m("explore", "explorar")}=+${explore.toFixed(2)} ` : "")
-      + (capped ? `${m("explore capped", "exploração limitada")}(${streak}x) ` : "")
-      + (few(c.st) ? `${m("few samples", "poucos dados")}(n=${n})` : `n=${n}`);
+    const why = `${d.txt} ${economy} ${s.txt} ${lp ? `${lp.txt} ` : ""}${hl ? `${hl.txt} ` : ""}${"rotation"}=-${used} `
+      + (scarce >= 0.005 || c.shared || c.age ? `${"scarcity"}=-${scarce.toFixed(2)}${tags ? `(${tags})` : ""} ` : "")
+      + (preferred ? `${"opinion"}=+${w.prefer.toFixed(2)} ` : "")
+      + (explore ? `${"explore"}=+${explore.toFixed(2)} ` : "")
+      + (capped ? `${"explore capped"}(${streak}x) ` : "")
+      + (few(c.st) ? `${"few samples"}(n=${n})` : `n=${n}`);
     return { agent: c.agent, model: c.model, effort: c.effort, acct: c.acct, score, why, scarcity: c.scarcity };
   }).sort((x, y) => y.score - x.score);
   return { mode: "auto", best: cands[0], cands, notes };

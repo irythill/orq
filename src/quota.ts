@@ -9,7 +9,6 @@ import { loadConfig, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
 import { readSecret } from "./keyring.js";
 import { stateDir } from "./paths.js";
-import { m } from "./i18n.js";
 import { modelKey } from "./pick.js";
 
 export type Pct = number | "-" | "?";
@@ -25,14 +24,13 @@ export const format = (q: QuotaLine) => `${q.name} 5h=${show(q.five)} week=${sho
   + (q.asOf !== undefined ? ` asof=${q.asOf}` : "") + (q.note ? ` [${q.note}]` : "");
 const noData = (name: string, note: string): QuotaLine => ({ name, five: "?", week: "?", note });
 
-const WD: [string, string][] = [["Sun", "dom"], ["Mon", "seg"], ["Tue", "ter"], ["Wed", "qua"], ["Thu", "qui"], ["Fri", "sex"], ["Sat", "sáb"]];
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 /** A reset epoch (seconds) as "14:30" when it falls today, else weekday + time. */
 export function humanReset(epochSec: number, now = Date.now()): string {
   const d = new Date(epochSec * 1000), n = new Date(now);
   const hhmm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
   if (d.toDateString() === n.toDateString()) return hhmm;
-  const [en, pt] = WD[d.getDay()];
-  return `${m(en, pt)} ${hhmm}`;
+  return `${WD[d.getDay()]} ${hhmm}`;
 }
 
 // Keep the last good reading through transient rate limits; expire each window at its reset.
@@ -67,7 +65,7 @@ export function fromCache(name: string, why: string, now = Date.now(), acct?: st
       const r5 = resetOf(c.five), rw = resetOf(c.week);
       return { name, five, week, ...(r5 !== undefined && r5 * 1000 > now ? { reset5h: r5 } : {}),
         ...(rw !== undefined && rw * 1000 > now ? { resetWeek: rw } : {}), asOf: Math.floor(c.at / 1000),
-        note: `${why}; ` + m(`last reading, ${min} min ago`, `última leitura, há ${min} min`) };
+        note: `${why}; ` + `last reading, ${min} min ago` };
     }
   } catch { /* no cache */ }
   return noData(name, why);
@@ -86,16 +84,16 @@ function claudeToken(dir: string): OAuth | undefined {
 
 export async function claudeQuota(name: string, dir: string): Promise<QuotaLine> {
   const t = claudeToken(dir);
-  if (!t?.accessToken) return noData(name, m("not logged in", "sem login"));
+  if (!t?.accessToken) return noData(name, "not logged in");
   // Never refresh the token here (that would rotate Claude Code's login): an expired one just means "open claude".
   if (t.expiresAt && t.expiresAt < Date.now())
-    return noData(name, m("login expired: open claude once", "login expirado: abra o claude uma vez"));
+    return noData(name, "login expired: open claude once");
   try {
     const r = await fetch("https://api.anthropic.com/api/oauth/usage", {
       headers: { Authorization: `Bearer ${t.accessToken}`, "anthropic-beta": "oauth-2025-04-20" },
       signal: AbortSignal.timeout(15_000),
     });
-    if (r.status === 401) return noData(name, m("login expired: open claude once", "login expirado: abra o claude uma vez"));
+    if (r.status === 401) return noData(name, "login expired: open claude once");
     if (!r.ok) return fromCache(name, `HTTP ${r.status}`);
     type W = { utilization?: number; resets_at?: string } | null | undefined;
     const j = await r.json() as Record<string, W>;
@@ -103,7 +101,7 @@ export async function claudeQuota(name: string, dir: string): Promise<QuotaLine>
       ...(typeof w?.resets_at === "string" ? { resetsAt: w.resets_at } : {}) });
     return remember(name, win(j.five_hour), win(j.seven_day));
   } catch (e) {
-    return fromCache(name, m("collector failed", "coletor falhou") + `: ${(e as Error).message}`);
+    return fromCache(name, "collector failed" + `: ${(e as Error).message}`);
   }
 }
 
@@ -162,14 +160,14 @@ export function codexFromSession(text: string, nowSec: number):
 
 export function codexQuota(): QuotaLine {
   const f = latestCodexSession();
-  if (!f) return noData("codex", m("no Codex session yet", "nenhuma sessão do Codex ainda"));
+  if (!f) return noData("codex", "no Codex session yet");
   const q = codexFromSession(readFileSync(f, "utf8"), Date.now() / 1000);
-  if (!q) return noData("codex", m("no limit data", "sem dados de limite"));
+  if (!q) return noData("codex", "no limit data");
   const at = statSync(f).mtimeMs, age = Math.round((Date.now() - at) / 60_000);
   const { span, span5, ...pcts } = q;
   const d = span && Math.round(span / 1440);
-  return { name: "codex", ...pcts, ...(span5 ? { span5h: span5 } : {}), ...(span ? { spanWeek: span } : {}), asOf: Math.floor(at / 1000), note: (d ? m(`${d}-day window in the week slot; `, `janela de ${d} dias no lugar da semana; `) : "")
-    + m(`from the last session, ${age} min ago`, `da última sessão, há ${age} min`) };
+  return { name: "codex", ...pcts, ...(span5 ? { span5h: span5 } : {}), ...(span ? { spanWeek: span } : {}), asOf: Math.floor(at / 1000), note: (d ? `${d}-day window in the week slot; ` : "")
+    + `from the last session, ${age} min ago` };
 }
 
 // Antigravity reports quota by model group; agy's `/quota` is the source that includes every group.
@@ -295,8 +293,8 @@ export function agyToken(): { access?: string; expiry?: string; refresh: boolean
 export function agyNote(t: { expiry?: string; refresh: boolean }, now = Date.now()): string | undefined {
   const at = t.expiry ? Date.parse(t.expiry) : NaN;
   if (Number.isNaN(at) || at >= now) return undefined;
-  return t.refresh ? m("token idle (agy refreshes on next run)", "token ocioso (o agy renova no próximo uso)")
-    : m("login expired: run `agy models`", "login expirado: rode `agy models`");
+  return t.refresh ? "token idle (agy refreshes on next run)"
+    : "login expired: run `agy models`";
 }
 
 /** The model ids configured for the agents that draw on quota `name` (its `quota` list, or the agent's own name). */
@@ -336,14 +334,14 @@ export async function antigravityQuota(): Promise<QuotaLine[]> {
   try {
     const j = await agyQuotaJson();
     const raw = j.command?.data?.groups;
-    if (j.status !== "SUCCESS" || !raw?.length) return stale((j.response ?? "").trim().split("\n")[0] || m("no quota groups", "sem grupos de cota"));
+    if (j.status !== "SUCCESS" || !raw?.length) return stale((j.response ?? "").trim().split("\n")[0] || "no quota groups");
     let models: string[] = [];
     try { models = configuredModels(loadConfig().cfg, name); } catch { /* no config: every group counts */ }
     const { five, week, groups } = antigravityFromGroups(raw, models);
     const buckets = mergeLearned(groups, cached.buckets);
     return [remember(name, five, week, acct, { groups, buckets }), ...groupLines(name, groups), ...modelLines(name, buckets)];
   } catch (e) {
-    return stale(m("collector failed", "coletor falhou") + `: ${(e as Error).message}`);
+    return stale("collector failed" + `: ${(e as Error).message}`);
   }
 }
 
@@ -371,7 +369,7 @@ export function copilotFromUser(j: unknown): QuotaLine {
   const chat = u?.quota_snapshots?.chat;
   const credits = empty(prem) && !empty(chat) && (u?.token_based_billing === true || prem !== undefined);
   const p = credits ? chat : prem;
-  if (!p) return noData("copilot", m("no premium request data", "sem dados de requisições premium"));
+  if (!p) return noData("copilot", "no premium request data");
   // A bare date ("2026-11-01") would parse as UTC midnight: local midnight matches the date the note itself shows
   // (same fix as parseLocal in commands/block.ts).
   const at = u.quota_reset_date
@@ -379,18 +377,18 @@ export function copilotFromUser(j: unknown): QuotaLine {
     : NaN;
   const prev = Number.isNaN(at) ? new Date(NaN) : monthBefore(new Date(at));
   const resetWeek = Number.isNaN(at) ? {} : { resetWeek: Math.floor(at / 1000), spanWeek: Math.round((at - prev.getTime()) / 60_000) };
-  if (p.unlimited) return { name: "copilot", five: "-", week: "-", note: m("unlimited", "ilimitado") };
-  if (typeof p.percent_remaining !== "number") return noData("copilot", m("no premium request data", "sem dados de requisições premium"));
-  const reset = u.quota_reset_date ? m(`, resets ${u.quota_reset_date}`, `, renova em ${u.quota_reset_date}`) : "";
+  if (p.unlimited) return { name: "copilot", five: "-", week: "-", note: "unlimited" };
+  if (typeof p.percent_remaining !== "number") return noData("copilot", "no premium request data");
+  const reset = u.quota_reset_date ? `, resets ${u.quota_reset_date}` : "";
   return { name: "copilot", five: "-", week: Math.max(0, 100 - p.percent_remaining), ...resetWeek,
-    note: (credits ? m("monthly AI credits", "créditos de IA do mês") : m("monthly premium requests", "requisições premium do mês")) + reset };
+    note: (credits ? "monthly AI credits" : "monthly premium requests") + reset };
 }
 
 export function copilotQuota(): QuotaLine {
   const r = spawnSync("gh", ["api", "/copilot_internal/user"], { encoding: "utf8", timeout: 15_000 });
-  if (r.error || r.status !== 0) return noData("copilot", m("gh api failed (gh auth login?)", "gh api falhou (gh auth login?)"));
+  if (r.error || r.status !== 0) return noData("copilot", "gh api failed (gh auth login?)");
   try { return copilotFromUser(JSON.parse(r.stdout)); }
-  catch { return noData("copilot", m("collector failed", "coletor falhou")); }
+  catch { return noData("copilot", "collector failed"); }
 }
 
 // --- minimax (opencode) ---------------------------------------------------------------------------------------------
@@ -426,7 +424,7 @@ export function minimaxKey(): string | undefined {
 export async function minimaxQuota(name: string): Promise<QuotaLine> {
   const key = minimaxKey();
   // OpenCode may run another provider: without a MiniMax key there is nothing to limit.
-  if (!key) return { name, five: "-", week: "-", note: m("no MiniMax key", "sem chave da MiniMax") };
+  if (!key) return { name, five: "-", week: "-", note: "no MiniMax key" };
   try {
     const host = process.env.MINIMAX_API_HOST ?? "api.minimax.io";
     const r = await fetch(`https://${host}/v1/token_plan/remains`, {
@@ -435,9 +433,9 @@ export async function minimaxQuota(name: string): Promise<QuotaLine> {
     const j = await r.json() as { model_remains?: MiniMaxModel[]; base_resp?: { status_code?: number; status_msg?: string } };
     if (j.base_resp?.status_code) return fromCache(name, `MiniMax ${j.base_resp.status_code}: ${j.base_resp.status_msg ?? ""}`.trim());
     const q = minimaxFromRemains(j);
-    return q ? remember(name, q.five, q.week) : noData(name, m("no plan data", "sem dados do plano"));
+    return q ? remember(name, q.five, q.week) : noData(name, "no plan data");
   } catch (e) {
-    return fromCache(name, m("collector failed", "coletor falhou") + `: ${(e as Error).message}`);
+    return fromCache(name, "collector failed" + `: ${(e as Error).message}`);
   }
 }
 
@@ -445,7 +443,7 @@ export async function minimaxQuota(name: string): Promise<QuotaLine> {
 function commandQuota(name: string, cmd: string): string[] {
   const r = spawnSync(cmd, { shell: true, encoding: "utf8", timeout: 30_000 });
   const lines = (r.stdout ?? "").split(/\r?\n/).filter((l) => /\S+ 5h=\S+ week=\S+/.test(l));
-  return lines.length ? lines : [format(noData(name, m("collector failed", "coletor falhou")))];
+  return lines.length ? lines : [format(noData(name, "collector failed"))];
 }
 
 // --- all --------------------------------------------------------------------------------------------------------------
@@ -455,7 +453,7 @@ export async function collect(sources: Record<string, Source>, want: string[] = 
   const jobs: Promise<string[]>[] = Object.entries(sources).map(async ([name, src]) => {
     if (src === false) return [];
     if (src === "none")
-      return wanted(name) ? [format({ name, five: "-", week: "-", note: m("no quota collector", "sem coletor de cota") })] : [];
+      return wanted(name) ? [format({ name, five: "-", week: "-", note: "no quota collector" })] : [];
     if (typeof src === "object" && src && "command" in src)
       return commandQuota(name, src.command).filter((l) => wanted(l.split(" ")[0]));
     if (name === "claude") {
@@ -466,8 +464,7 @@ export async function collect(sources: Record<string, Source>, want: string[] = 
     if (name === "antigravity") return wanted(name) ? (await antigravityQuota()).map(format) : [];
     if (name === "copilot") return wanted(name) ? [format(copilotQuota())] : [];
     if (name === "opencode" || name === "minimax") return wanted(name) ? [format(await minimaxQuota(name))] : [];
-    return wanted(name) ? [format(noData(name, m("no builtin collector: use \"none\" or a command",
-      "sem coletor embutido: use \"none\" ou um comando")))] : [];
+    return wanted(name) ? [format(noData(name, "no builtin collector: use \"none\" or a command"))] : [];
   });
   return (await Promise.all(jobs)).flat();
 }

@@ -5,13 +5,12 @@
 import { resolve } from "node:path";
 import { collectCi, type CiEntry } from "../ci.js";
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { expand } from "../paths.js";
 
 export const USAGE = "orq ci [-w <workspace>]... [--json]   CI/CD status per issue worktree with an open PR (queued|running|passed|failed|none)";
 
-const label = (s: CiEntry["state"]) => ({ queued: m("queued", "na fila"), running: m("running", "rodando"),
-  passed: m("passed", "passou"), failed: m("failed", "falhou"), none: m("none", "nenhum") })[s];
+const label = (s: CiEntry["state"]) => ({ queued: "queued", running: "running",
+  passed: "passed", failed: "failed", none: "none" })[s];
 
 export async function ci(argv: string[]): Promise<number> {
   const wss: string[] = [];
@@ -29,7 +28,7 @@ export async function ci(argv: string[]): Promise<number> {
   const hooks = json ? { notice: (line: string) => console.error(line) } : {};
   const entries = wss.flatMap((ws) => collectCi(ws, hooks));
   if (json) { console.log(JSON.stringify(entries)); return 0; }
-  if (!entries.length) { console.log(m("no issue worktree has an open PR", "nenhuma worktree de issue tem PR aberto")); return 0; }
+  if (!entries.length) { console.log("no issue worktree has an open PR"); return 0; }
   for (const e of entries) console.log(`${e.issue} ${e.repo} ${e.branch} ${e.pr ? `#${e.pr}` : "-"} ${label(e.state)}${e.bot ? ` review ${e.bot.login} (${e.bot.sha === e.sha ? "head" : "older commit"})` : ""}`);
   return 0;
 }

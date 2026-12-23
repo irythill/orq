@@ -6,7 +6,6 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../fsutil.js";
 import { loginId } from "../identity.js";
-import { m } from "../i18n.js";
 import { stateDir } from "../paths.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { collect, type Source } from "../quota.js";
@@ -59,7 +58,7 @@ const save = (b: Blocks) => writeAtomic(file(), JSON.stringify(b, null, 2));
 /** "YYYY-MM-DD" or "YYYY-MM-DDTHH:MM" in local time (a bare date in JS would be UTC). */
 export function parseLocal(s: string): Date {
   const d = new Date(/^\d{4}-\d{2}-\d{2}$/.test(s) ? `${s}T00:00` : s);
-  if (Number.isNaN(d.getTime())) throw new Error(m(`invalid date: ${s}`, `data inválida: ${s}`));
+  if (Number.isNaN(d.getTime())) throw new Error(`invalid date: ${s}`);
   return d;
 }
 
@@ -78,21 +77,20 @@ export async function block(argv: string[]): Promise<number> {
   if (["-l", "list", "ls"].includes(argv[0])) {
     if (argv.length !== 1) { console.error(USAGE); return 2; }
     for (const k of Object.keys(b).sort())
-      console.log(`${k.padEnd(14)} ${m("until", "até")} ${fmt(new Date(b[k].until * 1000))}  ${b[k].reason ?? ""}`);
-    if (!Object.keys(b).length) console.log(m("no active blocks", "nenhum bloqueio ativo"));
+      console.log(`${k.padEnd(14)} ${"until"} ${fmt(new Date(b[k].until * 1000))}  ${b[k].reason ?? ""}`);
+    if (!Object.keys(b).length) console.log("no active blocks");
     return 0;
   }
   if (argv[0] === "-r") {
     if (!argv[1] || argv.length !== 2) { console.error(USAGE); return 2; }
     delete b[argv[1]]; save(b);
-    console.log(`${argv[1]} ${m("unblocked", "liberado")}`);
+    console.log(`${argv[1]} ${"unblocked"}`);
     return 0;
   }
   const [name, ...rest] = argv;
   const valid = configuredNames();
   if (!valid.includes(name)) {
-    console.error(m(`unknown agent or account ${name}; valid names: ${valid.join(", ") || "none configured"}`,
-      `agente ou conta desconhecido: ${name}; nomes válidos: ${valid.join(", ") || "nenhum configurado"}`));
+    console.error(`unknown agent or account ${name}; valid names: ${valid.join(", ") || "none configured"}`);
     return 2;
   }
   let until = new Date(Date.now() + 7 * 86400_000), reason = "", byQuota = false;
@@ -108,13 +106,13 @@ export async function block(argv: string[]): Promise<number> {
     const sources = (getPath(loadConfig().cfg, "quota") ?? {}) as Record<string, Source>;
     const line = (await collect(sources, [name])).find((l) => l.startsWith(`${name} `));
     const r = line && quotaUntil(line);
-    if (!r) { console.error(m(`${name}: no quota reset known; use --until or --days`, `${name}: sem horário de renovação da cota; use --until ou --days`)); return 1; }
+    if (!r) { console.error(`${name}: no quota reset known; use --until or --days`); return 1; }
     until = new Date(r * 1000);
   }
   if (Number.isNaN(until.getTime())) { console.error(USAGE); return 2; }
   const acct = loginId(name);
   b[name] = { until: until.getTime() / 1000, reason, ...(acct ? { acct } : {}) };
   save(b);
-  console.log(`${name} ${m("out of orq-pick until", "fora do orq-pick até")} ${fmt(until)}`);
+  console.log(`${name} ${"out of orq-pick until"} ${fmt(until)}`);
   return 0;
 }

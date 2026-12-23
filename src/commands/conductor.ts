@@ -5,11 +5,12 @@
 // instructions file. The session is named conductor-<workspace folder>:<herdr label or ORQ_CONDUCTOR_ID> (see sessionName).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { claudeAccounts } from "../accounts.js";
+import { seedClaudeTrust } from "../claude-trust.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
-import { m } from "../i18n.js";
 import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
 import { claim, herdrName, sessionName } from "./claim.js";
@@ -68,7 +69,7 @@ export function parseArgs(argv: string[], names = Object.keys(CONDUCTORS), accou
       out.agent = ALIASES[v] ?? v;
     } else if (a === "-r" || a === "--resume") {
       const v = argv[++i];
-      if (!v || v.startsWith("-")) { out.error = m("give the session id", "informe o id da sessão"); return out; }
+      if (!v || v.startsWith("-")) { out.error = "give the session id"; return out; }
       out.resume = v;
     } else if (a === "-h" || a === "--help") out.help = true;
     else pos.push(a);
@@ -98,7 +99,7 @@ export function launch(cfg: Obj, a: Args, ws: string, file: string, name = "") {
   const vars: Record<string, string | string[]> = { dir: ws, instructions: file, name: sessionName(ws, name), session: a.resume,
     account: account === "-" ? "" : account, model: def.models[model] ?? model,
     writable_dirs: agent === "codex" ? codexWritableDirs(cfg, ws) : [],
-    prompt_text: `Read ${JSON.stringify(file)} for your conductor instructions and follow them. Read AGENTS.md for the issue playbook. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.` };
+    prompt_text: `Read ${JSON.stringify(file)} for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.` };
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const [k, v] of Object.entries(def.env ?? {})) env[k] = expandString(v, vars);
   if (account && account !== "-") {
@@ -158,18 +159,18 @@ export async function conductor(argv: string[]): Promise<number> {
   if (a.help) { console.log(USAGE); return 0; }
   if (a.error) { console.error(a.error); return 2; }
   if (!ws) {
-    console.error(m("no .orquestra-conductor.md here: cd into a workspace (orq setup --workspace <dir>) or set CONDUCTOR_WS",
-      "não há .orquestra-conductor.md aqui: entre num workspace (orq setup --workspace <pasta>) ou defina CONDUCTOR_WS"));
+    console.error("no .orquestra-conductor.md here: cd into a workspace (orq setup --workspace <dir>) or set CONDUCTOR_WS");
     return 2;
   }
   const file = instructionsFile(ws, process.env);
-  if (!existsSync(file)) { console.error(`${m("conductor instructions not found", "instruções do conductor não encontradas")}: ${file}`); return 2; }
+  if (!existsSync(file)) { console.error(`${"conductor instructions not found"}: ${file}`); return 2; }
 
   const name = (process.env.HERDR_PANE_ID ? herdrName(process.env.HERDR_PANE_ID) : "") || process.env.ORQ_CONDUCTOR_ID || "";
   let command;
   try { command = launch(cfg, a, ws, file, name); }
   catch (e) { console.error((e as Error).message); return 1; }
   const { env } = command;
+  if (command.agent === "claude") seedClaudeTrust(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), [ws]);
   if (!command.argv.length || !onPath(command.argv[0])) { console.error(`orq conductor: executable not found: ${command.argv[0] ?? "(empty template)"}`); return 1; }
   await instructions([command.agent === "claude" ? "claude" : "agents", "-w", ws, "--conductor", command.agent]);
 

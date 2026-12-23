@@ -207,6 +207,12 @@ ext = "\\.(py|toml)$"                      # changed files that call for a run (
   `node --test --test-reporter=junit`, `pytest --junitxml`, `gotestsum --junitfile`, `jest-junit`, vitest's `junit`).
 - A command without `{report}` is judged by its exit code alone: `.done` says `status=ok|fail split=none`, with no new vs
   pre-existing split. `orq baseline` needs a report.
+- Reported runs fail with `reason=load-error` when the runner reports a test-file load error, or with
+  `reason=new-test-not-run` when the report has per-file data and a changed test file has no executed cases
+  (`not-run=<files>` in `.done`). Verify recognizes test files by name (`*.test.*`, `*.spec.*`, and `*_test.*` for JS/TS,
+  `test_*.py` and `*_test.py` for pytest, and `*_test.go` for Go). In related mode, changed test files are included
+  among the selected paths. Reports without per-file data add a note in `<out>.txt`. Commands without a report use
+  the exit code alone.
 
 ## Design rubric
 
@@ -237,17 +243,8 @@ design = "node scripts/design-metrics.mjs {files}"
 Use `{files}` as its own word to pass one argument per changed file. The command's exit code is recorded in the report;
 it does not change the test result from `orq verify`.
 
-## Language and theme
-
-orq speaks English and Portuguese: CLI messages, `orq board`, notices and `install.sh`. It follows
-`[ui] lang` in your config (`"auto"` = system locale, `"en"`, `"pt"`), or the `ORQ_LANG` environment variable.
-Switch it any time:
-- `orq lang pt` / `orq lang en` / `orq lang toggle` (`orq lang` alone shows the current one);
-- `l` inside `orq board`;
-- in herdr, a key for it: see [With herdr](herdr.md#orq-extras-in-herdr).
+## Theme
 
 `orq board` has its own look, from the [SYNTH.DECK](https://github.com/irythill/synth-deck-portfolio)
 portfolio: `[ui] theme = "gunmetal"` (default, dark graphite), `"chrome"` (light silver), `"lcd"` (phosphor green) or
 `"terminal"` (your terminal's colors). `t` inside the board cycles through them (`ORQ_THEME` overrides).
-
-Whatever is already running keeps its language. Conductors always talk to you in your own language.

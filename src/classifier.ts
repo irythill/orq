@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { modelFor } from "./pick.js";
 import type { Obj } from "./config.js";
-import { m } from "./i18n.js";
 import { killTree } from "./process.js";
 
 export type TaskLevel = "simple" | "medium" | "heavy";
@@ -133,7 +132,7 @@ export async function suggestTaskLevel(cfg: Obj, issueText: string, planText: st
   suggestion?: LevelSuggestion; warning?: string;
 }> {
   const candidates = classifierAgents(cfg);
-  if (!candidates.length) return { warning: m("no classifier configured", "nenhum classificador configurado") };
+  if (!candidates.length) return { warning: "no classifier configured" };
   const prompt = classifierPrompt(issueText, planText);
   const configCwd = typeof cfg._workspace === "string" ? cfg._workspace : process.cwd();
   let attempted = false;
@@ -148,8 +147,8 @@ export async function suggestTaskLevel(cfg: Obj, issueText: string, planText: st
       if (parsed) return { suggestion: { ...parsed, agent: name, model: spec.model } };
     } catch { /* try the next configured classifier */ }
   }
-  return { warning: attempted ? m("classifier failed or returned an invalid answer", "o classificador falhou ou retornou uma resposta inválida")
-    : m("no classifier model configured", "nenhum modelo de classificador configurado") };
+  return { warning: attempted ? "classifier failed or returned an invalid answer"
+    : "no classifier model configured" };
 }
 
 function classifierPrompt(issue: string, plan: string): string {

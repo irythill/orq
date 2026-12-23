@@ -3,7 +3,6 @@
 // orq quota --line      one line for a status bar (herdr's tab_bar_right command entry): the board's cache, never
 //                       the network — a stale cache starts the board's background collection, like the board does.
 import { getPath, loadConfig } from "../config.js";
-import { m } from "../i18n.js";
 import { limitsFor } from "../pick.js";
 import { collect, humanReset, type Source } from "../quota.js";
 import { type Quota, quota as cached } from "./board.js";
@@ -23,8 +22,8 @@ export function humanizeQuotaLine(line: string, now = Date.now()): string {
   if (!r5 && !rw) return bare(line);
   let out = bare(line.replace(/ reset5h=\d+/, "").replace(/ resetweek=\d+/, ""));
   const parts: string[] = [];
-  if (r5) parts.push(`${m("5h", "5h")} ${m("resets", "renova")} ${humanReset(Number(r5[1]), now)}`);
-  if (rw) parts.push(`${m("week", "semana")} ${m("resets", "renova")} ${humanReset(Number(rw[1]), now)}`);
+  if (r5) parts.push(`${"5h"} ${"resets"} ${humanReset(Number(r5[1]), now)}`);
+  if (rw) parts.push(`${"week"} ${"resets"} ${humanReset(Number(rw[1]), now)}`);
   const reset = `(${parts.join(", ")})`;
   const note = /(\[.*\])$/.exec(out);
   return note ? `${out.slice(0, note.index).trimEnd()} ${reset} ${note[1]}` : `${out.trimEnd()} ${reset}`;
@@ -44,7 +43,7 @@ export function quotaLine(lines: Quota[], limit5: number, limitWeek: number, blo
     const over = (five !== undefined && five >= limit5) || (week !== undefined && week >= limitWeek);
     return `${q.name} ${top}${over ? "!" : ""}`;
   });
-  if (!parts.length) return age === undefined ? m("quota: collecting...", "cota: coletando...") : "";
+  if (!parts.length) return age === undefined ? "quota: collecting..." : "";
   const old = age !== undefined && age > 15 * 60_000 ? ` (${Math.round(age / 60_000)} min)` : "";
   return parts.join(" · ") + old;
 }

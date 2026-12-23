@@ -1,7 +1,6 @@
 // orq models — the configured models of each agent checked against what its CLI lists (agents.<name>.list_models).
 import { agentDef, listModels } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
-import { m } from "../i18n.js";
 
 export const USAGE = `orq models [<agent>...] [--json]      configured models vs the agent's list_models: gone ones, unused ones`;
 
@@ -55,12 +54,12 @@ export function models(argv: string[]): number {
   if (json) { console.log(JSON.stringify(checks, null, 2)); return bad ? 1 : 0; }
   for (const c of checks) {
     if (!c.listed) {
-      console.log(`${c.agent}: ${m("no list_models (not checked)", "sem list_models (não verificado)")}`);
+      console.log(`${c.agent}: ${"no list_models (not checked)"}`);
       continue;
     }
-    console.log(`${c.agent}: ${c.configured.length - c.missing.length}/${c.configured.length} ${m("configured models listed", "modelos configurados listados")}`);
-    for (const x of c.missing) console.log(`  ✗ ${x.model} (${x.where.join(", ")}) — ${m("gone from the listing: orq agent will refuse it", "sumiu da listagem: o orq agent vai recusar")}`);
-    if (c.unused.length) console.log(`  + ${m("not in any level", "fora de qualquer nível")}: ${c.unused.join(", ")}`);
+    console.log(`${c.agent}: ${c.configured.length - c.missing.length}/${c.configured.length} ${"configured models listed"}`);
+    for (const x of c.missing) console.log(`  ✗ ${x.model} (${x.where.join(", ")}) — ${"gone from the listing: orq agent will refuse it"}`);
+    if (c.unused.length) console.log(`  + ${"not in any level"}: ${c.unused.join(", ")}`);
   }
   return bad ? 1 : 0;
 }

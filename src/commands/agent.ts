@@ -10,10 +10,10 @@ import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js"
 import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
-import { m } from "../i18n.js";
+import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "../claude-trust.js";
 import { decodeLevelSuggestion, levelJobFields, type PickClassification } from "../classifier.js";
 import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
@@ -23,12 +23,13 @@ import { PICK_ROLES, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir } from "../paths.js";
-import { encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
+import { depsMismatch, installLocalDeps } from "../deps-check.js";
 
-export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] -- <prompt.md>   run a child agent";
+export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
 
 /** Why a follow-up (-R) runs: only `review` (fixing a reviewer's findings) counts towards policy.max_rounds. */
 export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
@@ -125,6 +126,7 @@ export async function agent(argv: string[]): Promise<number> {
 async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }): Promise<number> {
   let a = process.env.AGENT || "", g = "", t = "", d = "", o = "", model = "", effort = "", acc = "", resume = "", base = "", baseBranch = "";
   let ro = false, tui = false, net = false, force = 0, prompt: string | undefined, reason = "review", fresh = "", level = "", role = "", implAgent = "", implVendor = "";
+  let depsMismatchMode = "";
   let classification: PickClassification | undefined;
   const inc: string[] = [];
   for (let i = 0; i < argv.length; i++) {
@@ -138,18 +140,22 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     else if (x === "--fresh") fresh = v().replace(/\s+/g, " ").trim();
     else if (x === "--impl-agent") implAgent = v(); else if (x === "--impl-vendor") implVendor = v();
     else if (x === "--classification") classification = decodeLevelSuggestion(v());
+    else if (x === "--deps-mismatch") depsMismatchMode = v();
     else if (!x.startsWith("-") && prompt === undefined) prompt = x;
     else { console.error(USAGE); return 2; }
   }
-  if (!prompt) { console.error(m("give the prompt file", "informe o arquivo de prompt")); return 2; }
-  if (!ROUND_REASONS.includes(reason)) { console.error(m(`--reason must be one of ${ROUND_REASONS.join("|")}`, `--reason deve ser ${ROUND_REASONS.join("|")}`)); return 2; }
-  if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(m(`--role must be one of ${PICK_ROLES.join("|")}`, `--role deve ser ${PICK_ROLES.join("|")}`)); return 2; }
-  if (reason !== "review" && !resume) { console.error(m("--reason only applies to a follow-up (-R)", "--reason só vale para um follow-up (-R)")); return 2; }
-  if (fresh && (ro || resume)) { console.error(m("--fresh only applies to a new write run", "--fresh só vale para uma nova execução de escrita")); return 2; }
-  if (argv.includes("--fresh") && !fresh) { console.error(m("--fresh needs a reason", "--fresh precisa de um motivo")); return 2; }
-  for (const [f, val] of [["t", t], ["d", d], ["o", o]]) if (!val) { console.error(`${m("missing", "faltou")} -${f}`); return 2; }
+  if (!prompt) { console.error("give the prompt file"); return 2; }
+  if (!ROUND_REASONS.includes(reason)) { console.error(`--reason must be one of ${ROUND_REASONS.join("|")}`); return 2; }
+  if (role && !(PICK_ROLES as readonly string[]).includes(role)) { console.error(`--role must be one of ${PICK_ROLES.join("|")}`); return 2; }
+  if (depsMismatchMode && !["ignore", "install"].includes(depsMismatchMode)) {
+    console.error("--deps-mismatch must be ignore or install"); return 2;
+  }
+  if (reason !== "review" && !resume) { console.error("--reason only applies to a follow-up (-R)"); return 2; }
+  if (fresh && (ro || resume)) { console.error("--fresh only applies to a new write run"); return 2; }
+  if (argv.includes("--fresh") && !fresh) { console.error("--fresh needs a reason"); return 2; }
+  for (const [f, val] of [["t", t], ["d", d], ["o", o]]) if (!val) { console.error(`${"missing"} -${f}`); return 2; }
   // No default agent: an empty $(orq pick ...) means no candidate, and must not start anything.
-  if (!a) { console.error(m("missing -a (if it came from orq pick, it found no candidate): nothing started", "faltou -a (se veio do orq pick, ele não achou candidato): nada foi iniciado")); return 2; }
+  if (!a) { console.error("missing -a (if it came from orq pick, it found no candidate): nothing started"); return 2; }
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
   if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
@@ -162,26 +168,24 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     const conf = modelFor(((cfg.agents ?? {}) as Record<string, Obj>)[a] ?? {}, runRole, level || "default");
     if (conf?.[0]) { model = conf[0]; effort ||= conf[1] ?? ""; }
   }
-  if (!ro && def.write === false) { console.error(m(`${a} only runs read only (-r)`, `o ${a} só roda em modo leitura (-r)`)); return 2; }
+  if (!ro && def.write === false) { console.error(`${a} only runs read only (-r)`); return 2; }
   if (net && !canNet(def)) {
-    console.error(m(`--net: ${a} has no network and no way to turn it on (agents.${a}.net): pick another agent (orq pick ... --net). Nothing started.`,
-      `--net: ${a} não tem rede nem como ligá-la (agents.${a}.net): escolha outro agente (orq pick ... --net). Nada foi iniciado.`));
+    console.error(`--net: ${a} has no network and no way to turn it on (agents.${a}.net): pick another agent (orq pick ... --net). Nothing started.`);
     return 2;
   }
   const badModel = unknownModel(a, def, model);
   if (badModel) { console.error(badModel); return 2; }
-  if (acc && !def.accounts) { console.error(m(`-c only applies to agents with Claude accounts (claude)`, `-c só vale para agentes com contas Claude (claude)`)); return 2; }
+  if (acc && !def.accounts) { console.error(`-c only applies to agents with Claude accounts (claude)`); return 2; }
   const mach = (cfg.machine ?? {}) as Obj;
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const host = detectHost(cfg);
   // Screen by default (machine.tui, HERDR_AGENT_TUI=1) only where it can be: a terminal host and an agent with a screen.
   if (!tui && (process.env.HERDR_AGENT_TUI === "1" || mach.tui === true) && host !== "plain" && def.tui && (!resume || def.tui_resume)) tui = true;
-  if (tui && !def.tui) { console.error(m(`-T: ${a} has no screen mode (agents.${a}.tui)`, `-T: ${a} não tem modo tela (agents.${a}.tui)`)); return 2; }
-  if (resume && !tui && !def.resume) { console.error(m(`${a} has no resume template (agents.${a}.resume)`, `${a} não tem template de resume (agents.${a}.resume)`)); return 2; }
-  if (tui && resume && !def.tui_resume) { console.error(m(`-T -R: ${a} has no tui_resume template`, `-T -R: ${a} não tem template tui_resume`)); return 2; }
+  if (tui && !def.tui) { console.error(`-T: ${a} has no screen mode (agents.${a}.tui)`); return 2; }
+  if (resume && !tui && !def.resume) { console.error(`${a} has no resume template (agents.${a}.resume)`); return 2; }
+  if (tui && resume && !def.tui_resume) { console.error(`-T -R: ${a} has no tui_resume template`); return 2; }
   if (tui && host === "plain") {
-    console.error(m("-T shows the agent's own screen: it needs herdr or tmux (run inside one, or set ORQ_TERMINAL)",
-      "-T mostra a tela do próprio agente: precisa do herdr ou do tmux (rode dentro de um, ou defina ORQ_TERMINAL)"));
+    console.error("-T shows the agent's own screen: it needs herdr or tmux (run inside one, or set ORQ_TERMINAL)");
     return 2;
   }
   const repo = resolve(d), O = resolve(o);
@@ -190,8 +194,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   // The check runs under an exclusive claim on the prefix, so two dispatches racing on it can't both pass.
   held.prefix = O; held.claim = claimPrefix(O);
   if (!held.claim) {
-    console.error(m(`${basename(O)} is being started by another orq agent right now: wait for it (orq wait ${O}) or use another prefix. Nothing started.`,
-      `${basename(O)} está sendo iniciado por outro orq agent agora: espere (orq wait ${O}) ou use outro prefixo. Nada foi iniciado.`));
+    console.error(`${basename(O)} is being started by another orq agent right now: wait for it (orq wait ${O}) or use another prefix. Nothing started.`);
     return 3;
   }
   let open = "", pid = 0;
@@ -199,30 +202,26 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   try { pid = Number(readFileSync(`${O}.pid`, "utf8")); } catch { /* none or ended */ }
   const typed = tui && resume && alive(pid) && screenOpen(open);
   if (!typed && runLive(O, pid)) {
-    console.error(m(`${basename(O)} still has a live run (${pid ? `pid ${pid}` : "unit active"}): wait for it (orq wait ${O}) or stop it, or use another prefix. Nothing started.`,
-      `${basename(O)} ainda tem uma execução viva (${pid ? `pid ${pid}` : "unit ativa"}): espere (orq wait ${O}) ou pare, ou use outro prefixo. Nada foi iniciado.`));
+    console.error(`${basename(O)} still has a live run (${pid ? `pid ${pid}` : "unit active"}): wait for it (orq wait ${O}) or stop it, or use another prefix. Nothing started.`);
     return 3;
   }
   if (!ro && !resume && !fresh) {
     const previous = finishedWriteForWorktree(cfg._workspace as string | undefined, repo, O);
     if (previous) {
-      console.error(m(`${basename(O)} was refused: this worktree already has finished write session ${previous}. Resume it with -R ${previous}, or start a new front with --fresh "<reason>". Nothing started.`,
-        `${basename(O)} foi recusado: esta worktree já tem a sessão de escrita concluída ${previous}. Continue com -R ${previous} ou inicie uma nova frente com --fresh "<motivo>". Nada foi iniciado.`));
+      console.error(`${basename(O)} was refused: this worktree already has finished write session ${previous}. Resume it with -R ${previous}, or start a new front with --fresh "<reason>". Nothing started.`);
       return 2;
     }
   }
   const sibling = !resume ? liveSiblingReview(O) : undefined;
   if (sibling) {
-    console.error(m(`${sibling} is still reviewing the same repo: wait for it (orq wait ${join(dirname(O), sibling)}) or stop it before starting ${basename(O)}. Nothing started.`,
-      `${sibling} ainda está revisando o mesmo repo: espere (orq wait ${join(dirname(O), sibling)}) ou pare antes de iniciar ${basename(O)}. Nada foi iniciado.`));
+    console.error(`${sibling} is still reviewing the same repo: wait for it (orq wait ${join(dirname(O), sibling)}) or stop it before starting ${basename(O)}. Nothing started.`);
     return 3;
   }
   if (tui && resume && !typed) {
     const holder = await waitForSessionHolder(O, resume, closeAfter);
     if (holder) {
       const other = basename(holder.prefix);
-      console.error(m(`session ${resume} is still open on ${other}: wait for it with orq wait ${holder.prefix}, then retry, or follow up on that prefix with -o ${holder.prefix}. Nothing started.`,
-        `a sessão ${resume} ainda está aberta em ${other}: espere com orq wait ${holder.prefix} e tente de novo, ou continue nesse prefixo com -o ${holder.prefix}. Nada foi iniciado.`));
+      console.error(`session ${resume} is still open on ${other}: wait for it with orq wait ${holder.prefix}, then retry, or follow up on that prefix with -o ${holder.prefix}. Nothing started.`);
       return 3;
     }
   }
@@ -249,29 +248,24 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     try { n = Number(readFileSync(cf, "utf8")) || 0; } catch { /* first follow-up */ }
     if (n >= max && !force) {
       console.error(auto
-        ? m(`round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Run \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": no need to ask): follow its RECOMMENDATION (continue, refix, change-reviewer → repeat with -F).`,
-          `limite de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds = ${max}). Rode \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": sem consultar o usuário): siga a RECOMMENDATION (continue, refix, change-reviewer → repita com -F).`)
-        : m(`round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Stop and tell the user; with their OK, run \`orq rounds <ID> --diagnose\`, then repeat with -F.`,
-          `limite de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds = ${max}). Pare e avise o usuário; com o OK dele, rode \`orq rounds <ID> --diagnose\` e repita com -F.`));
+        ? `round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Run \`orq rounds <ID> --diagnose\` (policy.on_max_rounds = "diagnose": no need to ask): follow its RECOMMENDATION (continue, refix, change-reviewer → repeat with -F).`
+        : `round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds = ${max}). Stop and tell the user; with their OK, run \`orq rounds <ID> --diagnose\`, then repeat with -F.`);
       return 4;
     }
     if (auto && n >= hard && force === 1) {
-      console.error(m(`hard round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds_hard = ${hard}). Stop and tell the user; only they can go past it (-F -F).`,
-        `limite rígido de rodadas: a sessão ${resume} já teve ${n} follow-up(s) (policy.max_rounds_hard = ${hard}). Pare e avise o usuário; só ele pode passar disso (-F -F).`));
+      console.error(`hard round limit: session ${resume} already had ${n} follow-up(s) (policy.max_rounds_hard = ${hard}). Stop and tell the user; only they can go past it (-F -F).`);
       return 4;
     }
     // -F past the limit also needs the watchdog's diagnosis of this round count (-F -F skips it: the user's own call).
     if (n >= max && force === 1 && basename(dirname(dirname(O))) === ".orquestra") {
       const g = gateFor(dirname(O)), id = basename(dirname(O));
       if (g.verdict !== "ok") {
-        console.error(m(`no current diagnosis: ${g.verdict === "stale" ? `diagnosis-${g.rounds}.md is older than the latest fix/review` : `diagnosis-${g.rounds}.md does not exist`}. Run \`orq rounds ${id} --diagnose\` first, read it, and ask the user. -F -F skips this check.`,
-          `sem diagnóstico atual: ${g.verdict === "stale" ? `diagnosis-${g.rounds}.md é mais antigo que o último fix/revisão` : `diagnosis-${g.rounds}.md não existe`}. Rode \`orq rounds ${id} --diagnose\` antes, leia e consulte o usuário. -F -F pula esta checagem.`));
+        console.error(`no current diagnosis: ${g.verdict === "stale" ? `diagnosis-${g.rounds}.md is older than the latest fix/review` : `diagnosis-${g.rounds}.md does not exist`}. Run \`orq rounds ${id} --diagnose\` first, read it, and ask the user. -F -F skips this check.`);
         return 4;
       }
       const rec = recommendationOf(dirname(O), g.rounds);
       if (auto && !AUTO_GO.includes(rec ?? "")) {
-        console.error(m(`diagnosis-${g.rounds}.md recommends ${rec ?? "nothing"}: no fix round on your own (policy.on_max_rounds = "diagnose" goes on alone only on ${AUTO_GO.join(", ")}). Follow the recommendation or tell the user; -F -F only if the user says so.`,
-          `diagnosis-${g.rounds}.md recomenda ${rec ?? "nada"}: nada de rodada de fix por conta própria (policy.on_max_rounds = "diagnose" só segue sozinho com ${AUTO_GO.join(", ")}). Siga a recomendação ou avise o usuário; -F -F só se o usuário mandar.`));
+        console.error(`diagnosis-${g.rounds}.md recommends ${rec ?? "nothing"}: no fix round on your own (policy.on_max_rounds = "diagnose" goes on alone only on ${AUTO_GO.join(", ")}). Follow the recommendation or tell the user; -F -F only if the user says so.`);
         return 4;
       }
     }
@@ -279,8 +273,21 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     countRound = () => { logRound(); writeFileSync(cf, String(n + 1)); };
   }
   let P = resolve(prompt);
-  if (!existsSync(repo)) { console.error(m(`no folder ${repo}`, `pasta ${repo} não existe`)); return 2; }
-  if (!existsSync(P)) { console.error(m(`no prompt file ${P}`, `arquivo de prompt ${P} não existe`)); return 2; }
+  if (!existsSync(repo)) { console.error(`no folder ${repo}`); return 2; }
+  if (!existsSync(P)) { console.error(`no prompt file ${P}`); return 2; }
+  // A write run into a worktree whose linked node_modules doesn't match its own lockfile would silently run
+  // with the wrong dependencies; a read-only review never writes, so it's never at risk.
+  if (!ro) {
+    const mismatch = depsMismatch(repo);
+    if (mismatch && depsMismatchMode === "install") {
+      console.log(`[orq agent] ${mismatch.file}: ${"installing dependencies locally in"} ${basename(repo)} (--deps-mismatch install)...`);
+      const { cmd, status } = installLocalDeps(repo);
+      if (status !== 0) { console.error(`${cmd.join(" ")}: exit ${status}`); return 1; }
+    } else if (mismatch && depsMismatchMode !== "ignore") {
+      console.error(mismatch.message);
+      return 3;
+    }
+  }
   mkdirSync(dirname(O), { recursive: true });
   const budget = budgetFor((cfg.policy ?? {}) as Obj, ro ? "review" : "impl", level || undefined);
   if (resume && budget) for (const w of followUpWarnings(O, P, resume, budget)) console.error(`[orq agent] ${w}`);
@@ -293,12 +300,10 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (base && !baseCommit(def) && isCommitBase(repo, base)) {
     const branch = baseBranch?.replace(/^origin\//, "") || git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD")?.replace(/^origin\//, "");
     if (!branch) {
-      console.error(m(`${a} can't review -b ${base} (a commit) and no branch base is known: pass --base-branch <branch>`,
-        `${a} não revisa -b ${base} (um commit) e a base da branch é desconhecida: informe --base-branch <branch>`));
+      console.error(`${a} can't review -b ${base} (a commit) and no branch base is known: pass --base-branch <branch>`);
       return 2;
     }
-    scopeNote = m(`${a} can't review a commit base (agents.${a}.base_commit = false): reviewing against origin/${branch} instead. The review covers the whole branch, not just the round delta.`,
-      `${a} não revisa uma base que é commit (agents.${a}.base_commit = false): revisando contra origin/${branch}. A revisão cobre a branch inteira, não só o delta da rodada.`);
+    scopeNote = `${a} can't review a commit base (agents.${a}.base_commit = false): reviewing against origin/${branch} instead. The review covers the whole branch, not just the round delta.`;
     console.log(`[orq agent] ${scopeNote}`);
     base = branch;
   }
@@ -306,7 +311,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     const head = reviewHead ?? "HEAD";
     const range = isCommitBase(repo, base) ? `${base}..${head}` : `origin/${base}...${head}`;
     const r = spawnSync("git", ["-C", repo, "diff", range], { encoding: "utf8", maxBuffer: 1 << 30 });
-    if (r.status !== 0) { console.error(m(`could not build the diff ${range}`, `não consegui gerar o diff ${range}`)); return 2; }
+    if (r.status !== 0) { console.error(`could not build the diff ${range}`); return 2; }
     writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
   }
   const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net);
@@ -315,6 +320,20 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     let text = readFileSync(P, "utf8") + note;
     for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
     writeFileSync(`${O}.prompt.md`, text); P = `${O}.prompt.md`;
+  }
+  if (tui && a === "claude" && acc && resume) {
+    const requestedSession = resume as string;
+    const accounts = claudeAccounts(), target = accounts.find((candidate) => candidate.name === acc);
+    const hasSession = (configDir: string) => { const transcript = claudeTranscript(configDir, requestedSession); return Boolean(transcript && existsSync(transcript)); };
+    const source = target && !hasSession(target.dir) ? accounts.find((candidate) => candidate.name !== acc && hasSession(candidate.dir)) : undefined;
+    if (source && freshScreenResume(tui, source.name, acc)) {
+      const old = resume;
+      resume = "";
+      const workspace = cfg._workspace as string | undefined;
+      const context = workspace ? join(resolve(workspace), ".orquestra", basename(dirname(O))) : resolve(dirname(O));
+      writeFileSync(P, `${readFileSync(P, "utf8")}\n\nThe requested session ${old} belongs to Claude account ${source.name}, so this is a fresh session on account ${acc}. Continue the work from ${context}; inspect its current files and status first.\n`);
+      console.log(`[orq agent] session ${old} belongs to account ${source.name}; starting a fresh screen session on ${acc} from ${context}`);
+    }
   }
   // -T -R with the screen still open: the follow-up is typed into it (its runner, and .pid, carry on). Open = the agent
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
@@ -326,7 +345,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     releaseClaim(O, held.claim.token);
-    console.log(`[orq agent] ${t} → ${open} ${m("(follow-up typed into the open screen)", "(follow-up digitado na tela aberta)")}`);
+    console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
   for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
@@ -370,7 +389,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     hook_cmd: hook.map(shq).join(" "), hook_json: JSON.stringify(hook),
     hook_settings: JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: hook.map(shq).join(" ") }] }] } }),
   };
-  vars.mode = expandTemplate((ro ? def.readonly : def.write) || "", vars);
+  const agentMode = modeFor(ro, tui, a, def.readonly || "", typeof def.write === "string" ? def.write : "");
+  vars.mode = expandTemplate(agentMode, vars);
   vars.net = net && def.net ? expandTemplate(def.net, vars) : [];
   const cmd = expandTemplate(tpl, vars);
   for (const [placeholder, args] of [["__ORQ_CODEX_MCP__", mcpOverrides.codex], ["__ORQ_COPILOT_MCP__", mcpOverrides.copilot]] as const) {
@@ -382,8 +402,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.
   const tooBig = argvTooBig(cmd);
   if (tooBig) {
-    console.error(m(`prompt too big for ${a}: ${tooBig}. Attach less with -i (e.g. only the round's diff; the agent can run git diff itself) or use an agent that reads the prompt from stdin or a file. Nothing started.`,
-      `prompt grande demais para ${a}: ${tooBig}. Anexe menos com -i (ex.: só o diff da rodada; o agente pode rodar git diff) ou use um agente que lê o prompt por stdin ou arquivo. Nada foi iniciado.`));
+    console.error(`prompt too big for ${a}: ${tooBig}. Attach less with -i (e.g. only the round's diff; the agent can run git diff itself) or use an agent that reads the prompt from stdin or a file. Nothing started.`);
     return 2;
   }
   const env: Record<string, string> = {};
@@ -391,17 +410,21 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   for (const [k, val] of Object.entries(def.env ?? {})) env[k] = expandString(String(val), vars);
   if (acc) {
     const ac = claudeAccounts().find((x) => x.name === acc);
-    if (!ac) { console.error(m(`account '${acc}' does not exist`, `a conta '${acc}' não existe`)); return 2; }
+    if (!ac) { console.error(`account '${acc}' does not exist`); return 2; }
     env.CLAUDE_CONFIG_DIR = ac.dir;
-    // -R on another account (e.g. after a quota stop): bring the session over, or Claude won't find it.
-    if (resume) {
+    // Headless Claude can carry a session between accounts; interactive Claude starts fresh above.
+    if (resume && !tui) {
       const from = carrySession(claudeAccounts(), acc, resume);
-      if (from) console.log(m(`[orq agent] session ${resume} copied from account ${from} to ${acc}`, `[orq agent] sessão ${resume} copiada da conta ${from} para ${acc}`));
+      if (from) console.log(`[orq agent] session ${resume} copied from account ${from} to ${acc}`);
     }
     // Stop the run once the account reaches the pick limits (policy.quota_guard = false turns it off); the same
     // headroom orq pick used to choose this account (agents.<a>.headroom, else the conductor's own, scoped to it).
     if (getPath(cfg, "policy.quota_guard") !== false)
       quotaGuard = guardFor(ac, limitsFor((cfg.policy ?? {}) as Obj, "high"), headroomFor(cfg, a, acc));
+  }
+  if (tui && a === "claude") {
+    const configDir = env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+    seedClaudeTrust(configDir, ownedClaudePaths(cfg._workspace as string | undefined, repo));
   }
   const unit = `herdr-agent-${Math.floor(Date.now() / 1000)}-${process.pid}`; // herdr-board lists herdr-agent-* scopes
   const prior = inheritedRetry();
@@ -473,18 +496,15 @@ export function followUpWarnings(O: string, P: string, session: string, b: Budge
   // Below the hard limit -R stays right (the cache keeps the re-send cheap); at it the resumed run would stop on budget.
   const [soft, hard] = b.context;
   if (ctx !== undefined && hard > 0 && ctx >= hard)
-    out.push(m(`session ${session} re-sends ~${kfmt(ctx)} tokens of context, at policy.budget.context hard ${kfmt(hard)}: start a fresh agent instead (same pick, --fresh "context", the fix file plus a summary of the work so far)`,
-      `a sessão ${session} reenvia ~${kfmt(ctx)} tokens de contexto, no limite hard de policy.budget.context (${kfmt(hard)}): inicie um agente novo (mesmo pick, --fresh "context", o arquivo de correção mais um resumo do trabalho até aqui)`));
+    out.push(`session ${session} re-sends ~${kfmt(ctx)} tokens of context, at policy.budget.context hard ${kfmt(hard)}: start a fresh agent instead (same pick, --fresh "context", the fix file plus a summary of the work so far)`);
   else if (ctx !== undefined && soft > 0 && ctx >= soft)
-    out.push(m(`session ${session} re-sends ~${kfmt(ctx)} tokens of context (policy.budget.context soft ${kfmt(soft)}); keep -R, a fresh agent only at the hard limit ${kfmt(hard)}`,
-      `a sessão ${session} reenvia ~${kfmt(ctx)} tokens de contexto (soft de policy.budget.context ${kfmt(soft)}); siga com -R, agente novo só no limite hard ${kfmt(hard)}`));
+    out.push(`session ${session} re-sends ~${kfmt(ctx)} tokens of context (policy.budget.context soft ${kfmt(soft)}); keep -R, a fresh agent only at the hard limit ${kfmt(hard)}`);
   if (b.scope_new_files > 0) {
     let earlier = "";
     try { earlier = readFileSync((JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job).prompt, "utf8"); } catch { /* first run on the prefix */ }
     const wide = newScope(readFileSync(P, "utf8"), earlier, Object.keys(prev?.edits ?? {}));
     if (wide.length >= b.scope_new_files)
-      out.push(m(`the follow-up names ${wide.length} files the run never touched (${wide.slice(0, 5).join(", ")}${wide.length > 5 ? ", ..." : ""}): a separate agent may fit better than continuing this session`,
-        `o follow-up cita ${wide.length} arquivos que a execução nunca tocou (${wide.slice(0, 5).join(", ")}${wide.length > 5 ? ", ..." : ""}): um agente separado pode ser melhor que continuar esta sessão`));
+      out.push(`the follow-up names ${wide.length} files the run never touched (${wide.slice(0, 5).join(", ")}${wide.length > 5 ? ", ..." : ""}): a separate agent may fit better than continuing this session`);
   }
   return out;
 }
@@ -688,7 +708,7 @@ function turn(file: string, kind: string, rest: string[]): number {
       if (outcome === "failed") {
         const err = (rest[3] || "unknown error").replace(/\s+/g, " ").trim().slice(0, 300);
         if (resumeFailed(j, err)) return 0;
-        answer = `${answer}${answer ? "\n\n" : ""}[orq] ${m(`OpenCode stopped with an error before finishing: ${err}`, `O OpenCode parou com um erro antes de terminar: ${err}`)}\n`;
+        answer = `${answer}${answer ? "\n\n" : ""}[orq] ${`OpenCode stopped with an error before finishing: ${err}`}\n`;
       }
     } else { sid = rest[0]; answer = readFileSync(0, "utf8"); }
     writeFileSync(`${O}.out.md`, answer);
@@ -730,8 +750,7 @@ function resumeFailed(j: Job, err: string): boolean {
   try { typeInto(pane, `Your run stopped because of an internal error in the tool (${err}), not because of anything you did. Continue the task from where you stopped and end with your complete final answer.`); }
   catch { return false; }
   appendFileSync(`${O}.resumes`, `${new Date().toISOString()} ${err}\n`);
-  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${m(`${j.agent} failed by itself (${err}); resumed its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`,
-    `${j.agent} falhou sozinho (${err}); sessão retomada na tela (${n + 1}/${AGENT_ERROR_RESUMES}), continue esperando`)}`);
+  if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${`${j.agent} failed by itself (${err}); resumed its session in the screen (${n + 1}/${AGENT_ERROR_RESUMES}), keep waiting`}`);
   return true;
 }
 
@@ -886,8 +905,7 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
  *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. */
 function noHook(j: Job, pane: string): void {
   const O = j.prefix;
-  writeFileSync(`${O}.out.md`, `${m("The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:",
-    "O hook de fim de turno do agente não disparou; o turno parece terminado (a tela ficou quieta). Provisório: se o hook disparar depois, uma linha de conclusão final substitui esta. Últimas linhas da tela:")}\n\n${readPane(pane, 80) ?? ""}`);
+  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
   writeAtomic(`${O}.done`, `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`);
 }
@@ -925,15 +943,14 @@ export function argvTooBig(argv: string[], platform = process.platform, ext = re
   if (platform === "win32") {
     const n = argv.reduce((s, a) => s + a.length + 3, 0);
     if (/\.(cmd|bat)$/i.test(ext ?? "")) return n > 8_191
-      ? m(`the command line is ${n} characters (${argv[0]} is a .cmd/.bat shim, run through cmd.exe, which takes only ~8191)`,
-          `a linha de comando tem ${n} caracteres (${argv[0]} é um shim .cmd/.bat, executado via cmd.exe, que aceita só ~8191)`)
+      ? `the command line is ${n} characters (${argv[0]} is a .cmd/.bat shim, run through cmd.exe, which takes only ~8191)`
       : undefined;
-    return n > 32_000 ? m(`the command line is ${kb(n)} (Windows takes ~32 KB)`, `a linha de comando tem ${kb(n)} (o Windows aceita ~32 KB)`) : undefined;
+    return n > 32_000 ? `the command line is ${kb(n)} (Windows takes ~32 KB)` : undefined;
   }
   const big = Math.max(0, ...argv.map((a) => Buffer.byteLength(a)));
-  if (platform === "linux" && big >= 128 * 1024) return m(`one argument is ${kb(big)} (Linux takes 128 KB per argument)`, `um argumento tem ${kb(big)} (o Linux aceita 128 KB por argumento)`);
+  if (platform === "linux" && big >= 128 * 1024) return `one argument is ${kb(big)} (Linux takes 128 KB per argument)`;
   const total = argv.reduce((s, a) => s + Buffer.byteLength(a) + 1, 0);
-  return total > 1_000_000 ? m(`the command line is ${kb(total)} (over ~1 MB)`, `a linha de comando tem ${kb(total)} (acima de ~1 MB)`) : undefined;
+  return total > 1_000_000 ? `the command line is ${kb(total)} (over ~1 MB)` : undefined;
 }
 
 /** Commits everything in `dir` for an agent that can't; returns the line for its answer. */
@@ -947,10 +964,10 @@ function orqCommit(dir: string, msg: string): string {
 const GUARD_MS = () => Math.max(30, Number(process.env.ORQ_QUOTA_GUARD_S ?? 180)) * 1000;
 
 /** Why orq stopped a run: the account's quota (quota guard) or the run's own budget or a loop (run guard). */
-interface Stop { reason: "quota" | "budget" | "loop"; why: string }
+interface Stop { reason: "quota" | "budget" | "loop"; why: string; fields?: [string, string | number][] }
 
 /** Answer and .done of a run orq stopped: the work stays in the worktree and the session, and the answer says how to go on. */
-function guardStopped(j: Job, s: Stop, meter?: Meter): void {
+export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const O = j.prefix, g = j.quotaGuard;
   const sid = existsSync(`${O}.id`) ? readFileSync(`${O}.id`, "utf8").trim() : j.session ?? "";
   const kept = `The work so far stays in the worktree${sid ? ` and in session ${sid}` : ""}.`;
@@ -962,8 +979,11 @@ function guardStopped(j: Job, s: Stop, meter?: Meter): void {
       `instructions with -R usually repeats the same loop. Limits: [policy.budget] (see ${O}.guard).\n`;
   writeFileSync(`${O}.out.md`, text);
   const acct = s.reason === "quota" && g ? ` account=${g.account}` : "";
-  writeAtomic(`${O}.done`, `status=fail rc=3 reason=${s.reason}${acct}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=3 reason=${s.reason}${acct} answer: ${O}.out.md`);
+  const loopFields = (s.fields ?? []).map(([k, v]) => ` ${doneField(k, v)}`).join("");
+  const dirty = s.reason === "loop" ? ` dirty=${existsSync(j.dir) && git(j.dir, "status", "--porcelain") ? "yes" : "no"}` : "";
+  const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
+  writeAtomic(`${O}.done`, `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
+  if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`));
 }
 
 const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 1000;
@@ -1070,8 +1090,8 @@ function retryReview(j: Job, done: string): string | undefined {
   if (stem) writeFileSync(`${join(dirname(O), stem)}.pick`, `${next}\n`);
   if (j.parent) {
     const why = done.replace(/(?:^|\s)(?:at|agent)=\S+/g, "").trim();
-    notify(j.parent, `[HERDR-AGENT RETRY] ${j.title} ${j.agent} ${readableDeniedField(why)} → ${m("retrying with", "refazendo com")} ${next} `
-      + m(`on the same prefix (keep waiting for it; failed try: ${T}.out.md)`, `no mesmo prefixo (continue esperando por ele; tentativa que falhou: ${T}.out.md)`));
+    notify(j.parent, `[HERDR-AGENT RETRY] ${j.title} ${j.agent} ${readableDeniedField(why)} → ${"retrying with"} ${next} `
+      + `on the same prefix (keep waiting for it; failed try: ${T}.out.md)`);
   }
   return next;
 }
@@ -1099,7 +1119,7 @@ async function runJob(file: string): Promise<number> {
       try { symlinkSync(realpathSync(join(j.repo, "node_modules")), join(j.dir, "node_modules"), process.platform === "win32" ? "junction" : "dir"); } catch { /* none */ }
     }
     if (j.orqFetches && spawnSync("git", ["-C", j.dir, "fetch", "-q", "origin"], { stdio: "inherit" }).status !== 0)
-      console.error(m("[orq agent] git fetch origin failed; the agent sees the local origin/* refs", "[orq agent] git fetch origin falhou; o agente vê as refs origin/* locais"));
+      console.error("[orq agent] git fetch origin failed; the agent sees the local origin/* refs");
     discardMovedReview(j);
     if (j.promptInDir) {
       copyFileSync(j.prompt, join(j.dir, PF));
@@ -1169,12 +1189,12 @@ async function runJob(file: string): Promise<number> {
           child = c.pid;
           run = watchRun(j, mt, (x) => { meterState = x; state(); }, (s) => {
             stopped ??= s;
-            console.log(m(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`, `[orq agent] ${s.reason}: ${s.why}: parando o agente`));
+            console.log(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`);
             if (child) killTree(child, false);
           });
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
-            console.log(m(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent`, `[orq agent] conta ${j.quotaGuard!.account} no limite (${why}): parando o agente`));
+            console.log(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent`);
             blockAccount(j.quotaGuard!.account, why);
             if (child) killTree(child, false);
           }, GUARD_MS());
@@ -1209,16 +1229,16 @@ async function runJob(file: string): Promise<number> {
               } else if (decision === "fail") {
                 notStartedClosed = true;
                 const at = new Date().toISOString();
-                writeFileSync(`${O}.out.md`, m("The prompt did not start before the configured TUI idle timeout.", "O prompt não começou antes do limite de inatividade configurado para a TUI."));
+                writeFileSync(`${O}.out.md`, "The prompt did not start before the configured TUI idle timeout.");
                 writeAtomic(`${O}.done`, `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`);
                 if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`);
-                console.log(m("[orq agent] prompt did not start before the TUI idle timeout; stopping it", "[orq agent] o prompt não começou antes do limite de inatividade da TUI; parando"));
+                console.log("[orq agent] prompt did not start before the TUI idle timeout; stopping it");
                 if (child) killTree(child, false);
                 return;
               }
             }
             if (idleExpired(`${O}.done`, idleMs, now, w?.busyAt)) {
-              console.log(m(`[orq agent] no follow-up for ${j.idleCloseMin} min: closing the finished agent`, `[orq agent] sem follow-up há ${j.idleCloseMin} min: fechando o agente que terminou`));
+              console.log(`[orq agent] no follow-up for ${j.idleCloseMin} min: closing the finished agent`);
               idleClosed = true;
               if (child) killTree(child, false);
               return;
@@ -1236,7 +1256,7 @@ async function runJob(file: string): Promise<number> {
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
     state({ status: st, rc, end: new Date().toISOString(), ...(reason ? { reason } : {}) });
-    console.log(`\n[${j.agent} (TUI) ${m("exited", "encerrado")}] ${m("answer", "resposta")}: ${O}.out.md`);
+    console.log(`\n[${j.agent} (TUI) ${"exited"}] ${"answer"}: ${O}.out.md`);
     if (!j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
     return 0;
   }
@@ -1282,7 +1302,7 @@ async function runJob(file: string): Promise<number> {
           // OpenCode sometimes doesn't exit after its final event (helpers hold the pipe): stop it after 30 s of quiet.
           if (fmt.idle) watch = setInterval(() => {
             if (!fmt.idle!(lastLine) || Date.now() - lastAt < 30_000) return;
-            console.log(m("[orq agent] the agent finished but did not exit; stopping it", "[orq agent] o agente terminou mas não encerrou; parando"));
+            console.log("[orq agent] the agent finished but did not exit; stopping it");
             clearInterval(watch);
             if (kmode === "kernel") spawnSync("systemctl", ["--user", "stop", `${j.unit}.scope`], { stdio: "ignore" });
             else if (c.pid) killTree(c.pid);
@@ -1316,7 +1336,7 @@ async function runJob(file: string): Promise<number> {
     if (res.exhausted.secs !== undefined) {
       const at = Date.now() + res.exhausted.secs * 1000;
       if (model) learnExhausted("antigravity", model, res.exhausted.secs, agyToken()?.acct);
-      until = ` ${m("until", "até")} ${humanReset(Math.floor(at / 1000))} (${new Date(at).toISOString()})`;
+      until = ` ${"until"} ${humanReset(Math.floor(at / 1000))} (${new Date(at).toISOString()})`;
     }
     res.answer = `quota exhausted: ${model ?? j.agent}${until}\n\n${res.exhausted.message}\n`;
     res.rc = res.rc || 3;
@@ -1358,7 +1378,7 @@ async function runJob(file: string): Promise<number> {
   const next = st === "fail" && j.retry && j.retry.left > 0 ? retryReview(j, done) : undefined;
   if (next) {
     state({ status: st, rc, end: new Date().toISOString(), reason: "retried" });
-    console.log(`\n[${j.agent} ${m("finished", "terminou")}: exit ${rc} status=${st}] ${m("retrying with", "refazendo com")} ${next}`);
+    console.log(`\n[${j.agent} ${"finished"}: exit ${rc} status=${st}] ${"retrying with"} ${next}`);
     if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
     return 0;
   }
@@ -1366,7 +1386,7 @@ async function runJob(file: string): Promise<number> {
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`));
-  console.log(`\n[${j.agent} ${m("finished", "terminou")}: exit ${rc} status=${st}] ${m("answer", "resposta")}: ${O}.out.md`);
+  console.log(`\n[${j.agent} ${"finished"}: exit ${rc} status=${st}] ${"answer"}: ${O}.out.md`);
   if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
   return 0;
 }

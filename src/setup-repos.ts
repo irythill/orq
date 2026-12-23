@@ -65,6 +65,21 @@ export function appendMissingRepos(contents: string, repos: WorkspaceRepo[]): { 
   return { contents: added.length ? out : contents, added };
 }
 
+/** Like {@link appendMissingRepos}, but when a legacy file has no repository table at all, adds a new
+ *  "## Repositories" section with one instead of leaving the detected repos out. */
+export function appendRepoSection(contents: string, repos: WorkspaceRepo[]): { contents: string; added: string[] } {
+  if (!repos.length) return { contents, added: [] };
+  const withTable = appendMissingRepos(contents, repos);
+  if (withTable.added.length || /^\| Folder \| What it is \| Stack \/ PM \| Group \| Base \| Verification \| Checklist \|\s*$/m.test(contents)) {
+    return withTable;
+  }
+  const out = withLf(contents, (lf) => {
+    const sep = lf.endsWith("\n") ? "" : "\n";
+    return `${lf}${sep}\n## Repositories\n\n${TABLE_HEAD}\n${repos.map(repoRow).join("\n")}\n`;
+  });
+  return { contents: out, added: repos.map((r) => r.folder) };
+}
+
 function appendLf(contents: string, repos: WorkspaceRepo[]): { contents: string; added: string[] } {
   const header = /^\| Folder \| What it is \| Stack \/ PM \| Group \| Base \| Verification \| Checklist \|\s*$/m;
   const match = header.exec(contents);

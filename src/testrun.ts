@@ -13,7 +13,6 @@ import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { m } from "./i18n.js";
 import { acquire, release } from "./lock.js";
 import { handoffFile, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
@@ -53,6 +52,18 @@ export const PRESETS: Record<string, Omit<TestCmd, "name">> = {
     all: "pytest -o junit_family=xunit1 --junitxml={report}" },
   go: { ext: /\.go$/, what: "Go", all: "gotestsum --junitfile {report} -- ./..." },
 };
+
+/** Whether a changed path is conventionally a test file for the selected runner. */
+export function isTestFile(tc: TestCmd, file: string): boolean {
+  const path = file.replace(/\\/g, "/");
+  const name = path.slice(path.lastIndexOf("/") + 1);
+  const python = /^(?:test_.*|.*_test)\.py$/i.test(name);
+  const go = /_test\.go$/i.test(name);
+  if (tc.name === "pytest") return python;
+  if (tc.name === "go") return go;
+  const js = JS_EXT.test(name) && /(?:[._]test|\.spec)\.[^.]+$/i.test(name);
+  return tc.ext.test(file) && (js || (tc.name === "custom" && (python || go)));
+}
 
 /** The runner in a package.json "test" script (vitest first, as herdr-verify did). */
 export function detect(dir: string): { preset?: string; script: string; wholeSuite?: boolean } {
@@ -101,25 +112,24 @@ export function testCommand(cfg: Obj, repo: string, dir: string): TestCmd | stri
     const { preset, script, wholeSuite } = detect(dir);
     if (wholeSuite) return { name: "custom", all: "npm test", ext: JS_EXT, what: "JS/TS" };
     return preset ? { name: preset, ...PRESETS[preset] }
-      : m(`unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`,
-        `runner não suportado: '${script}' — defina repos.${repo}.test na config do workspace (um preset: ${Object.keys(PRESETS).join(", ")}; ou um comando com {report})`);
+      : `unsupported runner: '${script}' — set repos.${repo}.test in the workspace config (a preset: ${Object.keys(PRESETS).join(", ")}; or a command with {report})`;
   }
   if (typeof conf === "string") {
     if (PRESETS[conf]) return { name: conf, ...PRESETS[conf] };
-    if (!conf.trim()) return bad(m("empty", "vazio"));
+    if (!conf.trim()) return bad("empty");
     return { name: "custom", all: conf, files: conf.includes("{files}") ? conf : undefined, ext: /./, what: "" };
   }
-  if (typeof conf !== "object" || conf === null || Array.isArray(conf)) return bad(m("a preset, a command or a table", "um preset, um comando ou uma tabela"));
+  if (typeof conf !== "object" || conf === null || Array.isArray(conf)) return bad("a preset, a command or a table");
   const t = conf as Obj, str = (k: string) => (typeof t[k] === "string" && t[k] ? String(t[k]) : undefined);
   const preset = str("preset");
-  if (preset && !PRESETS[preset]) return bad(m(`unknown preset '${preset}' (${Object.keys(PRESETS).join(", ")})`, `preset desconhecido '${preset}' (${Object.keys(PRESETS).join(", ")})`));
+  if (preset && !PRESETS[preset]) return bad(`unknown preset '${preset}' (${Object.keys(PRESETS).join(", ")})`);
   const base: Omit<TestCmd, "name" | "all"> = preset ? PRESETS[preset] : { ext: /./, what: "" };
   const all = str("all") ?? (preset ? PRESETS[preset].all : undefined);
-  if (!all) return bad(m("'all' (the whole-suite command) or 'preset' is required", "'all' (o comando da suíte toda) ou 'preset' é obrigatório"));
+  if (!all) return bad("'all' (the whole-suite command) or 'preset' is required");
   let ext = base.ext, what = base.what;
   if (str("ext")) {
     try { ext = new RegExp(str("ext")!); } catch (e) { return bad(`ext: ${(e as Error).message}`); }
-    what = m(`matching ${str("ext")}`, `que case com ${str("ext")}`);
+    what = `matching ${str("ext")}`;
   }
   return { name: preset ?? "custom", all, files: str("files") ?? (str("all") ? undefined : base.files),
     related: str("related") ?? (str("all") ? undefined : base.related), ext, what };
@@ -174,8 +184,20 @@ export function runTests(dir: string, argv: string[], cap: { cap?: number; mode:
   }).finally(() => { c.child = undefined; });
 }
 
-/** Result of one run: exit code; failed/total from the report (undefined: no report, or the command writes none). */
-export interface SuiteRun { code: number; reported: boolean; failed?: string[]; loadErrors?: string[]; total?: number }
+interface TestReport {
+  failed: string[];
+  loadErrors: string[];
+  total: number;
+  perFile: boolean;
+  fileCounts: Record<string, number>;
+}
+
+/** Result of one run: exit code and any parsed report data. */
+export interface SuiteRun extends Partial<TestReport> {
+  code: number;
+  reported: boolean;
+  perFile: boolean;
+}
 
 /** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
 export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
@@ -185,7 +207,7 @@ export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: stri
   try {
     const code = await runTests(dir, expandCmd(template, files, report), cap, c, show);
     const r = reported ? failures(report, dir) : undefined;
-    return { code, reported, ...r };
+    return { code, reported, perFile: false, ...r };
   } finally { rmSync(report, { force: true }); }
 }
 
@@ -201,16 +223,31 @@ export function relTo(dir: string, file: string): string {
 }
 
 /** Failed tests in a report — JUnit XML, or jest/vitest JSON — as sorted unique "<file> :: <test>" lines, plus the total. */
-export function failures(report: string, dir: string): { failed: string[]; loadErrors?: string[]; total: number } | undefined {
+export function failures(report: string, dir: string): TestReport | undefined {
   let text: string;
   try { text = readFileSync(report, "utf8"); } catch { return undefined; }
   if (text.trimStart().startsWith("<")) return junitFailures(text, dir);
-  let j: { numTotalTests?: number; testResults?: { name: string; assertionResults?: { status: string; fullName: string }[] }[] };
+  let j: { numTotalTests?: number; testResults?: {
+    name?: string; status?: string; failureMessage?: string; assertionResults?: { status: string; fullName: string }[];
+  }[] };
   try { j = JSON.parse(text); } catch { return undefined; }
-  const failed = new Set<string>();
-  for (const f of j.testResults ?? [])
-    for (const a of f.assertionResults ?? []) if (a.status === "failed") failed.add(`${relTo(dir, f.name)} :: ${a.fullName}`);
-  return { failed: [...failed].sort(), total: j.numTotalTests ?? 0 };
+  const failed = new Set<string>(), loadErrors = new Set<string>();
+  const fileCounts: Record<string, number> = {};
+  let perFile = false;
+  for (const f of j.testResults ?? []) {
+    const file = f.name ? relTo(dir, isAbsolute(f.name) ? f.name : join(dir, f.name)) : undefined;
+    const assertions = f.assertionResults ?? [];
+    if (file) {
+      perFile = true;
+      fileCounts[file] = assertions.filter((a) => a.status === "passed" || a.status === "failed").length;
+      if (!assertions.length && (f.status === "failed" || f.failureMessage)) {
+        loadErrors.add(file);
+        failed.add(file);
+      }
+    }
+    for (const a of assertions) if (a.status === "failed") failed.add(file ? `${file} :: ${a.fullName}` : a.fullName);
+  }
+  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total: j.numTotalTests ?? 0, perFile, fileCounts };
 }
 
 const unxml = (s: string) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|amp|quot|apos);/gi, (_, e: string) =>
@@ -229,14 +266,19 @@ function attrs(s: string): Record<string, string> {
  * blocks; not the one named after the file) and its own; a single suite that differs from the classname (pytest's
  * "pytest", around "pkg.module.Class") gives way to the classname.
  */
-export function junitFailures(xml: string, dir: string): { failed: string[]; loadErrors: string[]; total: number } {
+export function junitFailures(xml: string, dir: string): TestReport {
   const text = xml.replace(/<!--[\s\S]*?-->/g, "").replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, "");
   const suites: Record<string, string>[] = [], failed = new Set<string>(), loadErrors = new Set<string>();
-  let total = 0, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean } | undefined;
+  let total = 0, perFile = false, tc: { a: Record<string, string>; in: Record<string, string>[]; failed: boolean; skipped: boolean } | undefined;
+  const fileCounts: Record<string, number> = {};
   const done = (t: NonNullable<typeof tc>) => {
-    if (!t.failed) return;
     const raw = t.a.file || [...t.in].reverse().find((s) => s.file)?.file;
     const file = raw ? relTo(dir, isAbsolute(raw) ? raw : join(dir, raw)) : undefined;
+    if (file) {
+      perFile = true;
+      if (!t.skipped) fileCounts[file] = (fileCounts[file] ?? 0) + 1;
+    }
+    if (!t.failed) return;
     if (file && t.a.classname === "test" && t.a.name
       && (t.a.name === raw || relTo(dir, isAbsolute(t.a.name) ? t.a.name : join(dir, t.a.name)) === file)) {
       loadErrors.add(file);
@@ -249,17 +291,20 @@ export function junitFailures(xml: string, dir: string): { failed: string[]; loa
     const name = [...parts, t.a.name ?? "?"].join(" ");
     failed.add(file ? `${file} :: ${name}` : name);
   };
-  for (const x of text.matchAll(/<(\/?)(testsuite|testcase|failure|error)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
+  for (const x of text.matchAll(/<(\/?)(testsuite|testcase|failure|error|skipped)\b((?:[^>"']|"[^"]*"|'[^']*')*?)(\/?)>/g)) {
     const [, close, tag, rawAttrs, self] = x;
     if (tag === "testsuite") { if (close) suites.pop(); else if (!self) suites.push(attrs(rawAttrs)); }
     else if (tag === "testcase") {
       if (close) { if (tc) done(tc); tc = undefined; continue; }
       total++;
-      const t = { a: attrs(rawAttrs), in: [...suites], failed: false };
+      const t = { a: attrs(rawAttrs), in: [...suites], failed: false, skipped: false };
       if (self) done(t); else tc = t;
-    } else if (!close && tc) tc.failed = true;
+    } else if (!close && tc) {
+      if (tag === "skipped") tc.skipped = true;
+      else tc.failed = true;
+    }
   }
-  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total };
+  return { failed: [...failed].sort(), loadErrors: [...loadErrors].sort(), total, perFile, fileCounts };
 }
 
 /** node_modules of the main clone into a temporary worktree (a junction on Windows: no admin rights needed). */
@@ -333,14 +378,13 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     writeAtomic(`${O}.done`, `${fields} at=${new Date().toISOString()}\n`);
     rmSync(`${O}.pid`, { force: true });
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`);
-    say(`[${j.cmd} ${m("finished", "terminou")}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
+    say(`[${j.cmd} ${"finished"}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
   };
   const stop = () => { if (c.child) killTree(c.child); finish(); process.exit(130); };
   const sigs: NodeJS.Signals[] = process.platform === "win32" ? ["SIGINT", "SIGBREAK", "SIGHUP"] : ["SIGINT", "SIGTERM", "SIGHUP"];
   for (const s of sigs) process.on(s, stop);
   try {
-    await acquire("verify", process.pid, label, slots, () => say(m("another verification is running; waiting for my turn...",
-      "outra verificação em andamento; aguardando a vez...")));
+    await acquire("verify", process.pid, label, slots, () => say("another verification is running; waiting for my turn..."));
     if (await body(c)) st = "ok";
   } catch (e) {
     say(`orq ${j.cmd}: ${(e as Error).message}`);

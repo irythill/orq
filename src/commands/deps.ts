@@ -6,20 +6,14 @@
 import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { m } from "../i18n.js";
+import { installer, recordDepsLock } from "../deps-check.js";
 import { acquire, release } from "../lock.js";
 
 export const USAGE = "orq deps -r <main repo> -b <base> -w <worktree>   link node_modules into a worktree (exit 3 = ask the user)";
 
 const git = (cwd: string, ...a: string[]) => spawnSync("git", ["-C", cwd, ...a], { encoding: "utf8" });
 
-export function installer(repo: string): string[] {
-  const has = (f: string) => existsSync(join(repo, f));
-  if (has("bun.lock") || has("bun.lockb")) return ["bun", "install"];
-  if (has("pnpm-lock.yaml")) return ["pnpm", "install"];
-  if (has("yarn.lock")) return ["yarn", "install"];
-  return ["npm", "install"];
-}
+export { installer };
 
 export function link(target: string, at: string): void {
   try { if (lstatSync(at)) rmSync(at, { recursive: true, force: true }); } catch { /* not there */ }
@@ -37,9 +31,7 @@ export async function deps(argv: string[]): Promise<number> {
   const ex = join(gd, "info", "exclude");
   if (!(existsSync(ex) ? readFileSync(ex, "utf8") : "").split(/\r?\n/).includes("node_modules")) appendFileSync(ex, "node_modules\n");
   const name = `deps-${basename(R)}`;
-  await acquire(name, process.pid, `deps ${basename(R)}`, 1, () => console.log(m(
-    `another conductor is installing dependencies in ${basename(R)}; waiting...`,
-    `outro conductor está instalando dependências em ${basename(R)}; aguardando...`)));
+  await acquire(name, process.pid, `deps ${basename(R)}`, 1, () => console.log(`another conductor is installing dependencies in ${basename(R)}; waiting...`));
   try {
     git(R, "fetch", "-q", "origin", B);
     const locks = ["package.json", "bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"]
@@ -48,16 +40,16 @@ export async function deps(argv: string[]): Promise<number> {
     if (stale || !existsSync(join(R, "node_modules"))) {
       const br = git(R, "branch", "--show-current").stdout.trim();
       if (br !== B || git(R, "status", "--porcelain", "--untracked-files=no").stdout.trim()) {
-        console.log(m(`deps are stale, but ${basename(R)} is on '${br}' or has changes: not touching it. Ask the user.`,
-          `deps defasadas, mas ${basename(R)} está em '${br}' ou com alterações: não mexo. Pergunte ao usuário.`));
+        console.log(`deps are stale, but ${basename(R)} is on '${br}' or has changes: not touching it. Ask the user.`);
         return 3;
       }
       git(R, "merge", "-q", "--ff-only", `origin/${B}`);
       const cmd = installer(R);
-      console.log(`${m("installing dependencies in", "instalando dependências em")} ${basename(R)} (${cmd.join(" ")})...`);
+      console.log(`${"installing dependencies in"} ${basename(R)} (${cmd.join(" ")})...`);
       const r = spawnSync(cmd[0], cmd.slice(1), { cwd: R, stdio: "ignore", shell: process.platform === "win32" });
       if (r.status !== 0) { console.error(`${cmd.join(" ")}: exit ${r.status}`); return 1; }
     }
+    recordDepsLock(R);
     link(join(R, "node_modules"), join(WT, "node_modules"));
     console.log(`ok: ${join(WT, "node_modules")} -> ${join(R, "node_modules")}`);
     return 0;
