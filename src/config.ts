@@ -25,6 +25,7 @@ export const DEFAULTS: Obj = {
   },
   agents: {}, // only agents declared here are available; run templates: built in for 5 (src/agents.ts), or `run = ...`
   policy: {
+    verify: { red_green: "off" },
     child_mcp: [], // MCP server names children may use; all others are disabled for built-in agents
     quota_limit: 90, // also caps the 5h pick limit; marks ! in `orq quota --line`
     quota_week: 95, // weekly % from which an agent/account is skipped

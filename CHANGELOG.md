@@ -5,6 +5,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+- `orq verify --red-green` checks that changed tests fail with the fix removed and pass with it applied; bug-fix
+  branches and commits can enable the check through `[policy.verify] red_green = "fix"`.
+
 ## [0.35.0] — 2026-12-23
 
 ### Changed
