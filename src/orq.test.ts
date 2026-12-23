@@ -27,7 +27,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -121,7 +121,17 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   try {
     const page = await fetch(base);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /id="scoreboard"/);
+    const html = await page.text();
+    assert.match(html, /id="scoreboard"/);
+    assert.match(html, /r\.status===404/);
+    assert.match(html, /This agent is no longer available/);
+    assert.match(html, /retry=false;return/);
+    assert.match(html, /setInterval\(tickAgents,1000\)/);
+    assert.match(html, /Agent belongs to a workspace outside this dash/);
+    assert.match(html, /Array\.isArray\(s\.workspaces\)&&s\.workspaces\.includes\(a\.workspace\)/);
+    assert.match(html, /dialog\[open\]/);
+    assert.match(html, /addEventListener\('pointerdown'/);
+    assert.match(html, /panel\.focus\(\)/);
     const response = await fetch(`${base}/api/board`);
     assert.equal(response.status, 200);
     const json = await response.json() as { queue: { waiters: unknown[] }; agents: { agent: string; display: string }[]; scoreboard: { role: string; agent: string; display: string }[]; marker: string };
@@ -148,7 +158,7 @@ test("dash agent tails use recorded run artifacts, bound logs, scrub output and 
   const prefix = join(artifactDir, "impl"), agentsDir = join(root, "orq", "agents"); mkdirSync(agentsDir, { recursive: true });
   const state = (unit: string, runPrefix: string, at = "2026-01-01T00:00:00.000Z") => writeFileSync(join(agentsDir, `${unit}.json`), JSON.stringify({ pid: process.pid, prefix: runPrefix, title: "Builder", agent: "codex", at }));
   const job = (runPrefix: string, unit: string, format: string, tui = false) => writeFileSync(`${runPrefix}.job.json`, JSON.stringify({ prefix: runPrefix, unit, format, tui }));
-  const live = (unit: string, issue: string, stateName: "running" | "idle" | "ok" = "running") => ({ unit, title: "Build", agent: "codex", workspace, pid: process.pid, issue, label: issue, state: stateName, secs: 1, age: 1 });
+  const live = (unit: string, issue: string, stateName: "running" | "idle" | "ok" = "running", agentWorkspace = workspace) => ({ unit, title: "Build", agent: "codex", workspace: agentWorkspace, pid: process.pid, issue, label: issue, state: stateName, secs: 1, age: 1 });
   const board = { at: new Date().toISOString(), workspaces: [workspace], queue: { holders: [], waiters: [] }, agents: [live("headless", "ABC-123"), live("screen", "ABC-123"), live("closed", "ABC-123"), live("ended", "ABC-123", "ok"), live("reused", "ABC-123")], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, scoreboard: [] } as unknown as Snapshot;
   state("headless", prefix); job(prefix, "headless", "claude");
   writeFileSync(`${prefix}.log`, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "visible token=hidden-value" }] } })}\n${JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "must not render" }] } })}\n`);
@@ -178,11 +188,25 @@ test("dash agent tails use recorded run artifacts, bound logs, scrub output and 
     const crossSite = await fetch(`${base}/api/agents/headless/tail`, { headers: { "Sec-Fetch-Site": "cross-site" } }); assert.equal(crossSite.status, 403); await crossSite.text();
     board.agents.push({ ...live("foreign", "ABC-123"), workspace: join(root, "outside") });
     assert.equal((await tail("foreign")).status, 404);
+    const laterWorkspace = join(root, "later-workspace"), laterPrefix = join(laterWorkspace, ".orquestra", "ABC-123", "impl");
+    mkdirSync(dirname(laterPrefix), { recursive: true }); state("later", laterPrefix); job(laterPrefix, "later", "text"); writeFileSync(`${laterPrefix}.log`, "later workspace output\n");
+    board.workspaces.push(laterWorkspace); board.agents.push(live("later", "ABC-123", "running", laterWorkspace));
+    assert.equal((await tail("later")).status, 200, "snapshot workspace scope is authoritative even when startup workspaces are narrower");
+    const noWorkspace = { ...live("no-workspace", "ABC-123"), workspace: undefined }; board.agents.push(noWorkspace);
+    assert.equal((await tail("no-workspace")).status, 404);
+    board.workspaces = [];
+    assert.equal((await tail("later")).status, 404, "an empty snapshot workspace scope denies an otherwise cached tail");
   } finally {
     await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
     if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("dash tail cache eviction drops every reply at or beyond the one-second window", () => {
+  const tails = new Map([["fresh", { at: 1001, value: "fresh" }], ["expired", { at: 1000, value: "expired" }], ["old", { at: 1, value: "old" }]]);
+  evictExpiredTailCache(tails, 2000);
+  assert.deepEqual([...tails.keys()], ["fresh"]);
 });
 
 test("dash action API requires its token, accepted Host and same-origin JSON", async (t) => {

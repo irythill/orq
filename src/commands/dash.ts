@@ -274,10 +274,10 @@ function flash(node){if(!node)return;node.classList.remove('flash');void node.of
 function setText(id,value){const node=document.getElementById(id);if(!node)return;const v=String(value);if(node.dataset.v!==undefined&&node.dataset.v!==v)flash(node.parentElement||node);node.dataset.v=v;node.textContent=v}
 function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
 function qbar(pct,level){const track=el('div','qbar'),fill=el('div','qfill lv-'+level);fill.style.width=Math.max(0,Math.min(100,pct??0))+'%';track.append(fill);return track}
-function closeTail(){tailUnit=null;tailGeneration++;clearTimeout(tailTimer);tailTimer=null;document.getElementById('tail-panel').hidden=true}
+function closeTail(){const unit=tailUnit;tailUnit=null;tailGeneration++;clearTimeout(tailTimer);tailTimer=null;document.getElementById('tail-panel').hidden=true;const button=[...document.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===unit);if(button)button.focus()}
 function scheduleTail(generation,delay=2000){clearTimeout(tailTimer);tailTimer=setTimeout(()=>pollTail(generation),delay)}
-async function pollTail(generation){if(!tailUnit||generation!==tailGeneration||tailBusy)return;tailBusy=true;const unit=tailUnit;let retry=true;try{const r=await fetch('/api/agents/'+encodeURIComponent(unit)+'/tail',{cache:'no-store'});const data=await r.json();if(generation!==tailGeneration||tailUnit!==unit)return;document.getElementById('tail-title').textContent='Agent tail · '+unit+' · '+data.state;document.getElementById('tail-notice').textContent=data.notice||'';const output=document.getElementById('tail-output'),bottom=output.scrollTop+output.clientHeight>=output.scrollHeight-4,scrollTop=output.scrollTop;output.textContent=data.text||'';if(bottom)output.scrollTop=output.scrollHeight;else output.scrollTop=scrollTop;if(data.state!=='running'&&data.state!=='idle'){retry=false;return}}catch{if(generation===tailGeneration)document.getElementById('tail-notice').textContent='Could not load agent output · retrying'}finally{tailBusy=false;if(tailUnit&&generation!==tailGeneration)pollTail(tailGeneration);else if(retry&&tailUnit===unit&&generation===tailGeneration)scheduleTail(generation)}}
-function openTail(agent){tailUnit=agent.unit;tailGeneration++;const generation=tailGeneration;clearTimeout(tailTimer);document.getElementById('tail-panel').hidden=false;document.getElementById('tail-title').textContent='Agent tail · '+agent.unit;document.getElementById('tail-notice').textContent='Loading…';document.getElementById('tail-output').textContent='';pollTail(generation)}
+async function pollTail(generation){if(!tailUnit||generation!==tailGeneration||tailBusy)return;tailBusy=true;const unit=tailUnit;let retry=true;try{const r=await fetch('/api/agents/'+encodeURIComponent(unit)+'/tail',{cache:'no-store'});if(r.status===404){if(generation===tailGeneration&&tailUnit===unit)document.getElementById('tail-notice').textContent='This agent is no longer available';retry=false;return}if(!r.ok)throw Error();const data=await r.json();if(generation!==tailGeneration||tailUnit!==unit)return;document.getElementById('tail-title').textContent='Agent tail · '+unit+' · '+data.state;document.getElementById('tail-notice').textContent=data.notice||'';const output=document.getElementById('tail-output'),bottom=output.scrollTop+output.clientHeight>=output.scrollHeight-4,scrollTop=output.scrollTop;output.textContent=data.text||'';if(bottom)output.scrollTop=output.scrollHeight;else output.scrollTop=scrollTop;if(data.state!=='running'&&data.state!=='idle'){retry=false;return}}catch{if(generation===tailGeneration)document.getElementById('tail-notice').textContent='Could not load agent output · retrying'}finally{tailBusy=false;if(tailUnit&&generation!==tailGeneration)pollTail(tailGeneration);else if(retry&&tailUnit===unit&&generation===tailGeneration)scheduleTail(generation)}}
+function openTail(agent){tailUnit=agent.unit;tailGeneration++;const generation=tailGeneration;clearTimeout(tailTimer);const panel=document.getElementById('tail-panel');panel.hidden=false;panel.focus();document.getElementById('tail-title').textContent='Agent tail · '+agent.unit;document.getElementById('tail-notice').textContent='Loading…';document.getElementById('tail-output').textContent='';pollTail(generation)}
 
 function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue||{holders:[],waiters:[]};
   const empty=!(q.holders||[]).length&&!(q.waiters||[]).length;
@@ -291,18 +291,18 @@ function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
 const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
-function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
+function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit;const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
   for(const a of live){const k=shortWorkspace(a.workspace)+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
   for(const [name,items] of groups){
     const head=el('div','group-head');head.append(el('span','',name),el('span','n','· '+items.length));
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
-      const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
+      const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
       top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
-      const foot=el('div','foot'),secs=el('span','',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
+      const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
-      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));tail.addEventListener('click',()=>openTail(a));actions.append(tail);foot.append(actions);
+      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('pointerdown',event=>{if(event.button===0&&!tail.disabled)openTail(a)});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -318,7 +318,9 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
     for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
       r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
         el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
-    c.append(d)}}
+    c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button){button.focus();const agent=live.find(a=>a.unit===focusedUnit);if(agent)openTail(agent)}}}
+
+function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
 function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
   for(const q of lines){
@@ -421,10 +423,10 @@ async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});i
   setTimeout(poll,3000)}
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
 async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
-setInterval(()=>{if(online&&lastSnapshot)renderAgents(lastSnapshot)},1000);
+setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();
 document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
-document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden)closeTail()});
+document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 
 export interface DashServerOptions {
@@ -445,6 +447,11 @@ export interface DashServerOptions {
 }
 
 type TailReply = { state: string; source: "log" | "screen" | "answer"; text: string; notice?: string; truncated: boolean };
+
+/** Removes tail replies outside the short reuse window so quiet units cannot accumulate in a long-lived server. */
+export function evictExpiredTailCache<T extends { at: number }>(tails: Map<string, T>, now = Date.now()): void {
+  for (const [unit, entry] of tails) if (now - entry.at >= 1000) tails.delete(unit);
+}
 
 /** Reads only the final bounded byte window of an artifact. */
 function readTailFile(file: string): { text: string; truncated: boolean } | undefined {
@@ -473,7 +480,7 @@ function cleanTail(text: string): string {
 /** Resolves tail data from a unit in the current dashboard snapshot, never from a client supplied path. */
 function agentTail(unit: string, board: Snapshot, options: DashServerOptions): TailReply | undefined {
   const agent = board.agents.find((item) => item.unit === unit);
-  if (!agent || (options.workspaces?.length && !options.workspaces.includes(agent.workspace ?? ""))) return undefined;
+  if (!agent || !agent.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(agent.workspace)) return undefined;
   const stateFile = join(stateDir(), "agents", `${unit}.json`);
   let run: { prefix?: string; at?: string };
   try { run = JSON.parse(readFileSync(stateFile, "utf8")) as typeof run; } catch { return { state: agent.state, source: "log", text: "", notice: "Run details are unavailable", truncated: false }; }
@@ -934,6 +941,7 @@ export function createDashHandler(options: DashServerOptions) {
     if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'", "X-Frame-Options": "DENY" }); res.end(options.readOnly ? DASH_HTML.replace('data-actions="enabled"', 'data-actions="disabled"') : DASH_HTML); return; }
     const tailRoute = /^\/api\/agents\/([^/]+)\/tail$/.exec(path);
     if (tailRoute) {
+      evictExpiredTailCache(tails);
       if (req.headers["sec-fetch-site"] !== undefined && !["same-origin", "none"].includes(req.headers["sec-fetch-site"] as string)) {
         jsonReply(res, 403, { notice: "Tail request is not same-origin" }); return;
       }
@@ -941,11 +949,14 @@ export function createDashHandler(options: DashServerOptions) {
       try { unit = decodeURIComponent(tailRoute[1]); } catch { /* malformed escape */ }
       if (!unit) { res.writeHead(404); res.end("Not Found"); return; }
       try {
+        const board = await options.getBoard();
+        const current = board.agents.find((agent) => agent.unit === unit);
+        if (!current?.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(current.workspace)) { res.writeHead(404); res.end("Not Found"); return; }
         const cached = tails.get(unit);
         if (cached && Date.now() - cached.at < 1000) { jsonReply(res, 200, cached.value); return; }
         let pending = tailsInFlight.get(unit);
         if (!pending) {
-          pending = options.getBoard().then((board) => agentTail(unit, board, options)).finally(() => tailsInFlight.delete(unit));
+          pending = Promise.resolve(agentTail(unit, board, options)).finally(() => tailsInFlight.delete(unit));
           tailsInFlight.set(unit, pending);
         }
         const value = await pending;
