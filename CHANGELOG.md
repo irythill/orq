@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-26
+
 ### Added
 - `orq dash` has a read-only **Tail** panel that follows a live agent's screen or recent output, with secrets redacted,
   and shows its final answer when it ends. (#237)
