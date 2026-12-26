@@ -333,45 +333,66 @@ test("progressPolicy: policy.progress defaults, and invalid values warn and fall
 test("progressStep: quiet once per silence, blocked once per block, every spaced and never within a minute of another line", async () => {
   const { progressStep } = await import("./progress.js");
   let now = 0;
-  const pol = { quietMin: 15, everyMin: 10 };
+  const quietPol = { quietMin: 15, everyMin: 0 }; // everyMin off: isolates QUIET from an unrelated EVERY line
   const s = {} as import("./progress.js").ProgressWatchState;
   const turnStartedAt = 0;
   // No evidence of activity at all: never quiet, however long "now" moves.
   now = 20 * 60_000;
-  assert.equal(progressStep(s, now, { state: "running", turnStartedAt }, pol), undefined);
+  assert.equal(progressStep(s, now, { state: "running", turnStartedAt }, quietPol), undefined);
   // Idle (a finished -T turn), queued, blocked-without-evidence-of-a-block-yet: never quiet either.
-  assert.equal(progressStep(s, now, { state: "idle", activityAt: 0, turnStartedAt }, pol), undefined);
-  assert.equal(progressStep(s, now, { state: "queued", activityAt: 0, turnStartedAt }, pol), undefined);
+  assert.equal(progressStep(s, now, { state: "idle", activityAt: 0, turnStartedAt }, quietPol), undefined);
+  assert.equal(progressStep(s, now, { state: "queued", activityAt: 0, turnStartedAt }, quietPol), undefined);
   // Activity 16 minutes ago, run active: quiet fires once.
   const activityAt = now - 16 * 60_000;
-  const sig1 = progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, pol);
+  const sig1 = progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, quietPol);
   assert.deepEqual(sig1, { kind: "quiet", activity: "Bash", silenceMs: 16 * 60_000, runningMs: now - turnStartedAt });
   // Same tick again (nothing changed): no repeat.
-  assert.equal(progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, pol), undefined);
+  assert.equal(progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, quietPol), undefined);
   now += 60_000; // still silent a minute later: still no repeat for the same activityAt
-  assert.equal(progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, pol), undefined);
+  assert.equal(progressStep(s, now, { state: "running", activity: "Bash", activityAt, turnStartedAt }, quietPol), undefined);
   // New activity, then a new silence past the threshold: quiet fires again.
   const activityAt2 = now, now2 = now + 16 * 60_000;
-  assert.equal(progressStep(s, activityAt2, { state: "running", activity: "Bash", activityAt: activityAt2, turnStartedAt }, pol), undefined);
-  const sig2 = progressStep(s, now2, { state: "running", activity: "Bash", activityAt: activityAt2, turnStartedAt }, pol);
+  assert.equal(progressStep(s, activityAt2, { state: "running", activity: "Bash", activityAt: activityAt2, turnStartedAt }, quietPol), undefined);
+  const sig2 = progressStep(s, now2, { state: "running", activity: "Bash", activityAt: activityAt2, turnStartedAt }, quietPol);
   assert.equal(sig2?.kind, "quiet");
+
+  // A follow-up starts a new turn right after 20 minutes idle: the stale activityAt from before must not make
+  // QUIET fire the instant the new turn begins — silence is measured from the new turn's own start instead.
+  const s7 = {} as import("./progress.js").ProgressWatchState;
+  const staleActivityAt = 0, idleUntil = 20 * 60_000;
+  assert.equal(progressStep(s7, idleUntil, { state: "running", activity: "Bash", activityAt: staleActivityAt, turnStartedAt: idleUntil }, quietPol), undefined);
+  // 14 minutes into the new turn, still no fresh activity: still not quiet (under the 15-minute threshold).
+  assert.equal(progressStep(s7, idleUntil + 14 * 60_000, { state: "running", activity: "Bash", activityAt: staleActivityAt, turnStartedAt: idleUntil }, quietPol), undefined);
+  // 15 minutes into the new turn: now it is quiet, measured from the turn's start, not from the stale activityAt.
+  const sigNewTurn = progressStep(s7, idleUntil + 15 * 60_000, { state: "running", activity: "Bash", activityAt: staleActivityAt, turnStartedAt: idleUntil }, quietPol);
+  assert.deepEqual(sigNewTurn, { kind: "quiet", activity: "Bash", silenceMs: 15 * 60_000, runningMs: 15 * 60_000 });
+
+  // Right after a long block ends, the same applies: silence counts from when the block ended, not from a stale
+  // (pre- or mid-block) activityAt.
+  const s8 = {} as import("./progress.js").ProgressWatchState;
+  assert.equal(progressStep(s8, 0, { state: "blocked", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, quietPol), undefined);
+  const unblockedAt = 20 * 60_000;
+  assert.equal(progressStep(s8, unblockedAt, { state: "running", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, quietPol), undefined); // just unblocked
+  assert.equal(progressStep(s8, unblockedAt + 14 * 60_000, { state: "running", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, quietPol), undefined);
+  const sigAfterBlock = progressStep(s8, unblockedAt + 15 * 60_000, { state: "running", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, quietPol);
+  assert.deepEqual(sigAfterBlock, { kind: "quiet", activity: "Bash", silenceMs: 15 * 60_000, runningMs: unblockedAt + 15 * 60_000 });
 
   // Blocked: fires once 2 minutes after the first blocked reading, not again while still blocked, again after a
   // new block (unblocked, then blocked again).
   const s2 = {} as import("./progress.js").ProgressWatchState;
   let t = 0;
-  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), undefined); // block just started
+  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), undefined); // block just started
   t += 90_000;
-  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), undefined); // under 2 minutes
+  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), undefined); // under 2 minutes
   t += 60_000;
-  assert.deepEqual(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), { kind: "blocked", blockedMs: t });
+  assert.deepEqual(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), { kind: "blocked", blockedMs: t });
   t += 60_000;
-  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), undefined); // same block: no repeat
-  assert.equal(progressStep(s2, t, { state: "running", turnStartedAt: 0 }, pol), undefined); // unblocked
+  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), undefined); // same block: no repeat
+  assert.equal(progressStep(s2, t, { state: "running", turnStartedAt: 0 }, quietPol), undefined); // unblocked
   t += 2 * 60_000 + 1; // blocked again: this is only the first reading of the new block
-  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), undefined);
+  assert.equal(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), undefined);
   t += 2 * 60_000 + 1;
-  assert.deepEqual(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, pol), { kind: "blocked", blockedMs: 2 * 60_000 + 1 });
+  assert.deepEqual(progressStep(s2, t, { state: "blocked", turnStartedAt: 0 }, quietPol), { kind: "blocked", blockedMs: 2 * 60_000 + 1 });
 
   // quiet_min = 0 turns off both quiet and blocked.
   const offPol = { quietMin: 0, everyMin: 0 }, s3 = {} as import("./progress.js").ProgressWatchState;
@@ -398,8 +419,8 @@ test("progressStep: quiet once per silence, blocked once per block, every spaced
 
   // A new turn (turnStartedAt changes) clears everything: a fresh EVERY cycle, a fresh quiet window.
   const s6 = {} as import("./progress.js").ProgressWatchState;
-  progressStep(s6, 20 * 60_000, { state: "running", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, pol); // quiet fires
-  const afterNewTurn = progressStep(s6, 1000, { state: "running", activity: "Bash", activityAt: 1000, turnStartedAt: 1000 }, pol);
+  progressStep(s6, 20 * 60_000, { state: "running", activity: "Bash", activityAt: 0, turnStartedAt: 0 }, quietPol); // quiet fires
+  const afterNewTurn = progressStep(s6, 1000, { state: "running", activity: "Bash", activityAt: 1000, turnStartedAt: 1000 }, quietPol);
   assert.equal(afterNewTurn, undefined); // fresh turn, fresh (not yet silent) activity: nothing
 });
 
@@ -413,6 +434,36 @@ test("formatProgressWarn: the exact wording for quiet, blocked and every", async
     "impl GH-121 running 40m, last activity 1m ago (Bash)");
   // No activity evidence at all for an EVERY tick: the clause is dropped, never left dangling.
   assert.equal(formatProgressWarn("impl GH-121", { kind: "every", runningMs: 40 * 60_000 }), "impl GH-121 running 40m");
+});
+
+test("latestActivity: a Claude screen run isn't judged quiet from a stale worktree reading when its transcript is fresh, only when both are old", async () => {
+  // emitProgress (src/commands/agent.ts) merges recorder evidence with transcript evidence exactly this way, since
+  // a Claude TUI's screen is never fed to the recorder — its only real evidence is the transcript.
+  const root = mkdtempSync(join(tmpdir(), "orq-progress-evidence-")), cfg = join(root, "claude");
+  const transcript = join(cfg, "projects", "workspace-slug", "session-progress.jsonl");
+  mkdirSync(dirname(transcript), { recursive: true });
+  try {
+    const { latestActivity, progressStep, transcriptEvidence, transcriptPath } = await import("./progress.js");
+    writeFileSync(transcript, JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }] } }) + "\n");
+    const path = transcriptPath(cfg, "session-progress")!;
+    assert.ok(path);
+    const staleWorktree = { activity: "worktree changed", at: 0, source: "worktree" as const };
+    const pol = { quietMin: 15, everyMin: 0 };
+    // The worktree reading is 20 minutes old, but the transcript was just touched: not quiet.
+    const now1 = 20 * 60_000;
+    utimesSync(transcript, new Date(now1), new Date(now1));
+    const fresh = latestActivity([staleWorktree, { ...transcriptEvidence(path, now1)!, source: "transcript" as const }]);
+    assert.equal(fresh?.source, "transcript");
+    const s1 = {} as import("./progress.js").ProgressWatchState;
+    assert.equal(progressStep(s1, now1, { state: "running", activity: fresh?.activity, activityAt: fresh?.at, turnStartedAt: 0 }, pol), undefined);
+    // Now the transcript is just as old as the worktree reading: 16 minutes of real silence fires quiet.
+    const now2 = 16 * 60_000;
+    utimesSync(transcript, new Date(0), new Date(0));
+    const old = latestActivity([staleWorktree, { ...transcriptEvidence(path, now2)!, source: "transcript" as const }]);
+    const s2 = {} as import("./progress.js").ProgressWatchState;
+    const sig = progressStep(s2, now2, { state: "running", activity: old?.activity, activityAt: old?.at, turnStartedAt: 0 }, pol);
+    assert.equal(sig?.kind, "quiet");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
@@ -4195,6 +4246,10 @@ test("tuiWatchDelay: polls active timeouts and stops when only the completed sta
   assert.equal(tuiWatchDelay({ ...base, started: true, idleMs: 60_000 }), 30_000, "idle close keeps its timer");
   assert.equal(tuiWatchDelay({ ...base, started: true, idleMs: 1_800_000, startTimeoutMs: 2_000 }), 30_000, "a confirmed start removes its short timeout from the polling rate");
   assert.equal(tuiWatchDelay({ ...base, started: true, hookWatch: true }), 15_000, "herdr still watches hooks");
+  // policy.progress on, tmux only (no hookWatch), both other watches off: without this the tick would never fire
+  // again for the rest of the session.
+  assert.equal(tuiWatchDelay({ ...base, started: true, progressActive: true }), 30_000, "policy.progress keeps ticking on tmux");
+  assert.equal(tuiWatchDelay({ ...base, started: true, idleMs: 10_000, progressActive: true }), 5_000, "an active other watch's own faster rate still wins over the progress floor");
 });
 
 test("findSessionHolder: only a live open sibling with the same .id holds the session", async () => {
@@ -5830,6 +5885,12 @@ test("feed: notices and delivery steps read as sentences", async () => {
   assert.equal(sayLine("[ORQ CI] ABC-2 demo failed (abcdef1234)"), "✗ CI failed on ABC-2 demo (abcdef1)");
   assert.equal(sayLine("[ORQ CI] ABC-2 demo review by codebot[bot] (sha2)"), "• codebot[bot] reviewed ABC-2 demo");
   assert.equal(sayLine("[ORQ AGENT WARN] quota low"), "! quota low");
+  assert.equal(sayLine("[ORQ AGENT WARN] impl GH-121 no activity seen for 15m (last: Bash); running 40m"),
+    "! impl GH-121 no activity seen for 15m (last: Bash); running 40m");
+  assert.equal(sayLine("[ORQ AGENT WARN] impl GH-121 waiting for an answer on its screen for 2m"),
+    "! impl GH-121 waiting for an answer on its screen for 2m");
+  assert.equal(sayLine("[ORQ AGENT WARN] impl GH-121 running 40m, last activity 1m ago (Bash)"),
+    "! impl GH-121 running 40m, last activity 1m ago (Bash)");
   assert.equal(sayLine("[HERDR-AGENT RETRY] ABC-3 review-ext1 web agy status=fail rc=3 denied: (command) → retrying with -a claude -m x on the same prefix"), "↻ ABC-3 review-ext1 web: agy failed, retrying with claude");
   assert.equal(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "sent (agent idle): ok" }), undefined);
   assert.match(String(sayEvent({ at: 0, id: "a", ev: "try", n: 1, detail: "typing (agent idle): held" })), /typing/);
@@ -8851,7 +8912,54 @@ test("inbox: persistProgress is idempotent per seq, pendingProgressEvents exclud
   });
 });
 
-test("orq inbox --wait: a progress event is shown and consumed but never counts as a completion", async () => {
+test("inbox: a progress event persisted after its run's earlier supersede sweep is still superseded by a second one, closing the gap a late tick's persist can otherwise leave pending", async () => {
+  // The actual race (fix-round item 6) is a tick computing a signal just as the end-of-turn hook's own
+  // supersedeProgress sweep runs, so the tick's persist lands after that sweep and is missed by it; both
+  // agent.ts's emitProgress and testrun.ts's inJob timer now re-check `.done` and supersede again right after
+  // persisting. The exact interleaving of a real setInterval tick against the event loop isn't practical to force
+  // deterministically without mocking Node's timers, which this codebase's tests don't do; this test instead
+  // proves the guarantee that fix relies on: persisting after an earlier sweep leaves a gap, and persisting right
+  // before calling supersedeProgress a second time closes it, same as the new code in both callers does.
+  await withInboxState(async () => {
+    const { persistProgress, pendingProgressEvents, supersedeProgress, isSuperseded, readEvent } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws-progress-race", ".orquestra", "GH-121", "impl");
+    const job = { prefix, owner: "me", token: "tok-1", title: "impl GH-121" };
+    supersedeProgress(prefix); // the end-of-turn hook's sweep: nothing pending yet, a no-op
+    const id = persistProgress(job, "[ORQ AGENT WARN] impl GH-121 running 40m, last activity 1m ago (Bash)", 5)!;
+    assert.ok(id);
+    assert.deepEqual(pendingProgressEvents(prefix).map((e) => e.id), [id]); // the gap: persisted after the sweep
+    supersedeProgress(prefix); // the caller's own re-check-and-supersede, right after persisting
+    assert.equal(isSuperseded(readEvent(id)!), true);
+    assert.deepEqual(pendingProgressEvents(prefix), []);
+  });
+});
+
+test("orq verify (inJob): a suite that goes silent warns once (quiet) and still ends normally, leaving no pending progress event", async () => {
+  await withInboxState(async () => {
+    for (const k of Object.keys(process.env)) if (k.startsWith("HERDR_")) delete process.env[k];
+    process.env.ORQ_PROGRESS_TICK_S = "0.05"; // a tick well under a second: see the fix-round note on this floor
+    try {
+      const { inJob } = await import("./testrun.js");
+      const { allEvents, pendingProgressEvents } = await import("./inbox.js");
+      const O = join(mkdtempSync(join(tmpdir(), "orq-verify-progress-")), "verify-api");
+      const job = { cmd: "verify" as const, title: "verify-api", ws: "/ws", repo: "/repo", wt: "/wt", base: "main",
+        out: O, parent: "", host: "plain" as const, closeAfter: 0, keep: false, owner: "me", token: "tok-1",
+        progress: { quietMin: 0.005, everyMin: 0 } }; // 0.005 min = 300ms of silence
+      const rc = await Promise.race([
+        inJob(job, "verify", 1, () => new Promise<boolean>((r) => setTimeout(() => r(true), 400)),
+          (st) => ({ fields: `status=${st}`, notice: `verify ${st} answer: ${O}.txt` })),
+        new Promise<number>((_, rej) => setTimeout(() => rej(new Error("inJob did not return")), 5000)),
+      ]);
+      assert.equal(rc, 0);
+      const progressEvents = allEvents().filter((e) => e.kind === "progress" && e.prefix === O);
+      assert.equal(progressEvents.length, 1); // the silent suite warned exactly once
+      assert.match(progressEvents[0].line, /^\[ORQ AGENT WARN\] verify-api no activity seen for /);
+      assert.deepEqual(pendingProgressEvents(O), []); // the run ended: superseded, none left pending
+    } finally { delete process.env.ORQ_PROGRESS_TICK_S; }
+  });
+});
+
+test("orq inbox --wait: a progress event is shown and consumed, returning at once (a background waiter is only woken on exit) without being treated as a completion elsewhere", async () => {
   const { root, env, run } = sandbox();
   delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
   (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
@@ -8863,33 +8971,46 @@ test("orq inbox --wait: a progress event is shown and consumed but never counts 
       "[ORQ AGENT WARN] impl GH-121 no activity seen for 15m (last: Bash); running 40m", 0);
   });
   assert.ok(progressId);
-  // Only a progress event is pending: --wait shows it (and consumes it) but keeps waiting, so it times out.
-  const waitedOnlyProgress = run("inbox", "--wait", "--timeout", "1", "--json");
-  assert.equal(waitedOnlyProgress.status, 124);
-  assert.match(waitedOnlyProgress.stdout, /no events/);
+  // Only a progress event is pending: --wait shows it (and consumes it) and returns right away, exit 0 — not 124.
+  const waitedOnlyProgress = run("inbox", "--wait", "--timeout", "5", "--json");
+  assert.equal(waitedOnlyProgress.status, 0);
+  assert.deepEqual(JSON.parse(waitedOnlyProgress.stdout.trim()).map((e: { id: string }) => e.id), [progressId]);
   await withInboxState(async () => {
     process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
     const { hasState } = await import("./inbox.js");
     assert.equal(hasState(progressId!, "consumed"), true); // shown and consumed along the way
-    assert.equal(hasState(progressId!, "acked"), false); // but never treated as a completion
+    assert.equal(hasState(progressId!, "acked"), false); // but never treated as a completion (ackIssue etc.)
   });
-  // A second (new) progress event plus a real `done` event: --wait returns the done one, not the progress one.
+  // --peek: shown but left unconsumed, so it would be shown again on a fresh call (never re-polled within one).
+  const peekId = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { persistProgress } = await import("./inbox.js");
+    return persistProgress({ prefix, owner: "me", token: "tok-1", title: "impl GH-121" },
+      "[ORQ AGENT WARN] impl GH-121 waiting for an answer on its screen for 2m", 1);
+  });
+  const peeked = run("inbox", "--wait", "--peek", "--timeout", "5", "--json");
+  assert.equal(peeked.status, 0);
+  assert.deepEqual(JSON.parse(peeked.stdout.trim()).map((e: { id: string }) => e.id), [peekId]);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState, setState } = await import("./inbox.js");
+    assert.equal(hasState(peekId!, "consumed"), false); // --peek never consumes
+    setState(peekId!, "consumed"); // drain it so it doesn't reappear in the next assertion
+  });
+  // A real `done` event alongside a fresh progress one: both are shown together, one JSON-array line, exit 0.
   const [progressId2, doneId] = await withInboxState(async () => {
     process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
     const { persistProgress, writeEvent } = await import("./inbox.js");
     const p = persistProgress({ prefix, owner: "me", token: "tok-1", title: "impl GH-121" },
-      "[ORQ AGENT WARN] impl GH-121 running 40m, last activity 1m ago (Bash)", 1)!;
+      "[ORQ AGENT WARN] impl GH-121 running 40m, last activity 1m ago (Bash)", 2)!;
     const d = writeEvent({ kind: "done", owner: "me", title: "impl GH-121", status: "ok", loud: false,
       line: "[ORQ AGENT DONE] impl GH-121 status=ok rc=0 answer: a", prefix, token: "tok-1", ws, issue }).id;
     return [p, d];
   });
   const waited = run("inbox", "--wait", "--timeout", "5", "--json");
   assert.equal(waited.status, 0);
-  // Both the progress and the done event are shown (each its own JSON-array line, printed separately), but only
-  // the done one ends the wait with exit 0 — same tick, since both were already pending.
-  const shown = waited.stdout.trim().split("\n").flatMap((l) => JSON.parse(l) as { id: string; kind: string }[]);
+  const shown = JSON.parse(waited.stdout.trim()) as { id: string; kind: string }[];
   assert.deepEqual(shown.map((e) => e.id).sort(), [progressId2, doneId].sort());
-  assert.deepEqual(shown.find((e) => e.kind === "done")?.id, doneId);
   await withInboxState(async () => {
     process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
     const { hasState } = await import("./inbox.js");
