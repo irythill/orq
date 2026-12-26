@@ -7,6 +7,9 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import type { Snapshot } from "./board.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
+import { FORMATS } from "../agents.js";
+import { stateDir } from "../paths.js";
+import { readPane } from "./agent.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
 import { recordPick } from "./pick.js";
@@ -18,6 +21,8 @@ const ACTION_MAX_BYTES = 16 * 1024;
 const FOLLOWUP_MAX_BYTES = 8 * 1024;
 const STARTUP_OUTPUT_BYTES = 4 * 1024;
 const STARTUP_WAIT_MS = 3000;
+const TAIL_MAX_BYTES = 256 * 1024;
+const TAIL_RENDER_MAX = 256 * 1024;
 
 /**
  * Quota level from a reading string ("82%", "-", "?"): same thresholds as the TUI board's meter.
@@ -148,6 +153,7 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 .st-done .dot{background:var(--ok)}
 .agent .sub{font-size:12px;color:var(--mut);margin-top:3px}
 .agent .foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px}
+.agent .foot .agent-actions{display:flex;gap:5px}
 .pill{display:inline-block;padding:1px 7px;font-size:11px;border:1px solid currentColor}
 .pill.unreviewed{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
 .row{padding:8px 0;border-top:1px solid var(--line)}
@@ -177,6 +183,8 @@ th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:
 .front-row{margin:8px 0 0 12px;padding:8px;background:var(--panel2);border-left:3px solid var(--line2);min-width:0}.front-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.front-details{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px}.level-ok{color:var(--ok)}.level-warn{color:var(--warn)}.level-stop{color:var(--err)}.issue-answer{margin-top:8px}.issue-answer summary{cursor:pointer;color:var(--accent-bright)}.issue-answer pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:var(--panel);padding:8px;font:12px/1.5 ui-monospace,monospace}
 .flash{animation:pulse .9s ease-out}
 .action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}.avail-actions{display:flex;gap:4px;flex-wrap:wrap}
+#tail-panel{position:fixed;z-index:6;left:16px;right:16px;bottom:16px;max-width:900px;margin:auto;background:var(--panel);color:var(--ink);border:2px solid var(--line2);box-shadow:0 8px 32px var(--shadow);padding:12px}
+#tail-panel[hidden]{display:none}#tail-head{display:flex;justify-content:space-between;align-items:center;gap:8px}#tail-notice{color:var(--mut);font-size:12px;margin:5px 0}#tail-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(55vh,520px);overflow:auto;margin:0;background:var(--panel2);padding:9px;font:12px/1.5 ui-monospace,monospace}
 #toast{position:fixed;right:16px;bottom:16px;z-index:5;max-width:min(520px,90vw);background:var(--panel);border:2px solid var(--line2);padding:10px 14px;white-space:pre-wrap;display:none;box-shadow:0 4px 18px var(--shadow)}
 dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--ink);border:2px solid var(--line2);padding:18px;box-shadow:0 8px 32px var(--shadow)}dialog::backdrop{background:rgba(0,0,0,.65)}dialog label{display:block;margin:10px 0 5px;font-size:13px;color:var(--ink2)}dialog textarea,dialog select{width:100%;font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:8px}dialog textarea{resize:vertical;min-height:150px}dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
@@ -209,6 +217,7 @@ export const DASH_HTML = `<!doctype html>
 <section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
 <section id="tools" class="wide pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
 </main>
+<section id="tail-panel" role="region" tabindex="-1" aria-label="Agent tail" hidden><div id="tail-head"><strong id="tail-title">Agent tail</strong><button id="tail-close" class="action" type="button" aria-label="Close agent tail">Close</button></div><div id="tail-notice" role="status"></div><pre id="tail-output"></pre></section>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
 ${dur}
@@ -221,6 +230,7 @@ ${liveSecs}
 ${scoreCols}
 ${rosterStatus}
 let endedOpen=false,online=true,lastSnapshot=null;
+let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
@@ -264,6 +274,10 @@ function flash(node){if(!node)return;node.classList.remove('flash');void node.of
 function setText(id,value){const node=document.getElementById(id);if(!node)return;const v=String(value);if(node.dataset.v!==undefined&&node.dataset.v!==v)flash(node.parentElement||node);node.dataset.v=v;node.textContent=v}
 function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
 function qbar(pct,level){const track=el('div','qbar'),fill=el('div','qfill lv-'+level);fill.style.width=Math.max(0,Math.min(100,pct??0))+'%';track.append(fill);return track}
+function closeTail(){const unit=tailUnit;tailUnit=null;tailGeneration++;clearTimeout(tailTimer);tailTimer=null;document.getElementById('tail-panel').hidden=true;const button=[...document.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===unit);if(button)button.focus()}
+function scheduleTail(generation,delay=2000){clearTimeout(tailTimer);tailTimer=setTimeout(()=>pollTail(generation),delay)}
+async function pollTail(generation){if(!tailUnit||generation!==tailGeneration||tailBusy)return;tailBusy=true;const unit=tailUnit;let retry=true;try{const r=await fetch('/api/agents/'+encodeURIComponent(unit)+'/tail',{cache:'no-store'});if(r.status===404){if(generation===tailGeneration&&tailUnit===unit)document.getElementById('tail-notice').textContent='This agent is no longer available';retry=false;return}if(!r.ok)throw Error();const data=await r.json();if(generation!==tailGeneration||tailUnit!==unit)return;document.getElementById('tail-title').textContent='Agent tail · '+unit+' · '+data.state;document.getElementById('tail-notice').textContent=data.notice||'';const output=document.getElementById('tail-output'),bottom=output.scrollTop+output.clientHeight>=output.scrollHeight-4,scrollTop=output.scrollTop;output.textContent=data.text||'';if(bottom)output.scrollTop=output.scrollHeight;else output.scrollTop=scrollTop;if(data.state!=='running'&&data.state!=='idle'){retry=false;return}}catch{if(generation===tailGeneration)document.getElementById('tail-notice').textContent='Could not load agent output · retrying'}finally{tailBusy=false;if(tailUnit&&generation!==tailGeneration)pollTail(tailGeneration);else if(retry&&tailUnit===unit&&generation===tailGeneration)scheduleTail(generation)}}
+function openTail(agent){tailUnit=agent.unit;tailGeneration++;const generation=tailGeneration;clearTimeout(tailTimer);const panel=document.getElementById('tail-panel');panel.hidden=false;panel.focus();document.getElementById('tail-title').textContent='Agent tail · '+agent.unit;document.getElementById('tail-notice').textContent='Loading…';document.getElementById('tail-output').textContent='';pollTail(generation)}
 
 function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue||{holders:[],waiters:[]};
   const empty=!(q.holders||[]).length&&!(q.waiters||[]).length;
@@ -277,17 +291,18 @@ function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
 const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
-function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
+function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit;const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
   for(const a of live){const k=shortWorkspace(a.workspace)+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
   for(const [name,items] of groups){
     const head=el('div','group-head');head.append(el('span','',name),el('span','n','· '+items.length));
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
-      const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');
+      const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
       top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
-      const foot=el('div','foot'),secs=el('span','',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
+      const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
+      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('mousedown',event=>{if(event.button===0&&!tail.disabled){event.preventDefault();openTail(a)}});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -303,7 +318,9 @@ function renderAgents(s){const c=box('agents');c.replaceChildren();const {live,e
     for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
       r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
         el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
-    c.append(d)}}
+    c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
+
+function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
 function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
   for(const q of lines){
@@ -406,9 +423,10 @@ async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});i
   setTimeout(poll,3000)}
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
 async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
-setInterval(()=>{if(online&&lastSnapshot)renderAgents(lastSnapshot)},1000);
+setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();
 document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
+document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 
 export interface DashServerOptions {
@@ -424,6 +442,87 @@ export interface DashServerOptions {
   pickReview?: (args: string[], cwd?: string) => { code: number; output: string };
   /** Test seam for the rotation history, written only once a re-picked review has started. */
   recordPick?: typeof recordPick;
+  /** Test seam for pane reads; production uses the existing herdr/tmux reader with a short command timeout. */
+  readTailPane?: (pane: string) => string | undefined;
+}
+
+type TailReply = { state: string; source: "log" | "screen" | "answer"; text: string; notice?: string; truncated: boolean };
+
+/** Removes tail replies outside the short reuse window so quiet units cannot accumulate in a long-lived server. */
+export function evictExpiredTailCache<T extends { at: number }>(tails: Map<string, T>, now = Date.now()): void {
+  for (const [unit, entry] of tails) if (now - entry.at >= 1000) tails.delete(unit);
+}
+
+/** Reads only the final bounded byte window of an artifact. */
+function readTailFile(file: string): { text: string; truncated: boolean } | undefined {
+  try {
+    const fd = openSync(file, "r");
+    try {
+      const size = fstatSync(fd).size, length = Math.min(size, TAIL_MAX_BYTES), offset = size - length, buffer = Buffer.alloc(length);
+      readSync(fd, buffer, 0, length, offset);
+      let text = buffer.toString("utf8");
+      if (offset) {
+        const previous = Buffer.alloc(1);
+        readSync(fd, previous, 0, 1, offset - 1);
+        if (previous[0] !== 10) text = text.replace(/^[^\n]*(?:\n|$)/, "");
+      }
+      return { text, truncated: offset > 0 };
+    } finally { closeSync(fd); }
+  } catch { return undefined; }
+}
+
+/** Removes terminal control sequences before returning agent output to a browser. */
+function cleanTail(text: string): string {
+  return text.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|[()][0-2A-Z])/g, "")
+    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, "");
+}
+
+/** Resolves tail data from a unit in the current dashboard snapshot, never from a client supplied path. */
+function agentTail(unit: string, board: Snapshot, options: DashServerOptions): TailReply | undefined {
+  const agent = board.agents.find((item) => item.unit === unit);
+  if (!agent || !agent.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(agent.workspace)) return undefined;
+  const stateFile = join(stateDir(), "agents", `${unit}.json`);
+  let run: { prefix?: string; at?: string };
+  try { run = JSON.parse(readFileSync(stateFile, "utf8")) as typeof run; } catch { return { state: agent.state, source: "log", text: "", notice: "Run details are unavailable", truncated: false }; }
+  const prefix = typeof run.prefix === "string" ? run.prefix : "";
+  if (!prefix) return { state: agent.state, source: "log", text: "", notice: "Run prefix is unavailable", truncated: false };
+  let job: { unit?: string; format?: string; tui?: boolean } = {};
+  try { job = JSON.parse(readFileSync(`${prefix}.job.json`, "utf8")) as typeof job; } catch { /* the state record can outlive its job */ }
+  if (job.unit && job.unit !== unit) return { state: agent.state, source: "log", text: "", notice: "This run's prefix belongs to another unit; output is unavailable", truncated: false };
+  try {
+    for (const file of readdirSync(join(stateDir(), "agents"))) {
+      if (!file.endsWith(".json") || file === `${unit}.json`) continue;
+      try {
+        const other = JSON.parse(readFileSync(join(stateDir(), "agents", file), "utf8")) as { prefix?: string; at?: string };
+        if (other.prefix === prefix && Date.parse(other.at ?? "") > Date.parse(run.at ?? ""))
+          return { state: agent.state, source: "log", text: "", notice: "This run's prefix has been reused; output is unavailable", truncated: false };
+      } catch { /* ignore torn unrelated state records */ }
+    }
+  } catch { /* no state directory listing */ }
+  let result: TailReply;
+  if (agent.state !== "running" && agent.state !== "idle") {
+    const answer = readTailFile(`${prefix}.out.md`);
+    result = answer?.text.trim() ? { state: agent.state, source: "answer", text: answer.text, truncated: answer.truncated }
+      : tailFromLog(prefix, agent.state, job.format);
+  } else if (job.tui) {
+    let pane = "";
+    try { pane = readFileSync(`${prefix}.pane`, "utf8").trim(); } catch { /* launch may not have recorded its screen yet */ }
+    const reader = options.readTailPane ?? ((id: string) => readPane(id, 80, (command, args) => spawnSync(command, args, { encoding: "utf8", timeout: 750 })));
+    const screen = pane ? reader(pane) : undefined;
+    result = screen === undefined ? { state: agent.state, source: "screen", text: "", notice: "Screen is closed or unavailable", truncated: false }
+      : { state: agent.state, source: "screen", text: screen, truncated: false };
+  } else result = tailFromLog(prefix, agent.state, job.format);
+  const safe = String(scrub(cleanTail(result.text))), rendered = safe.slice(-TAIL_RENDER_MAX);
+  return { ...result, text: rendered, truncated: result.truncated || rendered.length < safe.length };
+}
+
+function tailFromLog(prefix: string, state: string, format: string | undefined): TailReply {
+  const data = readTailFile(`${prefix}.log`);
+  if (!data) return { state, source: "log", text: "", notice: "Log file is missing or unavailable", truncated: false };
+  const show = (FORMATS[format ?? "text"] ?? FORMATS.text).show;
+  const lines = data.text.split(/\r?\n/).filter(Boolean).map((line) => { try { return show(line); } catch { return undefined; } }).filter((line): line is string => typeof line === "string");
+  const text = lines.join("");
+  return { state, source: "log", text, notice: text ? undefined : "No displayable output in the log window", truncated: data.truncated };
 }
 
 type DashAction = { action: string; [key: string]: unknown };
@@ -803,6 +902,8 @@ function scrub(value: unknown): unknown {
 export function createDashHandler(options: DashServerOptions) {
   let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
   const workPreviews = new Map<string, WorkPreview>();
+  const tails = new Map<string, { at: number; value: TailReply }>();
+  const tailsInFlight = new Map<string, Promise<TailReply | undefined>>();
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     if (!loopbackHost(req)) { res.writeHead(403); res.end("Forbidden"); return; }
     const path = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`).pathname;
@@ -838,6 +939,33 @@ export function createDashHandler(options: DashServerOptions) {
     }
     if (req.method !== "GET") { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
     if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'", "X-Frame-Options": "DENY" }); res.end(options.readOnly ? DASH_HTML.replace('data-actions="enabled"', 'data-actions="disabled"') : DASH_HTML); return; }
+    const tailRoute = /^\/api\/agents\/([^/]+)\/tail$/.exec(path);
+    if (tailRoute) {
+      evictExpiredTailCache(tails);
+      if (req.headers["sec-fetch-site"] !== undefined && !["same-origin", "none"].includes(req.headers["sec-fetch-site"] as string)) {
+        jsonReply(res, 403, { notice: "Tail request is not same-origin" }); return;
+      }
+      let unit = "";
+      try { unit = decodeURIComponent(tailRoute[1]); } catch { /* malformed escape */ }
+      if (!unit) { res.writeHead(404); res.end("Not Found"); return; }
+      try {
+        const board = await options.getBoard();
+        const current = board.agents.find((agent) => agent.unit === unit);
+        if (!current?.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(current.workspace)) { res.writeHead(404); res.end("Not Found"); return; }
+        const cached = tails.get(unit);
+        if (cached && Date.now() - cached.at < 1000) { jsonReply(res, 200, cached.value); return; }
+        let pending = tailsInFlight.get(unit);
+        if (!pending) {
+          pending = Promise.resolve(agentTail(unit, board, options)).finally(() => tailsInFlight.delete(unit));
+          tailsInFlight.set(unit, pending);
+        }
+        const value = await pending;
+        if (!value) { res.writeHead(404); res.end("Not Found"); return; }
+        tails.set(unit, { at: Date.now(), value });
+        jsonReply(res, 200, value);
+      } catch { jsonReply(res, 200, { state: "unknown", source: "log", text: "", notice: "Agent output is unavailable", truncated: false }); }
+      return;
+    }
     const answerRoute = /^\/api\/issues\/([^/]+)\/answer$/.exec(path);
     if (answerRoute) {
       const query = new URL(req.url ?? "/", `http://localhost:${req.socket.localPort}`);
