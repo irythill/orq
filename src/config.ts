@@ -14,6 +14,7 @@ export const DEFAULTS: Obj = {
     agent_mem_max: "5G", // memory cap per agent (node tools inside it get a V8 heap of this minus 1 GB)
     agent_swap_max: "1G",
     test_mem_max: "6G", // cap per test suite (orq verify, orq baseline)
+    test_timeout_min: 20, // wall time per test command; 0 disables
     agent_priority: "low", // CPU/IO priority of agents: low (yield to the desktop when busy) | idle | normal (unchanged)
     mem_enforce: "auto", // auto (kernel cap where possible, else watchdog) | kernel | watchdog | off
     test_slots: 1, // test suites in parallel on the machine

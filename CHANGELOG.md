@@ -5,6 +5,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- `orq verify` and `orq baseline` stop test commands at the configured `machine.test_timeout_min` limit (20 minutes by default; baseline gets three times as long), report timed-out runs, and release the test queue slot. (#401)
+
 ## [0.37.0] — 2026-12-26
 
 ### Added
