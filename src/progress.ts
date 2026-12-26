@@ -94,33 +94,42 @@ export function createTuiEvidence(record: (activity: string, source: "screen" | 
 }
 
 /** Read at most the final 16 KB of a live run's log or transcript. */
-function tail(file: string, observe?: ProgressReadObserver): { text: string; at?: number } {
+function tail(file: string, observe?: ProgressReadObserver, bytes = 16_384): { text: string; at?: number; partialFirstLine?: boolean } {
   let fd: number | undefined;
   try {
     observe?.(file);
     fd = openSync(file, "r");
-    const size = fstatSync(fd).size, buffer = Buffer.alloc(Math.min(size, 16_384));
-    readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    return { text: buffer.toString("utf8"), at: fstatSync(fd).mtimeMs };
+    const size = fstatSync(fd).size, from = Math.max(0, size - bytes), buffer = Buffer.alloc(Math.min(size, bytes));
+    readSync(fd, buffer, 0, buffer.length, from);
+    const before = Buffer.alloc(1);
+    if (from > 0) readSync(fd, before, 0, 1, from - 1);
+    return { text: buffer.toString("utf8"), at: fstatSync(fd).mtimeMs, partialFirstLine: from > 0 && before[0] !== 10 };
   } catch { return { text: "" }; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
-const transcriptCache = new Map<string, string | undefined>();
+const transcriptCache = new Map<string, string>();
 function transcriptPath(config: string, session: string): string | undefined {
   const key = config + "\0" + session;
-  if (!transcriptCache.has(key)) transcriptCache.set(key, claudeTranscript(config, session));
-  return transcriptCache.get(key);
+  const cached = transcriptCache.get(key);
+  if (cached) return cached;
+  const found = claudeTranscript(config, session);
+  if (found) transcriptCache.set(key, found);
+  return found;
 }
 
 function transcriptEvidence(file: string, now: number, observe?: ProgressReadObserver): { activity: string; at: number } | undefined {
-  for (const line of tail(file, observe).text.split(/\r?\n/).reverse()) {
-    try {
-      const j = JSON.parse(line) as Record<string, any>, activity = logActivity(line);
-      if (activity) return { activity, at: epoch(j.timestamp) ?? now };
-    } catch { /* partial transcript line */ }
-  }
-  return undefined;
+  const first = tail(file, observe), parse = (text: string, modifiedAt?: number) => {
+    for (const line of text.split(/\r?\n/).reverse()) {
+      try {
+        const j = JSON.parse(line) as Record<string, any>, activity = logActivity(line);
+        if (activity) return { activity, at: epoch(j.timestamp) ?? modifiedAt ?? now };
+      } catch { /* partial transcript line */ }
+    }
+    return undefined;
+  };
+  const activity = parse(first.text, first.at);
+  return activity ?? (first.partialFirstLine ? parse(tail(file, observe, 262_144).text, first.at) : undefined);
 }
 
 /** Map board-authoritative agent rows and read evidence only for rows that are still live. */
@@ -138,8 +147,9 @@ function agentProgress(a: ProgressAgent, now: number, observe?: ProgressReadObse
   const savedAt = epoch(recorded.activityAt);
   if (savedAt && typeof recorded.activity === "string" && ["log", "screen", "worktree"].includes(String(recorded.activitySource)))
     candidates.push({ activity: compact(recorded.activity), at: savedAt, source: recorded.activitySource as Progress["activitySource"] });
-  const log = tail(a.prefix + ".log", observe);
-  if (log.text.trim()) candidates.push({ activity: logActivity(log.text) ?? "output", at: log.at ?? now, source: "log" });
+  let log = tail(a.prefix + ".log", observe), parsedLog = logActivity(log.text);
+  if (!parsedLog && log.partialFirstLine) { log = tail(a.prefix + ".log", observe, 262_144); parsedLog = logActivity(log.text); }
+  if (log.text.trim()) candidates.push({ activity: parsedLog ?? "output", at: log.at ?? now, source: "log" });
   const job = obj(a.prefix + ".job.json");
   if (job?.tui && job.format === "claude" && typeof job.session === "string") {
     const env = job.env as Record<string, unknown> | undefined;
@@ -171,9 +181,10 @@ function testProgress(workspace: string, folder: string, kind: "verify" | "basel
   let names: string[] = []; try { names = readdirSync(folder); } catch { return []; }
   const out: Progress[] = [], seen = new Set<string>();
   const add = (prefix: string, live: boolean): void => {
-    if (seen.has(prefix)) return; seen.add(prefix);
+    if (seen.has(prefix)) return;
     const pidFile = prefix + ".pid", doneFile = prefix + ".done";
-    const job = obj(prefix + ".job.json"); if (!job) return;
+    const job = obj(prefix + ".job.json"); if (!job || job.cmd !== kind) return;
+    seen.add(prefix);
     let state: ProgressState, status: string | undefined, startedAt: number | undefined;
     if (live) {
       let pid = 0; try { pid = Number(readFileSync(pidFile, "utf8").trim()); } catch { return; }
@@ -186,8 +197,9 @@ function testProgress(workspace: string, folder: string, kind: "verify" | "basel
     }
     let evidence: { activity: string; at?: number } | undefined;
     if (live && kind === "verify") {
-      const log = tail(prefix + ".log", observe);
-      if (log.text.trim()) evidence = { activity: "test output", at: log.at };
+      let log = tail(prefix + ".log", observe), parsedLog = logActivity(log.text);
+      if (!parsedLog && log.partialFirstLine) { log = tail(prefix + ".log", observe, 262_144); parsedLog = logActivity(log.text); }
+      if (log.text.trim()) evidence = { activity: parsedLog ?? "test output", at: log.at };
     }
     out.push({ unit: kind + ":" + workspace + ":" + basename(dirname(prefix)) + ":" + basename(prefix), kind, workspace,
       ...(kind === "verify" ? { issue: basename(dirname(prefix)) } : {}), label: basename(prefix), title: String(job.title ?? ""), phase: kind, state,

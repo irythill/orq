@@ -139,6 +139,8 @@ test("progress: scope, authoritative states, reused prefixes and live test queue
   ];
   writeFileSync(join(state, "live.json"), JSON.stringify({ prefix, pid: process.pid, progress: { activity: "output", activityAt: 10, activitySource: "log" } }));
   writeFileSync(prefix + ".log", "safe custom output\r\n");
+  writeFileSync(prefix + ".job.json", JSON.stringify({ cmd: "agent", title: "GH-121 impl shared" }));
+  writeFileSync(prefix + ".pid", String(process.pid));
   writeFileSync(jobPrefix + ".job.json", JSON.stringify({ cmd: "verify", out: jobPrefix, title: "GH-121 verify api", ws, repo: "api" }));
   writeFileSync(jobPrefix + ".pid", String(process.pid));
   const baselinePrefix = join(ws, ".orquestra", "baseline", "api-main.txt"); mkdirSync(dirname(baselinePrefix), { recursive: true });
@@ -164,15 +166,16 @@ test("progress: scope, authoritative states, reused prefixes and live test queue
     assert.equal(rows.find((r) => r.unit === "live")?.phase, "fix");
     assert.equal(rows.some((r) => r.unit === "foreign"), false);
     assert.equal(opened.some((file) => file.startsWith(oldPrefix)), false);
-    assert.equal(rows.filter((r) => r.kind === "verify").length, 1);
+    assert.equal(rows.filter((r) => r.kind === "verify").length, 2);
     assert.deepEqual([rows.find((r) => r.label === "verify-ended")?.state, rows.find((r) => r.label === "verify-ended")?.status], ["ended", "fail"]);
     assert.equal(opened.includes(endedTest + ".log"), false);
-    assert.equal(rows.find((r) => r.kind === "verify")?.state, "queued");
+    assert.equal(rows.find((r) => r.label === "verify-api")?.state, "queued");
+    assert.equal(rows.some((r) => r.label === "impl-shared" && r.kind === "verify"), false);
     assert.equal(rows.filter((r) => r.kind === "baseline").length, 1);
     assert.equal(rows.some((r) => r.label === "verify-old"), false);
     writeFileSync(lock, JSON.stringify({ pid: process.pid, label: "verify GH-121 api", held: true }));
     rows = collectProgress([ws], oldAndLive, now, 24, (file) => opened.push(file));
-    assert.equal(rows.find((r) => r.kind === "verify")?.state, "running");
+    assert.equal(rows.find((r) => r.label === "verify-api")?.state, "running");
     writeFileSync(jobPrefix + ".done", "status=ok at=2026-12-26T00:00:00Z\n"); rmSync(jobPrefix + ".pid");
     rows = collectProgress([ws], oldAndLive, now, 24, (file) => opened.push(file));
     assert.deepEqual([rows.find((r) => r.kind === "verify")?.state, rows.find((r) => r.kind === "verify")?.status], ["ended", "ok"]);
@@ -253,22 +256,64 @@ test("progress: Claude transcript activity uses its event timestamp and config f
   const { root, env } = sandbox(), ws = join(root, "ws"), cfg = join(root, "claude"), prefix = join(ws, ".orquestra", "GH-121", "impl-screen");
   const stateDir = join(root, "state", "orq", "agents"); mkdirSync(stateDir, { recursive: true }); mkdirSync(dirname(prefix), { recursive: true });
   const transcript = join(cfg, "projects", "workspace-slug", "session-progress.jsonl"); mkdirSync(dirname(transcript), { recursive: true });
-  writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: "1970-01-01T00:01:40.000Z", message: { content: [{ type: "text", text: "private prose" }] } }) + "\r\n");
-  utimesSync(transcript, new Date(500_000), new Date(500_000));
   writeFileSync(prefix + ".job.json", JSON.stringify({ tui: true, format: "claude", session: "session-progress", env: {} }));
   writeFileSync(join(stateDir, "claude-unit.json"), JSON.stringify({ prefix, pid: process.pid, progress: { activity: "screen changed", activityAt: 50_000, activitySource: "screen" } }));
   const oldState = process.env.XDG_STATE_HOME, oldClaude = process.env.CLAUDE_CONFIG_DIR;
   process.env.XDG_STATE_HOME = env.XDG_STATE_HOME; process.env.CLAUDE_CONFIG_DIR = cfg;
   try {
     const { collectProgress } = await import("./progress.js");
-    const row = collectProgress(undefined, [{ unit: "claude-unit", title: "Screen", agent: "claude", state: "running", pid: process.pid,
-      prefix, issue: "GH-121", label: "impl-screen", workspace: ws, startedAt: 10_000 }], 600_000)[0];
+    const agent = [{ unit: "claude-unit", title: "Screen", agent: "claude", state: "running" as const, pid: process.pid,
+      prefix, issue: "GH-121", label: "impl-screen", workspace: ws, startedAt: 10_000 }];
+    const beforeTranscript = collectProgress(undefined, agent, 600_000)[0];
+    assert.equal(beforeTranscript.activitySource, "screen");
+    writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: "1970-01-01T00:01:40.000Z", message: { content: [{ type: "text", text: "private prose" }] } }) + "\r\n");
+    utimesSync(transcript, new Date(500_000), new Date(500_000));
+    const row = collectProgress(undefined, agent, 600_000)[0];
     assert.deepEqual([row.activity, row.activitySource, row.activityAt], ["assistant", "transcript", 100_000]);
+    const secondPrefix = join(ws, ".orquestra", "GH-121", "impl-screen-two");
+    writeFileSync(secondPrefix + ".job.json", JSON.stringify({ tui: true, format: "claude", session: "session-progress-two", env: {} }));
+    writeFileSync(join(stateDir, "claude-unit-two.json"), JSON.stringify({ prefix: secondPrefix, pid: process.pid }));
+    const secondTranscript = join(cfg, "projects", "workspace-slug", "session-progress-two.jsonl");
+    writeFileSync(secondTranscript, JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }] } }) + "\n");
+    utimesSync(secondTranscript, new Date(550_000), new Date(550_000));
+    const second = collectProgress(undefined, [{ ...agent[0], unit: "claude-unit-two", prefix: secondPrefix }], 600_000)[0];
+    assert.deepEqual([second.activity, second.activitySource, second.activityAt], ["Read", "transcript", 550_000]);
   } finally {
     if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
     if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("progress: a large live stream tail gets one 256 KB fallback", async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws"), prefix = join(ws, ".orquestra", "GH-121", "impl-large"), state = join(root, "state", "orq", "agents");
+  mkdirSync(state, { recursive: true }); mkdirSync(dirname(prefix), { recursive: true });
+  writeFileSync(join(state, "large-unit.json"), JSON.stringify({ prefix, pid: process.pid }));
+  writeFileSync(prefix + ".log", JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }, { type: "text", text: "x".repeat(200_000) }] } }));
+  const oldState = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  try {
+    const { collectProgress } = await import("./progress.js"), opened: string[] = [];
+    const row = collectProgress(undefined, [{ unit: "large-unit", title: "Large", agent: "codex", state: "running", pid: process.pid,
+      prefix, issue: "GH-121", label: "impl-large", workspace: ws }], Date.now(), 24, (file) => opened.push(file))[0];
+    assert.equal(row.activity, "Read");
+    assert.equal(opened.filter((file) => file === prefix + ".log").length, 2);
+  } finally { if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("progress scope uses configured workspace and refreshes newly live workspace scope", async () => {
+  const { root, env } = sandbox(), configured = join(root, "configured"), later = join(root, "later"), oldState = process.env.XDG_STATE_HOME;
+  mkdirSync(join(configured, ".orq"), { recursive: true }); mkdirSync(join(later, ".orquestra", "GH-121"), { recursive: true });
+  writeFileSync(join(configured, ".orq", "workspace.toml"), "");
+  const oldCwd = process.cwd(); process.env.XDG_STATE_HOME = env.XDG_STATE_HOME; process.chdir(configured);
+  try {
+    const { progressScope } = await import("./commands/progress.js");
+    assert.deepEqual(progressScope([], true), [configured]);
+    assert.deepEqual(progressScope([], true), [configured]);
+    mkdirSync(join(env.XDG_STATE_HOME!, "orq", "agents"), { recursive: true });
+    writeFileSync(join(env.XDG_STATE_HOME!, "orq", "agents", "later.json"), JSON.stringify({ prefix: join(later, ".orquestra", "GH-121", "impl"), pid: process.pid, at: new Date().toISOString() }));
+    assert.deepEqual(progressScope([], true), [configured, later]);
+    assert.deepEqual(progressScope([], true, [later]), [configured, later]);
+  } finally { process.chdir(oldCwd); if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState; rmSync(root, { recursive: true, force: true }); }
 });
 
 test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {

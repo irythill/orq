@@ -24,6 +24,11 @@ export function progressWatchStep(seen: Map<string, string>, rows: Progress[]): 
   return out;
 }
 
+/** Rebuild the board-equivalent scope each watch tick and retain runs awaiting their end line. */
+export function progressScope(workspaces: string[], implicit: boolean, retained: Iterable<string> = []): string[] {
+  return [...new Set([...boardScope(workspaces, implicit), ...retained])];
+}
+
 /** Parse and run `orq progress`. */
 export async function progress(argv: string[]): Promise<number> {
   const workspaces: string[] = []; let issue: string | undefined, json = false, watch = false, interval = 5;
@@ -36,10 +41,9 @@ export async function progress(argv: string[]): Promise<number> {
     else if (a === "--interval") { const n = Number(argv[i + 1]); if (!argv[i + 1] || !Number.isFinite(n)) { console.error(USAGE); return 2; } interval = Math.max(1, n); i++; }
     else { console.error(USAGE); return 2; }
   }
-  const implicit = workspaces.length === 0;
-  if (implicit) workspaces.push(resolve(process.cwd()));
-  const scope = boardScope(workspaces, implicit), seen = new Map<string, string>();
+  const implicit = workspaces.length === 0, seen = new Map<string, string>(), retained = new Map<string, string>();
   const show = async () => {
+    const scope = progressScope(workspaces, implicit, retained.values());
     const now = Date.now(), rows = await progressAgentRows(now, scope), all = collectProgress(scope, rows, now)
       .filter((p) => !issue || p.issue?.toLowerCase() === issue.toLowerCase());
     if (!watch) {
@@ -48,7 +52,13 @@ export async function progress(argv: string[]): Promise<number> {
       if (json) console.log(JSON.stringify(live)); else live.forEach((p) => console.log(line(p, Date.now())));
       return;
     }
-    for (const p of progressWatchStep(seen, all)) if (json) console.log(JSON.stringify(p)); else console.log(line(p, Date.now()));
+    for (const p of all) if (["running", "idle", "blocked", "queued"].includes(p.state) && p.workspace) retained.set(p.unit, p.workspace);
+    const changed = progressWatchStep(seen, all);
+    for (const p of changed) {
+      if (p.state === "ended" || p.state === "died") retained.delete(p.unit);
+      if (json) console.log(JSON.stringify(p)); else console.log(line(p, Date.now()));
+    }
+    for (const unit of [...retained.keys()]) if (!seen.has(unit)) retained.delete(unit);
   };
   await show();
   while (watch) { await pause(interval * 1000); await show(); }
