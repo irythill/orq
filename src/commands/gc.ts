@@ -260,13 +260,15 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
   }
 
   // Durable inbox events (src/inbox.ts): acked or superseded, and older than the same retention as issue folders.
-  // The event file is removed before its markers, so an interrupted removal can't leave an acked event looking
-  // pending again.
+  // removeEvent() removes the event file before its markers, and only removes the markers once that succeeded —
+  // on a real failure (Windows: a reader still has the file open) it reports the event as not removed rather than
+  // claiming success.
   const inboxEvents = gcCandidates(ws, clock() - retentionDays * 86400_000);
-  if (yes) for (const e of inboxEvents) removeEvent(e.id);
+  const removedInboxIds = new Set<string>();
+  if (yes) for (const e of inboxEvents) if (removeEvent(e.id)) removedInboxIds.add(e.id);
 
   const agentStates = stale.map(({ unit, state, ageHours }) => ({ unit, state, ageHours, removed: yes }));
-  const inboxRows = inboxEvents.map(({ id, kind, issue, at }) => ({ id, kind, issue, at, removed: yes }));
+  const inboxRows = inboxEvents.map(({ id, kind, issue, at }) => ({ id, kind, issue, at, removed: removedInboxIds.has(id) }));
   if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows, agentStates, inboxEvents: inboxRows }));
   else {
     const table = [["REPO", "WORKTREE", "BRANCH", "VERDICT", "REASON"], ...rows.map((r) => [r.repo, r.worktree, r.branch, r.verdict, r.reason])];
@@ -286,7 +288,10 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
   }
   if (inboxEvents.length && !json) {
     console.log(`\n${"Inbox events"}`);
-    for (const e of inboxEvents) console.log(`${yes ? "REMOVED" : "ACKED/SUPERSEDED"}  ${e.id}  ${e.kind}${e.issue ? `  issue=${e.issue}` : ""}`);
+    for (const e of inboxEvents) {
+      const label = removedInboxIds.has(e.id) ? "REMOVED" : yes ? "REMOVE FAILED" : "ACKED/SUPERSEDED";
+      console.log(`${label}  ${e.id}  ${e.kind}${e.issue ? `  issue=${e.issue}` : ""}`);
+    }
     if (!yes) console.log(`--yes removes these (retention ${retentionDays}d)`);
   }
   return failed || archiveFailed ? 1 : 0;

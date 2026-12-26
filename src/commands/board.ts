@@ -30,6 +30,9 @@ export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 export const QTTL = 300_000;
+// orq inbox --wait's own staleness window for the same CI data: someone is actively waiting on it, so 5 minutes
+// (QTTL, the board's redraw-friendly window) would answer too late. The board's own TTL above is unchanged.
+export const WAIT_CI_TTL = 60_000;
 const HIDE_H = 6, RETENTION_H = 24;
 type Table = Map<number, [number, number]>;
 
@@ -414,13 +417,18 @@ function ci(wss: string[], now: number): Snapshot["ci"] {
 
 // Inbox: cheap to compute (local files, no network) but still one JSON read per event, so a live board redrawing
 // every second skips it when nothing in <state>/inbox/ changed since the last redraw (inboxSignature(): a stat of
-// the directory, never an event's own contents).
-let inboxCache: { sig: string; result: OwnerSummary[] } | undefined;
-function inboxSummary(wss: string[]): OwnerSummary[] {
-  const sig = `${inboxSignature()}|${wss.join(",")}`;
-  if (inboxCache?.sig === sig) return inboxCache.result;
+// the directory, never an event's own contents). effectiveOwner() also resolves each event's claim/handoff files,
+// which inboxSignature() doesn't cover (that would mean a signature over every issue's owner/handoff file, not just
+// one directory stat) — a 15s time-based expiry on top catches a takeover or handoff instead, at the cost of up to
+// 15s of showing the previous owner.
+let inboxCache: { sig: string; at: number; result: OwnerSummary[] } | undefined;
+// Exported only so a test can exercise the 15s expiry directly (via a patched Date.now), without driving the
+// whole board through two full redraws a real 15s apart.
+export function inboxSummary(wss: string[]): OwnerSummary[] {
+  const sig = `${inboxSignature()}|${wss.join(",")}`, now = Date.now();
+  if (inboxCache?.sig === sig && now - inboxCache.at < 15_000) return inboxCache.result;
   const result = summarizeByOwner(wss);
-  inboxCache = { sig, result };
+  inboxCache = { sig, at: now, result };
   return result;
 }
 

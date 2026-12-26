@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { collectedAt } from "../ci.js";
 import { getPath, loadConfig } from "../config.js";
 import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, readEvent, setState } from "../inbox.js";
-import { QTTL, startCollectCi } from "./board.js";
+import { startCollectCi, WAIT_CI_TTL } from "./board.js";
 import { conductorIdentity } from "./claim.js";
 
 export const USAGE = `orq inbox [--json] [--peek] [--issue <ID>] [-w <workspace>]   the caller's events not yet acked, oldest first (marks them consumed; --peek doesn't)
@@ -35,14 +35,22 @@ function matching(me: string, issue: string | undefined, ws: string | undefined)
   return allEvents().filter((e) => effectiveOwner(e) === me && (!issue || e.issue === issue) && (!ws || e.ws === ws) && !isSuperseded(e));
 }
 
+/** The value that follows a flag expecting one: missing (end of argv) or itself another flag (starts with "-",
+ *  which also rejects a negative number) is not a value — `--issue --all`, `-w --json`, a bare trailing
+ *  `--timeout` must all be usage errors, never one flag silently eating another's name. */
+function flagValue(argv: string[], i: number): string | undefined {
+  const v = argv[i + 1];
+  return v !== undefined && !v.startsWith("-") ? v : undefined;
+}
+
 async function ack(argv: string[]): Promise<number> {
   let issue: string | undefined, ws: string | undefined, all = false;
   const ids: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--issue") { if (++i >= argv.length) { console.error(USAGE); return 2; } issue = argv[i]; }
+    if (a === "--issue") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } issue = v; i++; }
     else if (a === "--all") all = true;
-    else if (a === "-w") { if (++i >= argv.length) { console.error(USAGE); return 2; } ws = resolve(argv[i]); }
+    else if (a === "-w") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } ws = resolve(v); i++; }
     else if (!a.startsWith("-")) ids.push(a); else { console.error(USAGE); return 2; }
   }
   if (!ids.length && issue === undefined && !all) { console.error(USAGE); return 2; }
@@ -80,12 +88,12 @@ export async function inbox(argv: string[]): Promise<number> {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") json = true; else if (a === "--peek") peek = true; else if (a === "--wait") wait = true;
-    else if (a === "--timeout") { if (++i >= argv.length) { console.error(USAGE); return 2; } timeout = Number(argv[i]); }
-    else if (a === "--issue") { if (++i >= argv.length) { console.error(USAGE); return 2; } issue = argv[i]; }
-    else if (a === "-w") { if (++i >= argv.length) { console.error(USAGE); return 2; } ws = resolve(argv[i]); }
+    else if (a === "--timeout") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } timeout = Number(v); i++; }
+    else if (a === "--issue") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } issue = v; i++; }
+    else if (a === "-w") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } ws = resolve(v); i++; }
     else { console.error(USAGE); return 2; }
   }
-  if (Number.isNaN(timeout)) { console.error(USAGE); return 2; }
+  if (!(timeout >= 0)) { console.error(USAGE); return 2; } // also rejects NaN (non-numeric) and negative
   const { me } = conductorIdentity();
   const mine = (unconsumedOnly: boolean) => matching(me, issue, ws)
     .filter((e) => !hasState(e.id, "acked") && (!unconsumedOnly || !hasState(e.id, "consumed")))
@@ -98,11 +106,23 @@ export async function inbox(argv: string[]): Promise<number> {
     return 0;
   }
   // CI without a board: a stale workspace starts the same detached collector `orq board` uses (shared code, same
-  // TTL and duplicate-collector guard). This call never blocks on `gh` itself; it only maybe starts a process that does.
+  // duplicate-collector guard), re-checked a few times a second while waiting rather than once up front — a CI
+  // change can land well into a long wait. WAIT_CI_TTL (60s), not the board's QTTL (5min): someone is actively
+  // waiting here, so the board's redraw-friendly window would answer too late. This call never blocks on `gh`
+  // itself; it only maybe starts a process that does.
   const ciWs = ciWorkspace(ws);
-  if (ciWs) { const at = collectedAt(ciWs); if (at === undefined || Date.now() - at > QTTL) startCollectCi([ciWs]); }
+  let lastCiCheck = 0;
+  const maybeCollectCi = () => {
+    if (!ciWs) return;
+    const now = Date.now();
+    if (now - lastCiCheck < 2000) return; // cheap: at most every couple seconds, not every poll tick
+    lastCiCheck = now;
+    const at = collectedAt(ciWs);
+    if (at === undefined || now - at > WAIT_CI_TTL) startCollectCi([ciWs]);
+  };
   const end = timeout > 0 ? Date.now() + timeout * 1000 : Infinity;
   for (;;) {
+    maybeCollectCi();
     const evs = mine(true);
     if (evs.length) {
       show(evs, json);

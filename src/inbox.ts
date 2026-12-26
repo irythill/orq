@@ -55,9 +55,14 @@ function persistEvent(id: string, rest: Omit<Event, "id" | "at">): Event {
 }
 
 /** Persists a run's outcome, before `.done` is written and before any transport. Idempotent: a retry with the
- *  same prefix/token/status returns the event already on disk instead of writing again. When `status` is not
- *  `unconfirmed`, also marks that run's earlier tentative `unconfirmed` event (if any) superseded, so it drops out
- *  of listings. */
+ *  same prefix/token/status returns the event already on disk instead of writing again. Handles both orderings of
+ *  a run's tentative `unconfirmed` event (the missing-hook watch) racing its final one (the real hook, or `orq
+ *  wait` synthesizing "died"): writing the final one marks an existing tentative one superseded (its id is
+ *  deterministic: the same prefix/token with status `unconfirmed`), and — seen live, the watch firing minutes
+ *  after the hook's own final write — writing the tentative one when a final one already exists marks the
+ *  tentative one superseded right away instead of leaving it to look pending forever. The reverse check has no
+ *  fixed status to compute an id from (any status but `unconfirmed` counts as final), so it finds the candidate
+ *  by prefix and confirms it belongs to this exact run by recomputing its id from its own status. */
 export function writeEvent(e: Omit<Event, "id" | "at"> & { token: string }): Event {
   const { token, ...rest } = e, prefix = e.prefix ?? "";
   const id = eventId(e.kind, prefix, token, e.status);
@@ -65,6 +70,10 @@ export function writeEvent(e: Omit<Event, "id" | "at"> & { token: string }): Eve
   if (e.status !== "unconfirmed") {
     const tentativeId = eventId(e.kind, prefix, token, "unconfirmed");
     if (tentativeId !== id && existsSync(eventFile(tentativeId))) createExclusive(markerFile(tentativeId, "superseded"), "");
+  } else if (prefix) {
+    const final = allEvents().find((o) => o.kind === e.kind && o.prefix === prefix && o.status !== "unconfirmed"
+      && eventId(o.kind, prefix, token, o.status) === o.id);
+    if (final) createExclusive(markerFile(id, "superseded"), "");
   }
   return ev;
 }
@@ -171,10 +180,14 @@ export function gcCandidates(ws: string, cutoff: number): Event[] {
 }
 
 /** Removes one event: the event file first, so an interrupted removal can never bring it back as a pending event
- *  (no file = invisible to `allEvents()`); its marker files after. Never throws. */
-export function removeEvent(id: string): void {
-  try { rmSync(eventFile(id), { force: true }); } catch { /* best effort */ }
-  for (const s of MARKERS) try { rmSync(markerFile(id, s), { force: true }); } catch { /* best effort */ }
+ *  (no file = invisible to `allEvents()`); its marker files only once that succeeded (or the file was already
+ *  gone) — if removing the event file itself fails (Windows: a reader still has it open), the markers are left
+ *  exactly as they were too, rather than making an acked event look pending again. Never throws; returns whether
+ *  the event is gone. */
+export function removeEvent(id: string): boolean {
+  try { rmSync(eventFile(id), { force: true }); } catch { return false; }
+  for (const s of MARKERS) try { rmSync(markerFile(id, s), { force: true }); } catch { /* best effort: harmless litter */ }
+  return true;
 }
 
 // --- board / orq notice summaries ----------------------------------------------------------------------------

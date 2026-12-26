@@ -279,12 +279,16 @@ function startDetached(argv: string[]): void {
     .on("error", () => append({ id: argv[2], ev: "failed", pane: argv[3], detail: "could not start the delivery process" })).unref();
 }
 
-/** The delivery process: `orq notice --send <id> <pane> <inboxId> <line>`. On a real success, marks `inboxId`
- *  delivered (src/inbox.ts) — a log line or popup (src/inbox.ts never calls herdr) never does. `d` is injectable
- *  (defaults to the real deps), same as `deliver`, so a failed/slow transport can be tested without real retries. */
+/** The delivery process: `orq notice --send <id> <pane> <inboxId> <line>`. On a real success WITH a pane to type
+ *  into, marks `inboxId` delivered (src/inbox.ts) — a log line, a popup, or signals-only with no pane at all
+ *  (src/inbox.ts never calls herdr) never does. `d` is injectable (defaults to the real deps), same as `deliver`,
+ *  so a failed/slow transport can be tested without real retries. */
 export async function send(id: string, pane: string, line: string, inboxId?: string, d: Deps = realDeps(id, pane, issueOf(line))): Promise<boolean> {
   const ok = await deliver(id, pane, line, d);
-  if (ok && inboxId) setState(inboxId, "delivered");
+  // deliver() returns true for an empty pane too (signals only, nothing to type into): that is not a delivery,
+  // so with item 7 of the inbox design (a delivered event is implicitly acked) it must not mark one either — an
+  // unread failure would otherwise be acked before anyone saw it.
+  if (ok && pane && inboxId) setState(inboxId, "delivered");
   return ok;
 }
 

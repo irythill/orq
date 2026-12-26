@@ -57,18 +57,17 @@ export function strategy(c: Capabilities): Strategy {
 /** Timeout for `orq wait` inside one foreground call: leave a margin under the harness limit. */
 export const loopTimeout = (c: Capabilities) => Math.max(30, c.foregroundTimeout - 30);
 
-/** The "Waiting strategy" section embedded in the generated conductor instructions. */
+/** The "Waiting strategy" section embedded in the generated conductor instructions. The "on start or resume, run
+ *  `orq inbox`" catch-up sentence lives only in templates/conductor.instructions.md's own step 1, not here — that
+ *  template already embeds this text's output, so repeating it here would print it twice in the generated file. */
 export function strategyText(agent: string, c: Capabilities): string {
-  const catchUp = "On start or resume, run `orq inbox` once for anything missed while away (finished children, CI, reviews).";
   const herdr = "In herdr (`HERDR_ENV=1`) the done line is typed into your pane by herdr: that is your wake-up; dispatch, report in one line and end your turn. CI and review events arrive the same way; nothing else is needed.";
   if (strategy(c) === "background-task") return `## Waiting strategy: background task (${agent})
-${catchUp}
 ${herdr}
 Elsewhere: after dispatching, run \`orq wait --any <prefix>...\` as a **background task** of your harness and end your
 turn. Its exit starts your next turn; its output is the done line. Wait again for the prefixes still pending. With no
 child pending but a PR's CI running, wait the same way on \`orq inbox --wait\` instead (exit 124 = nothing yet).`;
   if (strategy(c) === "manual") return `## Waiting strategy: manual (${agent})
-${catchUp}
 ${herdr}
 Elsewhere your harness can neither wake you when a child ends nor keep a foreground wait open, so you cannot continue
 by yourself. After dispatching, tell the user plainly: which prefixes are pending, that you will **not** continue on
@@ -76,7 +75,6 @@ your own, and that they resume you by messaging you (e.g. "status") once \`orq w
 returned. On that message, check \`<prefix>.done\` and act; never dispatch a child again just because it is still running.`;
   const t = loopTimeout(c);
   return `## Waiting strategy: foreground loop (${agent})
-${catchUp}
 ${herdr}
 Elsewhere your harness does **not** resume you when a background process ends, so never end your turn expecting a
 wake-up. After dispatching, report in one line, then loop:

@@ -68,7 +68,9 @@ time, while a retried or concurrent collection of the very same transition reuse
 - `orq inbox --wait [--timeout <s>]` returns at once if there is a never-consumed event, else blocks (polling about
   once a second) until one arrives; exit 124 on timeout, like `orq wait`. With no board running, a stale target
   workspace (`-w`, else the configured one, else the cwd, only if it has `.orquestra/`) starts the same detached CI
-  collector `orq board` uses; the wait loop itself never calls `gh`, so with no `gh` it simply never sees a CI event.
+  collector `orq board` uses — re-checked every couple of seconds for as long as the wait runs, not just once at the
+  start, under its own 60s staleness window (shorter than the board's 5 minutes: someone is actively waiting here).
+  The wait loop itself never calls `gh`, so with no `gh` it simply never sees a CI event.
 - `orq inbox ack <id>...` (or `--issue <ID> [-w <workspace>]` / `--all`, touching CONSUMED or DELIVERED events —
   DELIVERED because a herdr conductor, whose CI/review/done lines are typed straight into its pane, never calls
   `orq inbox`/`orq wait` to consume anything; a merely pending event stays) marks events acted on; an id acks the

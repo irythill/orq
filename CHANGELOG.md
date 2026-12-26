@@ -11,13 +11,16 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   herdr and replayable after a restart. New `orq inbox` lists, waits for and acknowledges events; a claim takeover or
   `orq handoff` retargets pending events to the new owner at once. CI transitions (including `passed`) and new bot
   reviews on a claimed issue's PR are persisted the same way, addressed to the issue's recorded owner even if not
-  alive right now; `orq inbox --wait` starts the same detached CI collector `orq board` uses when there is no board.
-  Acking an issue (starting `orq agent`/`orq verify` again, `orq claim -r`, or `orq inbox ack`) now also covers
-  DELIVERED events (herdr typed them straight into the pane), not just CONSUMED ones. `orq board` shows a compact
-  INBOX section of unacked events per owner when there is at least one, and `orq notice` adds one summary line of
-  them by state. `orq gc` removes acked/superseded inbox events past `gc.retention_days`. Conductor instructions and
-  the issue playbook now run `orq inbox` on start/resume and wait on `orq inbox --wait` for CI with no child pending.
-  (#120)
+  alive right now; `orq inbox --wait` starts the same detached CI collector `orq board` uses when there is no board,
+  re-checking every couple of seconds under its own 60s staleness window (shorter than the board's 5 minutes, since
+  someone is actively waiting). A notice only counts as DELIVERED once a conductor pane actually accepted it —
+  signals alone (no pane) or a failed transport don't. Acking an issue (starting `orq agent`/`orq verify` again,
+  `orq claim -r`, or `orq inbox ack`) now also covers DELIVERED events (herdr typed them straight into the pane), not
+  just CONSUMED ones. `orq board` shows a compact INBOX section of unacked events per owner when there is at least
+  one, and `orq notice` adds one summary line of them by state. `orq gc` removes acked/superseded inbox events past
+  `gc.retention_days` (reporting `removed: false` in `--json` when a removal itself fails). Conductor instructions
+  and the issue playbook now run `orq inbox` on start/resume and wait on `orq inbox --wait` for CI with no child
+  pending. (#120)
 
 ## [0.36.0] — 2026-12-26
 
