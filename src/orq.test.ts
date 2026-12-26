@@ -301,7 +301,7 @@ test("progress: a large live stream tail gets one 256 KB fallback", async () => 
 });
 
 test("progress scope uses configured workspace and refreshes newly live workspace scope", async () => {
-  const { root, env } = sandbox(), configured = join(root, "configured"), later = join(root, "later"), oldState = process.env.XDG_STATE_HOME;
+  const { root: made, env } = sandbox(), root = realpathSync(made), configured = join(root, "configured"), later = join(root, "later"), oldState = process.env.XDG_STATE_HOME;
   mkdirSync(join(configured, ".orq"), { recursive: true }); mkdirSync(join(later, ".orquestra", "GH-121"), { recursive: true });
   writeFileSync(join(configured, ".orq", "workspace.toml"), "");
   const oldCwd = process.cwd(); process.env.XDG_STATE_HOME = env.XDG_STATE_HOME; process.chdir(configured);
