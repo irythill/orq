@@ -44,6 +44,14 @@ export function workspaceOfPrefix(prefix: string): string | undefined {
     : resolve(root);
 }
 
+/** The issue a prefix or notice line is about: from an `.orquestra/<ID>/...` segment, else the first ID-looking word. */
+export function issueOf(text: string): string | undefined {
+  return /\.orquestra[\\/]([^\\/\s]+)[\\/]/.exec(text)?.[1] ?? /\b([A-Z][A-Z0-9]*-\d+)\b/.exec(text)?.[1];
+}
+
+/** Where `orq handoff` records the pane that replaced a conductor's. */
+export const handoffFile = (pane: string): string => join(stateDir(), "handoff", pane.replace(/\W/g, "_"));
+
 /** Read valid agent state records with their workspace and update time, newest first. */
 export function agentStateWorkspaces(): { workspace: string; at: number; unit: string; pid: number; status?: string }[] {
   const dir = join(stateDir(), "agents");
