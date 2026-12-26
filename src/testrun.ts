@@ -6,15 +6,19 @@
  * share: launch on a TerminalHost, queue, .pid/.done, notify.
  */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { conductorIdentity } from "./commands/claim.js";
+import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
+import { persistDone } from "./inbox.js";
 import { acquire, release } from "./lock.js";
-import { handoffFile, notify } from "./notice.js";
+import { handoffFile, isLoud, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
 import { closeOwnTab, detectHost, type Host, launch } from "./terminal.js";
 import { stopWorktreeProcesses } from "./worktree-processes.js";
@@ -341,16 +345,20 @@ export interface TestJob {
   cmd: "verify" | "baseline"; title: string; ws: string; repo: string; wt: string; base: string; out: string;
   redGreen?: boolean;
   parent: string; host: Host; closeAfter: number; keep: boolean;
+  // owner/token (src/inbox.ts): undefined for an `-x`/`--here` run, which never goes through launchJob and
+  // prints its result directly to the caller — no inbox event for it.
+  owner?: string; token?: string;
 }
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 /** Write <out>.job.json and start `orq <cmd> --run <job>` on the host (herdr tab, tmux window or background). */
-export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep">, group: string): string {
+export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep" | "owner" | "token">, group: string): string {
   const mach = (cfg.machine ?? {}) as Obj;
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const job: TestJob = { ...j, parent: process.env.HERDR_PANE_ID ?? "", host: detectHost(cfg), closeAfter,
-    keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0 };
+    keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0,
+    owner: conductorIdentity().me, token: randomUUID() };
   writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
   return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : j.repo, keep: job.keep,
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
@@ -376,9 +384,12 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     for (const f of c.cleanup.splice(0)) try { f(); } catch { /* best effort */ }
     release("verify", process.pid);
     const { fields, notice } = done(st);
-    writeAtomic(`${O}.done`, `${fields} at=${new Date().toISOString()}\n`);
+    const doneText = `${fields} at=${new Date().toISOString()}\n`;
+    const answer = answerPath(O), line = formatDoneLine(j.title, doneText, answer);
+    const inboxId = persistDone({ prefix: O, owner: j.owner, token: j.token, title: j.title }, st, line, isLoud(line), answer);
+    writeAtomic(`${O}.done`, doneText);
     rmSync(`${O}.pid`, { force: true });
-    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`);
+    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`, undefined, inboxId);
     say(`[${j.cmd} ${"finished"}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
   };
   const stop = () => { if (c.child) killTree(c.child); finish(); process.exit(130); };

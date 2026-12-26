@@ -5,6 +5,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- A durable conductor inbox: every terminal outcome of `orq agent`/`orq verify`/`orq baseline` is persisted under
+  `<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched, independent of
+  herdr and replayable after a restart. New `orq inbox` lists, waits for and acknowledges events; a claim takeover or
+  `orq handoff` retargets pending events to the new owner at once. (#120)
+
 ## [0.36.0] — 2026-12-26
 
 ### Added

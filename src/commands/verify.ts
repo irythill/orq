@@ -14,7 +14,9 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
+import { conductorIdentity } from "./claim.js";
 import { getPath, loadConfig } from "../config.js";
+import { ackIssue } from "../inbox.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
 import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
@@ -35,12 +37,13 @@ export async function verify(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   for (const f of "wrdbo") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
-  const out = resolve(o.o);
+  const out = resolve(o.o), ws = resolve(o.w);
   mkdirSync(dirname(out), { recursive: true });
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
+  ackIssue(ws, basename(dirname(out)), conductorIdentity().me);
   rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
   // Title "<ID> verify <repo>" (ID = the prefix's folder, .orquestra/<ID>/) so closing the issue finds the tab.
-  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws: resolve(o.w), repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
+  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws, repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
   const { cfg } = loadConfig(j.ws);
   if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
   console.log(`[orq verify] ${j.title} → ${launchJob(cfg, j, o.g || "agents")}`);

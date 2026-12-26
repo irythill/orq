@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { writeAtomic } from "../fsutil.js";
+import { ackIssue } from "../inbox.js";
 import { acquire, release } from "../lock.js";
 import { handoffFile } from "../notice.js";
 
@@ -184,8 +185,13 @@ export async function claim(argv: string[]): Promise<number> {
     const owner = field(cur, "pane");
     if (mode === "release") {
       if (cur && !anyOwner && owner !== me) { console.log(`${id} belongs to ${owner}; not releasing it`); return 1; }
+      // Ack while the owner file still resolves events to this conductor (effectiveOwner reads it): a normal
+      // release acks the caller's own already-consumed events. `-r --any` releases someone else's claim — the
+      // caller never acted on its events, so it acks none (and has no real identity to ack as: me is "").
+      if (!anyOwner) ackIssue(ws, id, me);
       if (cur) writeAtomic(join(O, id, "last-owner"), `${cur}\n`);
-      rmSync(F, { force: true }); console.log(`${id} released`); return 0;
+      rmSync(F, { force: true });
+      console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {
       if (aliveOwner(cur)) {
