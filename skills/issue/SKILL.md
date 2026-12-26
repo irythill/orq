@@ -13,6 +13,7 @@ the repositories and their groups (= herdr workspace or just a label, `-g`), **e
 tracker verb map, projects, default assignee, issue standard and MCP limitations. Read it before you
 start. Below, `$WS` = workspace.
 If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for permission or ask the user to relaunch with `orq conductor`.
+On start or resume, run `orq inbox` once for anything you missed while away (finished children, CI, reviews).
 **Terminal:** the flow is the same in herdr, tmux or a plain terminal, on any OS. Children open in herdr tabs inside
 herdr (`HERDR_ENV=1`), in tmux windows inside tmux, else in the background (their screen goes to a log; the answer is
 still `<prefix>.out.md`; `-T`, the agent's own screen, needs herdr or tmux). Set `ORQ_CONDUCTOR_ID` to a fixed name per
@@ -47,6 +48,8 @@ conductor outside herdr.
     `orq wait --any --timeout <s> <pending prefixes>` in the foreground; exit 124 = nothing finished yet → one-line
     status to the user and run it again (never re-dispatch on a timeout). Don't end your turn expecting a wake-up; if
     you must, tell the user you won't continue until they message you.
+  - With no child pending but a PR's CI running (outside herdr), wait the same way on `orq inbox --wait` instead
+    (exit 124 = nothing yet). Keep `orq wait` for children.
 - `orq verify` and `orq baseline` run like children (herdr tab, tmux window or background) and you wait for them the same
   way, e.g. `orq wait $O/verify-<repo>`.
 - Peeking at a child: `<prefix>.log` (in herdr also `herdr pane read $(cat <prefix>.pane) --source recent`).

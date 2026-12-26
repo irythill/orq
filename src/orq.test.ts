@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEFAULTS, merge, type Obj } from "./config.js";
@@ -1323,6 +1323,88 @@ test("stats: an archived second-reviewer pair outside the days window stays excl
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
 
+test("inbox: gcCandidates/removeEvent — acked or superseded events older than cutoff, scoped to one workspace; unacked or recent ones stay (#120)", async () => {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-gc-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    const { createExclusive } = await import("./fsutil.js");
+    const { stateDir } = await import("./paths.js");
+    const dir = join(stateDir(), "inbox");
+    mkdirSync(dir, { recursive: true });
+    const write = (id: string, at: number, ws: string, issue: string) =>
+      createExclusive(join(dir, `${id}.json`), JSON.stringify({ id, at, kind: "done", owner: "me", ws, issue, title: "t", status: "ok", loud: false, line: "l" }));
+    const now = Date.now(), ancient = now - 90 * 86400_000;
+    const wsA = join(tmpdir(), "orq-gc-ws-a"), wsB = join(tmpdir(), "orq-gc-ws-b");
+    write("old-acked", ancient, wsA, "GH-1"); createExclusive(join(dir, "old-acked.acked"), "");
+    write("old-unacked", ancient, wsA, "GH-2"); // never acked: stays however old
+    write("recent-acked", now, wsA, "GH-3"); createExclusive(join(dir, "recent-acked.acked"), "");
+    write("old-acked-other-ws", ancient, wsB, "GH-1"); createExclusive(join(dir, "old-acked-other-ws.acked"), "");
+
+    const { gcCandidates, removeEvent, readEvent } = await import("./inbox.js");
+    const cutoff = now - 60 * 86400_000;
+    assert.deepEqual(gcCandidates(wsA, cutoff).map((e) => e.id), ["old-acked"]);
+    for (const e of gcCandidates(wsA, cutoff)) removeEvent(e.id);
+    assert.equal(readEvent("old-acked"), undefined);
+    assert.ok(readEvent("old-unacked"));
+    assert.ok(readEvent("recent-acked"));
+    assert.ok(readEvent("old-acked-other-ws"), "a different workspace's event is untouched");
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(st, { recursive: true, force: true });
+  }
+});
+
+test("inbox: removeEvent only drops the marker files once the event file is actually gone; a failed removal leaves an acked event acked, not pending again (#120)", async () => {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-gc-fail-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    const { createExclusive } = await import("./fsutil.js");
+    const { stateDir } = await import("./paths.js");
+    const dir = join(stateDir(), "inbox");
+    mkdirSync(dir, { recursive: true });
+    const id = "remove-fails";
+    // A directory where the event file should be: rmSync (not recursive, as removeEvent uses) throws on it the
+    // same way an in-use file on Windows would — a removal that genuinely cannot happen.
+    mkdirSync(join(dir, `${id}.json`));
+    writeFileSync(join(dir, `${id}.json`, "keep-me-nonempty"), "x");
+    createExclusive(join(dir, `${id}.acked`), "");
+
+    const { removeEvent, hasState } = await import("./inbox.js");
+    assert.equal(removeEvent(id), false);
+    assert.equal(hasState(id, "acked"), true, "the marker must survive a failed event-file removal");
+    assert.ok(existsSync(join(dir, `${id}.json`)), "the event file itself is of course also still there");
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(st, { recursive: true, force: true });
+  }
+});
+
+test("orq gc lists, and with --yes removes, acked/superseded inbox events past gc.retention_days, including in --json (#120)", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(ws, { recursive: true });
+  const ancient = Date.now() - 90 * 86400_000, id = "gc-cli-old-acked";
+  await (async () => {
+    const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    try {
+      const { createExclusive } = await import("./fsutil.js");
+      const { stateDir } = await import("./paths.js");
+      const dir = join(stateDir(), "inbox");
+      mkdirSync(dir, { recursive: true });
+      createExclusive(join(dir, `${id}.json`), JSON.stringify({ id, at: ancient, kind: "done", owner: "me", ws, issue: "GH-1", title: "t", status: "ok", loud: false, line: "l" }));
+      createExclusive(join(dir, `${id}.acked`), "");
+    } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+  })();
+  const dry = JSON.parse(run("gc", "-w", ws, "--json").stdout) as { inboxEvents: { id: string; removed: boolean }[] };
+  assert.deepEqual(dry.inboxEvents.map((e) => [e.id, e.removed]), [[id, false]]);
+  const yes = JSON.parse(run("gc", "-w", ws, "--yes", "--json").stdout) as { inboxEvents: { id: string; removed: boolean }[] };
+  assert.deepEqual(yes.inboxEvents.map((e) => [e.id, e.removed]), [[id, true]]);
+  const old2 = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  try {
+    const { readEvent } = await import("./inbox.js");
+    assert.equal(readEvent(id), undefined);
+  } finally { if (old2 === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old2; }
+});
+
 test("ci: aggregateChecks and parsePrStatus are pure (no gh, no PR, or a failure all read as none)", async () => {
   const { aggregateChecks, parsePrStatus, parseBotReview } = await import("./ci.js");
   assert.equal(aggregateChecks([]), "none"); // no checks registered yet: not a false "passed"
@@ -1368,6 +1450,28 @@ test("ci: issueBranches matches the worktree whose branch ends in plane-<id>, ca
   assert.deepEqual(issueBranches(ws, "abc-123"), [{ repo: "demo", branch: "work/plane-ABC-123" }]);
   assert.deepEqual(issueBranches(ws, "nope"), []);
   assert.deepEqual(issueBranches(join(root, "empty"), "abc-123"), []); // no .worktrees at all
+});
+
+test("ci: listWorktrees counts a repository once even when a linked worktree of it also sits as a sibling top-level folder, reported under the main checkout's name (#120)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-ci-"));
+  const ws = join(root, "ws"), repo = join(ws, "demo");
+  mkdirSync(join(ws, ".worktrees"), { recursive: true });
+  const git = (cwd: string, ...args: string[]) => { const r = spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); return r.stdout.trim(); };
+  spawnSync("git", ["init", "-q", "-b", "main", repo]);
+  git(repo, "config", "user.email", "orq-test"); git(repo, "config", "user.name", "Test");
+  writeFileSync(join(repo, "f"), "x"); git(repo, "add", "."); git(repo, "commit", "-qm", "base");
+  const wt = join(ws, ".worktrees", "demo-plane-abc-1");
+  git(repo, "worktree", "add", "-qb", "work/plane-abc-1", wt, "main");
+  // The same shape as `orq-wt-gc-procs` beside `orq`: a linked worktree of "demo" sitting as another top-level
+  // folder in the workspace, not under .worktrees/. `git worktree list` from either folder lists the whole repo.
+  git(repo, "worktree", "add", "-qb", "side-branch", join(ws, "demo-wt-sibling"), "main");
+
+  const { listWorktrees } = await import("./ci.js");
+  const rows = listWorktrees(ws);
+  const planeRows = rows.filter((r) => r.branch === "work/plane-abc-1");
+  assert.equal(planeRows.length, 1, "counted once, not once per top-level folder that happens to share the repo");
+  assert.equal(planeRows[0].repo, "demo", "reported under the main checkout's folder name");
+  assert.equal(rows.filter((r) => r.branch === "side-branch").length, 1);
 });
 
 function ciFixture() {
@@ -1429,6 +1533,51 @@ test("collectCi: a released PR notifies its last terminal owner once per failed 
   assert.deepEqual(collectCi(f.ws, hooks), []); assert.deepEqual(loadCache(), []);
 });
 
+test("collectCi: a failed gh lookup (not gh's own 'no pull requests found') leaves the cache entry exactly as it was; a real 'no PR' answer still drops it (#120)", async (t) => {
+  const f = ciFixture(); t.after(f.restore);
+  const { collectCi, loadCache } = await import("./ci.js");
+  f.pr("sha1", "FAILURE"); f.reviews("sha1");
+  collectCi(f.ws); // first sighting: known, not news
+  f.pr("sha2", "FAILURE"); f.reviews("sha2");
+  collectCi(f.ws); // genuine transition: persists a ci event and a review event
+  const before = loadCache();
+  assert.equal(before.length, 1);
+  assert.equal(before[0].notified, "failed:sha2");
+  assert.equal(before[0].notifiedBot, "codebot[bot]:sha2");
+
+  // A gh failure that is NOT gh's own "no pull requests found" (a timeout, an auth error, a flaky network): the
+  // entry must survive exactly as it was, not be dropped nor read as a fresh "first sighting".
+  writeFileSync(join(f.root, "fake-gh.js"), `process.stderr.write("some other gh error\\n"); process.exit(1);\n`);
+  assert.deepEqual(collectCi(f.ws), before, "kept exactly as it was");
+  assert.deepEqual(loadCache(), before);
+
+  // gh genuinely answering "no pull requests found" (not open / branch has none) still drops the entry.
+  writeFileSync(join(f.root, "fake-gh.js"), `process.stderr.write('no pull requests found for branch "x"\\n'); process.exit(1);\n`);
+  assert.deepEqual(collectCi(f.ws), []);
+  assert.deepEqual(loadCache(), []);
+});
+
+test("collectCi: a failed reviews call keeps the previous bot review even though the PR lookup itself succeeded (#120)", async (t) => {
+  const f = ciFixture(); t.after(f.restore);
+  const { collectCi, loadCache } = await import("./ci.js");
+  f.pr("sha1", "FAILURE"); f.reviews("sha1");
+  collectCi(f.ws); // first sighting
+  f.pr("sha2", "FAILURE"); f.reviews("sha2");
+  collectCi(f.ws); // genuine transition: bot now on sha2
+  assert.equal(loadCache()[0].bot?.sha, "sha2");
+
+  // The PR lookup itself still works, but the reviews endpoint fails.
+  writeFileSync(join(f.root, "fake-gh.js"), `const fs = require("fs"), args = process.argv.slice(2);
+if (args[0] === "pr" && args[1] === "view") process.stdout.write(fs.readFileSync(${JSON.stringify(join(f.root, "pr.json"))}));
+else process.exit(1);
+`);
+  f.pr("sha3", "FAILURE"); // a genuine new CI transition
+  collectCi(f.ws);
+  const after = loadCache()[0];
+  assert.equal(after.sha, "sha3"); // ...is still picked up...
+  assert.equal(after.bot?.sha, "sha2"); // ...while the bot review is left exactly as it was, not cleared
+});
+
 test("collectCi: a released PR reaches the last herdr owner and ignores owners without worktrees", { skip: process.platform === "win32" }, async (t) => {
   const f = ciFixture(); t.after(f.restore);
   const { collectCi } = await import("./ci.js");
@@ -1468,6 +1617,70 @@ test("collectCi: bot reviews notify once per head after first sighting, never fo
   f.reviews("sha3"); collectCi(f.ws, hooks); collectCi(f.ws, hooks);
   assert.deepEqual(notices, ["[ORQ CI] ABC-1 demo review by codebot[bot] (sha2)", "[ORQ CI] ABC-1 demo review by codebot[bot] (sha3)"]);
   assert.deepEqual(desktop, []); assert.deepEqual(owner, []);
+});
+
+test("collectCi: persists a durable inbox event for every CI transition it notifies, passed included, a fresh id per occurrence; a repeat collapses to one (#120)", async (t) => {
+  const f = ciFixture(); t.after(f.restore);
+  const { collectCi, loadCache } = await import("./ci.js");
+  const { allEvents, persistCiEvent } = await import("./inbox.js");
+  writeFileSync(join(f.issue, "last-owner"), `pane=last kind=id at=${new Date().toISOString()}\n`);
+  collectCi(f.ws); // first sighting (running): nothing to persist yet
+  assert.deepEqual(allEvents().filter((e) => e.kind === "ci" || e.kind === "review"), []);
+  f.pr("sha1", "FAILURE"); collectCi(f.ws); // -> failed: news
+  f.pr("sha1", "SUCCESS"); collectCi(f.ws); // -> passed, same commit (a re-run): news too
+  f.pr("sha1", "FAILURE"); collectCi(f.ws); // -> failed again, same commit: news a third time
+  const evs = allEvents().filter((e) => e.kind === "ci").sort((a, b) => a.at - b.at);
+  assert.equal(evs.length, 3, "failed -> passed -> failed on one commit (a re-run) is three events");
+  assert.deepEqual(evs.map((e) => e.status), ["failed", "passed", "failed"]);
+  assert.deepEqual(evs.map((e) => e.loud), [true, false, true]);
+  assert.equal(new Set(evs.map((e) => e.id)).size, 3, "each occurrence gets its own id");
+  assert.equal(evs[2].line, "[ORQ CI] ABC-1 demo failed (sha1)");
+  assert.equal(evs[2].owner, "last");
+  assert.equal(loadCache().find((e) => e.issue === "ABC-1")?.seq, 3);
+  // A repeat collection with no state change (same as two collectors racing, or a retry after a crash) must not
+  // add a fourth event.
+  collectCi(f.ws);
+  assert.equal(allEvents().filter((e) => e.kind === "ci").length, 3);
+  // Recomputing the very same transition (same kind/ws/issue/repo/branch/status/sha/seq) always yields the same id.
+  const dup = persistCiEvent({ kind: "ci", owner: "last", ws: f.ws, issue: "ABC-1", repo: "demo", branch: "work/plane-abc-1",
+    sha: "sha1", status: "failed", title: "ABC-1 demo", loud: true, line: "[ORQ CI] ABC-1 demo failed (sha1)", seq: 3 });
+  assert.equal(dup.id, evs[2].id);
+});
+
+test("collectCi: a CI event is addressed to the recorded owner even if it is dead right now, or '' with none recorded; delivered is never set without a pane (#120)", async (t) => {
+  const f = ciFixture(); t.after(f.restore);
+  const { collectCi } = await import("./ci.js");
+  const { allEvents, hasState } = await import("./inbox.js");
+  collectCi(f.ws); // first sighting, no owner recorded at all
+  f.pr("sha1", "FAILURE"); collectCi(f.ws);
+  const noOwner = allEvents().find((e) => e.kind === "ci");
+  assert.equal(noOwner?.owner, "", "never claimed: no one to address it to");
+  assert.equal(hasState(noOwner!.id, "delivered"), false, "no pane was ever reached for an ownerless event");
+  // A claim recorded but its conductor is offline right now (kind=id, TTL expired): the event still carries that
+  // identity, so an offline conductor can find it later with `orq inbox`.
+  writeFileSync(join(f.issue, "owner"), "pane=offline kind=id account=a at=2000-01-01T00:00:00Z\n");
+  f.pr("sha2", "FAILURE"); collectCi(f.ws);
+  const dead = allEvents().find((e) => e.kind === "ci" && e.sha === "sha2");
+  assert.equal(dead?.owner, "offline");
+});
+
+test("collectCi: the persisted event id is handed to the herdr notice hook, so notify() can mark it delivered (#120)", { skip: process.platform === "win32" }, async (t) => {
+  const f = ciFixture(); t.after(f.restore);
+  const { collectCi } = await import("./ci.js");
+  const { allEvents } = await import("./inbox.js");
+  writeFileSync(join(f.issue, "owner"), `pane=p1 kind=herdr account=a at=${new Date().toISOString()}\n`);
+  const bin = join(f.root, "bin"), calls = join(f.root, "herdr-calls.txt"); mkdirSync(bin);
+  writeFileSync(join(bin, "herdr"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${calls}"\nexit 0\n`, { mode: 0o755 });
+  const savedPath = process.env.PATH;
+  process.env.PATH = `${bin}${delimiter}${savedPath ?? ""}`;
+  t.after(() => { process.env.PATH = savedPath; });
+  collectCi(f.ws); // first sighting
+  const seen: (string | undefined)[] = [];
+  const hooks = { owner: (_pane: string, _line: string, inboxId?: string) => seen.push(inboxId) };
+  f.pr("sha1", "FAILURE"); collectCi(f.ws, hooks);
+  const ev = allEvents().find((e) => e.kind === "ci");
+  assert.ok(ev);
+  assert.deepEqual(seen, [ev!.id]);
 });
 
 test("collectCi: caches CI per issue; notifies per head SHA on a genuine transition to failed, again on a new red SHA", async () => {
@@ -2844,6 +3057,8 @@ test("instructions: fallback entry points preserve user text, refresh owned bloc
   assert.match(claude, /## Status workflow/);
   assert.match(claude, /## Setup workflow/);
   assert.doesNotMatch(claude, /\/(?:issue|orq-status|orq-setup)\b/);
+  // The template's own step 1 already says this; strategyText() (embedded further down) must not repeat it (#120).
+  assert.equal((claude.match(/On start or resume, run `orq inbox`/g) ?? []).length, 1);
   assert.equal(existsSync(join(env.HOME!, ".claude")), false);
   mkdirSync(ws, { recursive: true });
   writeFileSync(join(ws, "AGENTS.md"), "# Mine\nkeep me\n");
@@ -3535,6 +3750,78 @@ test("hookWatch: no signal while a subagent runs or the screen/worktree moves; a
   assert.deepEqual(run(["● Done.\n\n> \n  ? for shortcuts"]), [7]);
   // A subagent that finishes: the grace counts from the last time it was seen.
   assert.deepEqual(run([sub, sub, sub, sub, "● Done.\n> "]), [11]);
+});
+
+test("hookWatch: herdr's status lagging the hook does not start a new turn, but a real one still is", async () => {
+  const { hookWatch } = await import("./commands/agent.js");
+  const T = Date.now() - 600_000, s = 15_000, probe = () => ({ screen: "", tree: "" });
+  const run = (sts: string[], o: { step?: number; done?: boolean; removeAt?: number; rewriteAt?: number } = {}) => {
+    const d = join(mkdtempSync(join(tmpdir(), "orq-watch-lag-")), "x.done"), step = o.step ?? s;
+    const finish = (at: number) => { writeFileSync(d, "status=ok"); utimesSync(d, new Date(at), new Date(at)); };
+    if (o.done !== false) finish(T);
+    let i = 0;
+    const w = hookWatch({ done: d, graceMs: 90_000, status: () => sts[i], probe });
+    let fired = -1;
+    for (; i < sts.length; i++) {
+      const now = T + (i + 1) * step;
+      if (i === o.removeAt) rmSync(d);
+      if (i === o.rewriteAt) finish(now - 1_000);
+      if (w.tick(now)) { fired = i; break; }
+    }
+    return fired;
+  };
+  // The tick right after the hook wrote .done still reads "working" (herdr lags), then settles idle: no turn.
+  assert.equal(run(["working", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  // A real new turn: idle seen after .done, then busy, then quiet past the grace -> still signalled.
+  assert.notEqual(run(["working", "idle", "working", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  // Busy for 30s+ straight after .done with no idle tick in between (a follow-up typed at once) -> signalled too.
+  assert.notEqual(run(["working", "working", "working", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  const quiet = Array<string>(9).fill("idle");
+  // Ticks 5 s apart: a lag of several ticks under 30 s, or one shown as blocked, is still the turn that ended.
+  assert.equal(run([...Array<string>(5).fill("working"), ...Array<string>(30).fill("idle")], { step: 5_000 }), -1);
+  assert.equal(run(["blocked", ...quiet]), -1);
+  // No .done (first turn, or removed by -R): a busy reading starts the watch at once.
+  assert.notEqual(run(["working", ...quiet], { done: false }), -1);
+  assert.notEqual(run(["idle", "idle", "working", ...quiet], { removeAt: 2 }), -1);
+  // .done rewritten by a second turn: its own lag doesn't inherit the idle seen after the first one.
+  assert.equal(run(["idle", "idle", "working", "working", ...quiet], { rewriteAt: 3 }), -1);
+});
+
+test("noHook: a confirmed answer is preserved at .out.md.prev, a prior tentative one is not", async () => {
+  const { noHook } = await import("./commands/agent.js");
+  const baseJob = {
+    agent: "fake", title: "t", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
+    unset: [] as string[], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain" as const,
+    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+    owner: "", token: "", // no token: finishDone persists nothing to the inbox, keeping this test self-contained
+  };
+
+  // A confirmed turn ended (status=ok) with a real answer: it must survive at .out.md.prev.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.done`, "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
+    writeFileSync(`${O}.out.md`, "the real answer");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(readFileSync(`${O}.out.md.prev`, "utf8"), "the real answer");
+    assert.ok(readFileSync(`${O}.out.md`, "utf8").includes(`${O}.out.md.prev`));
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=unconfirmed rc=0 reason=no-hook/);
+  }
+
+  // A previous tick already left a tentative no-hook .done: nothing to preserve, no .prev written.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
+    writeFileSync(`${O}.out.md`, "an earlier tentative answer");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(existsSync(`${O}.out.md.prev`), false);
+  }
+
+  // No .done at all (the first turn): nothing to preserve either.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(existsSync(`${O}.out.md.prev`), false);
+  }
 });
 
 test("orq wait: a tentative no-hook .done is held while the agent is open, the late hook's .done is the answer", async () => {
@@ -7777,4 +8064,668 @@ test("agent: refuses a write run into a worktree whose linked deps don't match i
   assert.ok(existsSync(join(wt, "node_modules", "installed-by-fake-npm")));
   assert.ok(existsSync(join(main, "node_modules")), "main checkout untouched");
   assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
+});
+
+/** Runs `body` with process.env.XDG_STATE_HOME pointed at a fresh temp dir, for tests that call src/inbox.ts
+ *  directly (in-process) rather than through the CLI. */
+async function withInboxState<T>(body: () => Promise<T> | T): Promise<T> {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-"));
+  const old = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = st;
+  try { return await body(); } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+}
+
+test("inbox: writeEvent is idempotent per run+status; a new token, status or run is a new event", async () => {
+  await withInboxState(async () => {
+    const { eventId, writeEvent, allEvents, readEvent } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws", ".orquestra", "GH-1", "impl");
+    const base = { kind: "done" as const, owner: "me", title: "t", loud: false, line: "line", prefix };
+    const a = writeEvent({ ...base, status: "ok", token: "tok-1" });
+    const again = writeEvent({ ...base, status: "ok", token: "tok-1" }); // a retried write of the same run+status: no-op
+    assert.equal(again.id, a.id);
+    assert.equal(allEvents().filter((e) => e.prefix === prefix).length, 1);
+    const relaunch = writeEvent({ ...base, status: "ok", token: "tok-2" }); // -R continuation / relaunch: a fresh run
+    assert.notEqual(relaunch.id, a.id);
+    const differentStatus = writeEvent({ ...base, status: "fail", token: "tok-1" });
+    assert.notEqual(differentStatus.id, a.id);
+    assert.equal(allEvents().filter((e) => e.prefix === prefix).length, 3);
+    assert.equal(readEvent(a.id)?.status, "ok");
+    assert.equal(eventId("done", prefix, "tok-1", "ok"), a.id);
+  });
+});
+
+test("agent: finishDone reads the current owner/token from job.json, not the live runner's stale in-memory copy", async () => {
+  await withInboxState(async () => {
+    const { finishDone } = await import("./commands/agent.js");
+    const { allEvents, effectiveOwner } = await import("./inbox.js");
+    const prefix = join(process.env.XDG_STATE_HOME!, "ws", ".orquestra", "GH-40", "impl");
+    mkdirSync(dirname(prefix), { recursive: true });
+    const staleJob = {
+      agent: "fake", title: "t", repo: "/r", dir: "/r", prefix, prompt: "/p", argv: [] as string[], env: {},
+      unset: [] as string[], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain" as const,
+      unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+      owner: "old-owner", token: "tok-old",
+    };
+    // A `-R` typed into the open screen (the `typed` branch, agent.ts) rewrote job.json in place for its own
+    // follow-up turn, while this (simulated) live TUI runner still only holds the job object from when it first
+    // started — the one case finishDone must not trust for owner/token.
+    writeFileSync(`${prefix}.job.json`, JSON.stringify({ ...staleJob, owner: "new-owner", token: "tok-new" }));
+    const id = finishDone(staleJob, "ok", "status=ok rc=0\n");
+    assert.ok(id);
+    const [ev] = allEvents();
+    assert.equal(effectiveOwner(ev), "new-owner");
+    assert.equal(ev.id, id);
+    // The same current owner/token read again: the same event (deterministic on what's on disk now, not on `j`).
+    assert.equal(finishDone(staleJob, "ok", "status=ok rc=0\n"), id);
+  });
+});
+
+test("inbox: two owners never see each other's events; a claim takeover or orq handoff retargets pending ones", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, effectiveOwner, eventsFor } = await import("./inbox.js");
+    const { handoffFile } = await import("./paths.js");
+    const ws = join(process.env.XDG_STATE_HOME!, "ws"), issue = "GH-9", prefix = join(ws, ".orquestra", issue, "impl");
+    const ev = writeEvent({ kind: "done", owner: "pane-a", title: "t", status: "ok", loud: false, line: "line", prefix, token: "tok-1", ws, issue });
+    // No claim file yet: the recorded owner (pane-a) gets it; pane-b doesn't.
+    assert.equal(effectiveOwner(ev), "pane-a");
+    assert.deepEqual(eventsFor("pane-a").map((e) => e.id), [ev.id]);
+    assert.deepEqual(eventsFor("pane-b"), []);
+    // A claim takeover: the issue's owner file now names pane-b — it sees the event at once, pane-a stops.
+    mkdirSync(join(ws, ".orquestra", issue), { recursive: true });
+    writeFileSync(join(ws, ".orquestra", issue, "owner"), "pane=pane-b kind=id account=x at=2026-01-01T00:00:00Z\n");
+    assert.equal(effectiveOwner(ev), "pane-b");
+    assert.deepEqual(eventsFor("pane-a"), []);
+    assert.deepEqual(eventsFor("pane-b").map((e) => e.id), [ev.id]);
+    // orq handoff: pane-b redirects to pane-c — the event follows.
+    mkdirSync(dirname(handoffFile("pane-b")), { recursive: true });
+    writeFileSync(handoffFile("pane-b"), "pane-c");
+    assert.equal(effectiveOwner(ev), "pane-c");
+    assert.deepEqual(eventsFor("pane-c").map((e) => e.id), [ev.id]);
+    // No claim at all (e.g. verify/baseline outside the issue flow): the recorded owner's own handoff is still followed.
+    const ev2 = writeEvent({ kind: "done", owner: "pane-x", title: "t", status: "ok", loud: false, line: "line2", prefix: `${prefix}2`, token: "tok-2" });
+    mkdirSync(dirname(handoffFile("pane-x")), { recursive: true });
+    writeFileSync(handoffFile("pane-x"), "pane-y");
+    assert.equal(effectiveOwner(ev2), "pane-y");
+  });
+});
+
+test("inbox: a tentative unconfirmed event is superseded once its run's final outcome lands", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, isSuperseded, eventsFor } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws3", ".orquestra", "GH-2", "impl");
+    const base = { kind: "done" as const, owner: "me", title: "t", loud: false, line: "line", prefix, token: "tok-1" };
+    const tentative = writeEvent({ ...base, status: "unconfirmed" });
+    assert.equal(isSuperseded(tentative), false);
+    assert.deepEqual(eventsFor("me").map((e) => e.id), [tentative.id]);
+    const final = writeEvent({ ...base, status: "ok" });
+    assert.equal(isSuperseded(tentative), true);
+    assert.deepEqual(eventsFor("me").map((e) => e.id), [final.id]);
+
+    // The reverse race (#120): the missing-hook watch's tentative write lands AFTER the real hook's final one —
+    // seen live, minutes after. The tentative must be superseded the moment it's written, not left looking
+    // pending forever.
+    const prefix2 = `${prefix}2`, base2 = { ...base, prefix: prefix2 };
+    const final2 = writeEvent({ ...base2, status: "ok" });
+    const tentative2 = writeEvent({ ...base2, status: "unconfirmed" });
+    assert.equal(isSuperseded(tentative2), true);
+    assert.deepEqual(eventsFor("me").map((e) => e.id).sort(), [final.id, final2.id].sort());
+
+    // A genuinely different run (a relaunch: same prefix, new token) must not be superseded by an unrelated
+    // earlier run's final outcome just because it shares a prefix.
+    const prefix3 = `${prefix}3`, base3 = { ...base, prefix: prefix3 };
+    writeEvent({ ...base3, status: "ok" }); // run 1 finishes
+    const freshTentative = writeEvent({ ...base3, status: "unconfirmed", token: "tok-2" }); // run 2 (a relaunch)
+    assert.equal(isSuperseded(freshTentative), false);
+  });
+});
+
+test("inbox: concurrent writers of the same event produce one; of different events lose none", async () => {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-"));
+  const inboxJs = new URL("./inbox.js", import.meta.url).href; // a URL: Windows refuses to import a "D:\\..." path
+  const script = join(st, "writer.mjs");
+  writeFileSync(script, `import { writeEvent } from ${JSON.stringify(inboxJs)};
+const [, , prefix, token, status] = process.argv;
+writeEvent({ kind: "done", owner: "me", title: "t", status, loud: false, line: "line " + status, prefix, token });
+`);
+  const prefix = join(st, "ws", ".orquestra", "GH-10", "impl");
+  const childEnv = { ...process.env, XDG_STATE_HOME: st };
+  const runWriter = (token: string, status: string) => new Promise<void>((res, rej) => {
+    let err = "";
+    const child = spawn(process.execPath, [script, prefix, token, status], { env: childEnv });
+    child.stderr.on("data", (d) => { err += d; });
+    child.on("close", (code) => code === 0 ? res() : rej(new Error(`writer ${status} exited ${code}: ${err}`)));
+  });
+  // Five processes racing to write the exact same event (same token+status): exactly one survives.
+  await Promise.all(Array.from({ length: 5 }, () => runWriter("tok-a", "ok")));
+  const { allEvents } = await import("./inbox.js");
+  const old = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = st;
+  try {
+    assert.equal(allEvents().filter((e) => e.prefix === prefix && e.status === "ok").length, 1);
+    // Different runs/statuses racing at once: none lost.
+    await Promise.all([runWriter("tok-b", "fail"), runWriter("tok-c", "killed"), runWriter("tok-d", "unconfirmed")]);
+    assert.deepEqual(allEvents().filter((e) => e.prefix === prefix).map((e) => e.status).sort(), ["fail", "killed", "ok", "unconfirmed"]);
+  } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+});
+
+test("notice: send() marks the inbox event delivered only when there is a pane and the line was actually accepted into it; signals-only (no pane) or a failed transport both leave it pending (#120)", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, hasState } = await import("./inbox.js");
+    const { send } = await import("./notice.js");
+    const prefix = join(tmpdir(), "ws4", ".orquestra", "GH-4", "impl");
+    const quiet = writeEvent({ kind: "done", owner: "me", title: "t", status: "ok", loud: false, line: "[ORQ AGENT DONE] t status=ok answer: x", prefix, token: "tok-1" });
+    assert.equal(hasState(quiet.id, "delivered"), false);
+    const quietDeps = { run: () => ({ status: 0, stdout: "", stderr: "" }), sleep: async () => { /* no-op */ }, log: () => { /* no-op */ }, desktop: false };
+    // No conductor pane: deliver() reports true (the signals are all there is), but nothing was actually typed
+    // anywhere, so this must not count as delivered — item 7 of the inbox design (a delivered event is
+    // implicitly acked) would otherwise ack a failure nobody ever saw.
+    assert.equal(await send("notice-1", "", quiet.line, quiet.id, quietDeps), true);
+    assert.equal(hasState(quiet.id, "delivered"), false);
+
+    const fail = writeEvent({ kind: "done", owner: "me", title: "t", status: "fail", loud: true, line: "[ORQ AGENT DONE] t status=fail answer: x", prefix: `${prefix}2`, token: "tok-1" });
+    const brokenDeps = { run: () => ({ status: 1, stdout: "", stderr: "" }), sleep: async () => { /* no real backoff: this test stays fast */ }, log: () => { /* no-op */ }, desktop: false };
+    assert.equal(await send("notice-2", "w1:p1", fail.line, fail.id, brokenDeps), false);
+    assert.equal(hasState(fail.id, "delivered"), false);
+
+    const accepted = writeEvent({ kind: "done", owner: "me", title: "t", status: "ok", loud: false, line: "[ORQ AGENT DONE] t status=ok answer: x", prefix: `${prefix}3`, token: "tok-1" });
+    const acceptDeps = {
+      run: (_cmd: string, args: string[]) => args[0] === "agent" && args[1] === "get"
+        ? { status: 0, stdout: JSON.stringify({ result: { agent: { agent_status: "working" } } }), stderr: "" }
+        : { status: 0, stdout: "", stderr: "" }, // "agent prompt" accepted, "pane read" empty, signals: all ok
+      sleep: async () => { /* no-op */ }, log: () => { /* no-op */ }, desktop: false,
+    };
+    assert.equal(await send("notice-3", "w1:p1", accepted.line, accepted.id, acceptDeps), true);
+    assert.equal(hasState(accepted.id, "delivered"), true);
+  });
+});
+
+test("orq inbox --issue/ack --issue: match by issue ID from any folder (no -w), -w narrows across workspaces that share one", async () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const wsA = join(root, "a"), wsB = join(root, "b");
+  mkdirSync(wsA, { recursive: true }); mkdirSync(wsB, { recursive: true });
+  const [evA, evB] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const a = writeEvent({ kind: "done", owner: "me", title: "tA", status: "ok", loud: false, line: "lA", prefix: join(wsA, ".orquestra", "GH-50", "impl"), token: "tok-a", ws: wsA, issue: "GH-50" });
+    const b = writeEvent({ kind: "done", owner: "me", title: "tB", status: "ok", loud: false, line: "lB", prefix: join(wsB, ".orquestra", "GH-50", "impl"), token: "tok-b", ws: wsB, issue: "GH-50" });
+    setState(a.id, "consumed"); setState(b.id, "consumed");
+    return [a, b];
+  });
+  // Called from a third, unrelated folder throughout: the issue ID (not cwd) is what both commands key on.
+  const elsewhere = mkdtempSync(join(tmpdir(), "orq-elsewhere-"));
+  const from = (...a: string[]) => spawnSync(process.execPath, [CLI, "inbox", ...a], { env, cwd: elsewhere, encoding: "utf8" });
+  // `-w` on the listing narrows to one workspace when two share an issue ID.
+  const onlyB = JSON.parse(from("--json", "--peek", "--issue", "GH-50", "-w", wsB).stdout) as { id: string }[];
+  assert.deepEqual(onlyB.map((e) => e.id), [evB.id]);
+  // Without `-w`, both show up (orq inbox --issue always worked this way; this is the baseline for the ack below).
+  const both = JSON.parse(from("--json", "--peek", "--issue", "GH-50").stdout) as { id: string }[];
+  assert.deepEqual(both.map((e) => e.id).sort(), [evA.id, evB.id].sort());
+  // `ack --issue -w` narrows the same way.
+  assert.match(from("ack", "--issue", "GH-50", "-w", wsA).stdout, /acked 1 event/);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(evA.id, "acked"), true);
+    assert.equal(hasState(evB.id, "acked"), false);
+  });
+  // `ack --issue` with no `-w`, from a folder that is neither workspace: still finds and acks evB (the bug this
+  // fixes — it used to resolve the workspace from `process.cwd()`, so this returned "acked 0 event(s)").
+  assert.match(from("ack", "--issue", "GH-50").stdout, /acked 1 event/);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(evB.id, "acked"), true);
+  });
+});
+
+test("orq inbox: lists and marks consumed (not --peek), replays for a restart, --wait blocks for a never-consumed one, and ack respects consumed-only", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const ws = root, issueA = "GH-20", issueB = "GH-21";
+  const prefixA = join(ws, ".orquestra", issueA, "impl"), prefixB = join(ws, ".orquestra", issueB, "impl");
+  const [evA, evB] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return [
+      writeEvent({ kind: "done", owner: "me", title: "tA", status: "ok", loud: false, line: "[ORQ AGENT DONE] tA status=ok answer: a", prefix: prefixA, token: "tok-a", ws, issue: issueA }),
+      writeEvent({ kind: "done", owner: "me", title: "tB", status: "fail", loud: true, line: "[ORQ AGENT DONE] tB status=fail answer: b", prefix: prefixB, token: "tok-b", ws, issue: issueB }),
+    ];
+  });
+  // --peek shows both without consuming either.
+  const peeked = JSON.parse(run("inbox", "--json", "--peek").stdout);
+  assert.deepEqual(peeked.map((e: { id: string; state: string }) => [e.id, e.state]).sort(), [[evA.id, "pending"], [evB.id, "pending"]].sort());
+  // --issue filters.
+  const onlyA = JSON.parse(run("inbox", "--json", "--issue", issueA).stdout);
+  assert.deepEqual(onlyA.map((e: { id: string }) => e.id), [evA.id]);
+  // A plain list marks everything it shows consumed.
+  const listed = JSON.parse(run("inbox", "--json").stdout);
+  assert.deepEqual(listed.map((e: { id: string }) => e.id).sort(), [evA.id, evB.id].sort());
+  // Replay: a fresh process with the same identity still sees the unacked backlog, now consumed.
+  const again = JSON.parse(run("inbox", "--json").stdout);
+  assert.deepEqual(again.map((e: { id: string; state: string }) => [e.id, e.state]).sort(), [[evA.id, "consumed"], [evB.id, "consumed"]].sort());
+  // --wait only cares about never-consumed events: nothing left, so it times out.
+  const waited = run("inbox", "--wait", "--timeout", "1");
+  assert.equal(waited.status, 124);
+  // ack --issue only acks issueA's (consumed) events.
+  assert.match(run("inbox", "ack", "--issue", issueA).stdout, /acked 1 event/);
+  assert.deepEqual(JSON.parse(run("inbox", "--json", "--peek").stdout).map((e: { id: string }) => e.id), [evB.id]);
+  // ack by id works regardless of consumed state (evB is already consumed here too, but the id path doesn't care).
+  assert.match(run("inbox", "ack", evB.id).stdout, /acked/);
+  assert.deepEqual(JSON.parse(run("inbox", "--json", "--peek").stdout), []);
+  assert.match(run("inbox", "ack", "no-such-id").stderr, /no such event/);
+});
+
+test("orq inbox ack <id>: acks the caller's own event even when it was never consumed; refuses someone else's", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const ws = root, issue = "GH-51";
+  const [mine, theirs] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return [
+      writeEvent({ kind: "done", owner: "me", title: "t1", status: "ok", loud: false, line: "l1", prefix: join(ws, ".orquestra", issue, "impl1"), token: "tok-1", ws, issue }),
+      writeEvent({ kind: "done", owner: "someone-else", title: "t2", status: "ok", loud: false, line: "l2", prefix: join(ws, ".orquestra", issue, "impl2"), token: "tok-2", ws, issue }),
+    ];
+  });
+  // Never listed, never consumed — ack by id still works.
+  assert.match(run("inbox", "ack", mine.id).stdout, /acked/);
+  assert.match(run("inbox", "ack", theirs.id).stderr, /owned by someone-else, not me/);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(mine.id, "acked"), true);
+    assert.equal(hasState(theirs.id, "acked"), false);
+  });
+});
+
+test("inbox: ackIssue acks CONSUMED or DELIVERED events, never a merely pending one (#120)", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, setState, ackIssue, hasState } = await import("./inbox.js");
+    const ws = join(tmpdir(), "orq-ack-120"), issue = "GH-71";
+    const delivered = writeEvent({ kind: "ci", owner: "me", title: "t", status: "failed", loud: true, line: "l1", ws, issue, token: "tok-1" });
+    const consumed = writeEvent({ kind: "done", owner: "me", title: "t", status: "ok", loud: false, line: "l2", ws, issue, token: "tok-2" });
+    const pending = writeEvent({ kind: "ci", owner: "me", title: "t", status: "failed", loud: true, line: "l3", ws, issue, token: "tok-3" });
+    setState(delivered.id, "delivered");
+    setState(consumed.id, "consumed");
+    assert.equal(ackIssue(ws, issue, "me"), 2);
+    assert.equal(hasState(delivered.id, "acked"), true);
+    assert.equal(hasState(consumed.id, "acked"), true);
+    assert.equal(hasState(pending.id, "acked"), false);
+  });
+});
+
+test("orq inbox ack --issue/--all acks DELIVERED events too (a herdr conductor never calls orq inbox to consume them), never a merely pending one (#120)", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const ws = root, issue = "GH-72";
+  const [delivered, pending] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const d = writeEvent({ kind: "ci", owner: "me", title: "t", status: "failed", loud: true, line: "l1", ws, issue, token: "tok-1" });
+    const p = writeEvent({ kind: "ci", owner: "me", title: "t", status: "failed", loud: true, line: "l2", ws, issue, token: "tok-2" });
+    setState(d.id, "delivered"); // never consumed
+    return [d, p];
+  });
+  assert.match(run("inbox", "ack", "--issue", issue).stdout, /acked 1 event/);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(delivered.id, "acked"), true);
+    assert.equal(hasState(pending.id, "acked"), false);
+  });
+});
+
+test("inbox: summarizeByOwner groups unacked events by owner (pending/delivered/consumed) with the newest failure, scoped to given workspaces (#120)", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, setState, summarizeByOwner } = await import("./inbox.js");
+    const wsA = join(tmpdir(), "orq-owner-ws-a"), wsB = join(tmpdir(), "orq-owner-ws-b");
+    const a1 = writeEvent({ kind: "done", owner: "alice", title: "t", status: "ok", loud: false, line: "ok line", ws: wsA, issue: "GH-1", token: "a1" });
+    const a2 = writeEvent({ kind: "ci", owner: "alice", title: "t", status: "failed", loud: true, line: "fail line 1", ws: wsA, issue: "GH-1", token: "a2" });
+    await new Promise((r) => setTimeout(r, 5)); // distinct `at` so the newest loud line is unambiguous
+    const a3 = writeEvent({ kind: "ci", owner: "alice", title: "t", status: "failed", loud: true, line: "fail line 2 (newest)", ws: wsA, issue: "GH-1", token: "a3" });
+    setState(a1.id, "consumed"); setState(a2.id, "delivered"); // a3 stays pending, and is the newest loud line
+    writeEvent({ kind: "done", owner: "bob", title: "t", status: "ok", loud: false, line: "l", ws: wsB, issue: "GH-2", token: "b1" });
+    assert.deepEqual(summarizeByOwner([wsA]), [{ owner: "alice", pending: 1, delivered: 1, consumed: 1, newestFailure: "fail line 2 (newest)" }]);
+    assert.deepEqual(summarizeByOwner([wsB]).map((r) => r.owner), ["bob"]); // scoped: alice's events are invisible here
+  });
+});
+
+test("board: the INBOX section shows only when there is an unacked event, compact per owner (#120)", async () => {
+  const { render } = await import("./commands/board.js");
+  const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
+    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+  const hidden = render({ ...base, inbox: [] }, "gunmetal", 100, "none").join("\n");
+  assert.doesNotMatch(hidden, /inbox event\(s\) unacked/);
+  const shown = render({ ...base, inbox: [{ owner: "alice", pending: 1, delivered: 2, consumed: 3, newestFailure: "[ORQ CI] GH-1 demo failed (sha1) answer: x" }] }, "gunmetal", 100, "none").join("\n");
+  assert.match(shown, /6 inbox event\(s\) unacked/);
+  assert.match(shown, /alice/);
+  assert.match(shown, /pending 1 · delivered 2 · consumed 3/);
+  assert.match(shown, /GH-1 demo failed \(sha1\)/);
+});
+
+test("board: inboxSummary's cache expires after 15s even with no inbox-directory change, so a claim takeover's new owner isn't stuck behind a stale cache (#120)", async () => {
+  const ws = mkdtempSync(join(tmpdir(), "orq-board-inbox-ttl-"));
+  try {
+    await withInboxState(async () => {
+      const { writeEvent } = await import("./inbox.js");
+      mkdirSync(join(ws, ".orquestra", "GH-1"), { recursive: true });
+      writeEvent({ kind: "ci", owner: "alice", title: "t", status: "failed", loud: true, line: "l", ws, issue: "GH-1", token: "tok-1" });
+      const { inboxSummary } = await import("./commands/board.js");
+      assert.deepEqual(inboxSummary([ws]).map((o) => o.owner), ["alice"]);
+
+      // A takeover: GH-1's claim file now says bob. No inbox file changed, so inboxSignature() alone misses it.
+      writeFileSync(join(ws, ".orquestra", "GH-1", "owner"), `pane=bob kind=id account=a at=${new Date().toISOString()}\n`);
+      assert.deepEqual(inboxSummary([ws]).map((o) => o.owner), ["alice"], "still within the 15s window: allowed to be this stale");
+
+      const real = Date.now;
+      Date.now = () => real() + 16_000;
+      try { assert.deepEqual(inboxSummary([ws]).map((o) => o.owner), ["bob"]); }
+      finally { Date.now = real; }
+    });
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("orq inbox --wait starts the board's detached CI collector when the target workspace is stale and has none running; plain orq inbox never collects, and a workspace with no .orquestra starts none either (#120)", { skip: process.platform === "win32" }, async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const ws = join(root, "ws"), repo = join(ws, "demo");
+  mkdirSync(join(ws, ".worktrees"), { recursive: true });
+  const git = (...args: string[]) => { const r = spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" }); assert.equal(r.status, 0, r.stderr); };
+  assert.equal(spawnSync("git", ["init", "-q", "-b", "main", repo]).status, 0);
+  git("config", "user.email", "orq-test"); git("config", "user.name", "Test");
+  writeFileSync(join(repo, "f"), "x"); git("add", "."); git("commit", "-qm", "base");
+  git("worktree", "add", "-qb", "work/plane-abc-1", join(ws, ".worktrees", "demo-plane-abc-1"), "main");
+  mkdirSync(join(ws, ".orquestra", "ABC-1"), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", "ABC-1", "owner"), `pane=c1 kind=id account=a at=${new Date().toISOString()}\n`);
+  const gh = join(root, "fake-gh.js");
+  writeFileSync(gh, `console.log(JSON.stringify({ number: 9, headRefOid: "sha1", statusCheckRollup: [{"status":"COMPLETED","conclusion":"SUCCESS"}] }))`);
+  (env as Record<string, string | undefined>).ORQ_GH = gh;
+  (env as Record<string, string | undefined>).ORQ_CLAIM_TTL_H = "24";
+  const { collectedAt } = await import("./ci.js");
+  const at = (w: string) => {
+    const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    try { return collectedAt(w); } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+  };
+
+  // Plain `orq inbox` (no --wait) must never collect.
+  assert.equal(run("inbox", "--json", "-w", ws).status, 0);
+  assert.equal(at(ws), undefined, "plain orq inbox never starts a collector");
+
+  // A workspace with no .orquestra/ at all: no collector starts, no crash, no `gh` call needed.
+  const bare = join(root, "bare"); mkdirSync(bare, { recursive: true });
+  assert.equal(run("inbox", "--wait", "--timeout", "1", "-w", bare).status, 124);
+  assert.equal(at(bare), undefined);
+
+  // `--wait` with a stale (never collected) workspace starts the board's detached collector, without blocking on it.
+  const waited = run("inbox", "--wait", "--timeout", "1", "-w", ws);
+  assert.equal(waited.status, 124); // no inbox event addressed to "me" to see — the collector runs separately
+  for (let i = 0; i < 50 && at(ws) === undefined; i++) await new Promise((r) => setTimeout(r, 100));
+  assert.notEqual(at(ws), undefined, "the detached collector eventually marks this workspace collected");
+});
+
+test("orq inbox / orq inbox ack: a flag with no following value, or whose value is itself another flag (never silently eaten), is a usage error, exit 2 (#120)", () => {
+  const { run } = sandbox();
+  for (const args of [
+    ["inbox", "-w"], ["inbox", "--issue"], ["inbox", "--timeout"], ["inbox", "--wait", "--timeout"],
+    ["inbox", "ack", "-w"], ["inbox", "ack", "--issue"],
+    ["inbox", "-w", "--json"], ["inbox", "--issue", "--wait"], ["inbox", "--timeout", "--peek"],
+    ["inbox", "ack", "-w", "--json"], ["inbox", "ack", "--issue", "--all"],
+    ["inbox", "--timeout", "-5"], ["inbox", "--timeout", "abc"],
+  ]) {
+    const r = run(...args);
+    assert.equal(r.status, 2, args.join(" "));
+  }
+});
+
+test("orq inbox --wait: returns at once for a backlog, else polls until a fresh event arrives", async () => {
+  const { env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "waiter";
+  const prefix = join(tmpdir(), "ws5", ".orquestra", "GH-22", "impl");
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    writeEvent({ kind: "done", owner: "waiter", title: "t", status: "ok", loud: false, line: "[ORQ AGENT DONE] t status=ok answer: x", prefix, token: "tok-1" });
+  });
+  const immediate = run("inbox", "--wait", "--timeout", "30", "--json");
+  assert.equal(immediate.status, 0, immediate.stderr);
+  assert.equal(JSON.parse(immediate.stdout).length, 1);
+  const kid = spawn(process.execPath, [CLI, "inbox", "--wait", "--timeout", "15", "--json"], { env });
+  let out = "";
+  kid.stdout?.on("data", (d) => { out += d.toString("utf8"); });
+  await new Promise((r) => setTimeout(r, 300)); // the waiter is polling with nothing to find yet
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    writeEvent({ kind: "done", owner: "waiter", title: "t2", status: "ok", loud: false, line: "[ORQ AGENT DONE] t2 status=ok answer: y", prefix: `${prefix}2`, token: "tok-2" });
+  });
+  const code: number = await new Promise((res) => kid.on("close", (c) => res(c ?? -1)));
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(out).length, 1);
+});
+
+test("orq inbox --wait: re-checks CI staleness inside the loop (not just once before it), so data going stale mid-wait still starts a fresh collector (#120)", { skip: process.platform === "win32" }, async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws");
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "waiter";
+  mkdirSync(join(ws, ".orquestra"), { recursive: true });
+  const at = async (): Promise<number | undefined> => {
+    const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    try { const { collectedAt } = await import("./ci.js"); return collectedAt(ws); }
+    finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+  };
+  const mark = async (when: number): Promise<void> => {
+    const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    try { const { markCollected } = await import("./ci.js"); markCollected(ws, when); }
+    finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+  };
+  await mark(Date.now()); // fresh: starting the wait must not immediately relaunch a collector
+  const kid = spawn(process.execPath, [CLI, "inbox", "--wait", "--timeout", "10", "-w", ws], { env });
+  try {
+    await new Promise((r) => setTimeout(r, 300));
+    const afterFirstCheck = await at();
+    assert.ok(afterFirstCheck !== undefined && afterFirstCheck > Date.now() - 2000, "left the fresh marker alone");
+
+    // Goes stale while the wait is already running (a board's worth of time passing without anyone redrawing).
+    await mark(Date.now() - 70_000);
+    const staleAt = await at();
+    for (let i = 0; i < 50; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      const a = await at();
+      if (a !== undefined && a !== staleAt) { assert.ok(a > Date.now() - 2000); return; }
+    }
+    assert.fail("the collector was never re-launched for data that went stale mid-wait");
+  } finally { kid.kill(); }
+});
+
+test("agent end-to-end without HERDR_PANE_ID: persists a durable inbox event, implicit-acks the prior consumed one (never the unconsumed one), and orq wait marks it consumed but not acked", async () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "solo-conductor";
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "repo"), issue = "GH-30", O = join(root, ".orquestra", issue, "impl");
+  mkdirSync(repo, { recursive: true });
+  const fake = join(root, "fast.mjs");
+  writeFileSync(fake, 'console.log("done fast");\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off",
+  } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  // Seed a consumed and an unconsumed event for this issue from an earlier front: dispatch should ack only the former.
+  const [consumedEv, pendingEv] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const c = writeEvent({ kind: "done", owner: "solo-conductor", title: "prior1", status: "ok", loud: false, line: "l1", prefix: `${O}.prior1`, token: "tok-p1", ws: root, issue });
+    const p = writeEvent({ kind: "done", owner: "solo-conductor", title: "prior2", status: "fail", loud: true, line: "l2", prefix: `${O}.prior2`, token: "tok-p2", ws: root, issue });
+    setState(c.id, "consumed");
+    return [c, p];
+  });
+  const dispatch = spawnSync(process.execPath, [CLI, "agent", "-a", "fake", "-t", "p", "-d", repo, "-o", O, "--", join(root, "p.md")], { env, cwd: root, encoding: "utf8" });
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(consumedEv.id, "acked"), true, "the consumed prior event is implicitly acked on a fresh dispatch");
+    assert.equal(hasState(pendingEv.id, "acked"), false, "the unconsumed one is left alone");
+    assert.equal(hasState(pendingEv.id, "consumed"), false);
+  });
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "60", O], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.match(w.stdout, /\[ORQ AGENT DONE\] p status=ok/);
+  const newEventId = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { allEvents, effectiveOwner, hasState } = await import("./inbox.js");
+    const [ev] = allEvents().filter((e) => e.prefix === O);
+    assert.ok(ev, "the run persisted an inbox event before writing .done");
+    assert.equal(ev.status, "ok");
+    assert.equal(effectiveOwner(ev), "solo-conductor");
+    assert.equal(hasState(ev.id, "consumed"), true, "orq wait marks it consumed");
+    assert.equal(hasState(ev.id, "acked"), false, "but not acked — that's a separate, explicit step");
+    return ev.id;
+  });
+  // A fresh conductor process with the same identity (no herdr installed) replays the backlog via `orq inbox`: the
+  // wait-consumed new event, AND the still-unconsumed prior one (the implicit ack only ever touched the CONSUMED
+  // prior event, never this one) — both unacked, so both come back.
+  const inboxR = spawnSync(process.execPath, [CLI, "inbox", "--json"], { env, cwd: root, encoding: "utf8" });
+  assert.equal(inboxR.status, 0, inboxR.stderr);
+  const listed = JSON.parse(inboxR.stdout) as { id: string; state: string }[];
+  assert.equal(listed.length, 2);
+  const byId = new Map(listed.map((e) => [e.id, e.state]));
+  assert.equal(byId.get(newEventId), "consumed"); // already marked consumed by `orq wait`, above
+  assert.equal(byId.get(pendingEv.id), "pending"); // reported before this same call marks it consumed
+  void run;
+});
+
+test("orq wait: marks the real inbox event consumed even when the prefix is typed differently than it was launched with, and never creates a marker for the mismatched id", async () => {
+  const { root, env } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "typist";
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "repo"), issue = "GH-60", O = join(root, ".orquestra", issue, "impl");
+  mkdirSync(repo, { recursive: true });
+  const fake = join(root, "fast2.mjs");
+  writeFileSync(fake, 'console.log("done fast");\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off",
+  } } }));
+  writeFileSync(join(root, "q.md"), "hi\n");
+  // Launched with the absolute prefix (as `orq agent` always resolves it).
+  const dispatch = spawnSync(process.execPath, [CLI, "agent", "-a", "fake", "-t", "q", "-d", repo, "-o", O, "--", join(root, "q.md")], { env, cwd: root, encoding: "utf8" });
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  // `orq wait` is typed with a relative path to the same run — a different string, hashing to a different id
+  // unless it's resolved first.
+  const relative = join(".orquestra", issue, "impl");
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "60", relative], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.match(w.stdout, /\[ORQ AGENT DONE\] q status=ok/); // the printed line still shows the run as typed, unchanged
+  const token = (JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as { token: string }).token;
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { allEvents, eventId, hasState } = await import("./inbox.js");
+    const events = allEvents().filter((e) => e.prefix === O);
+    assert.equal(events.length, 1, "exactly the one real event for this run, keyed by its launch-time absolute prefix");
+    assert.equal(hasState(events[0].id, "consumed"), true, "orq wait marked the real event consumed");
+    const wrongId = eventId("done", relative, token, "ok"); // what the bug used to hash from the typed, relative form
+    assert.equal(hasState(wrongId, "consumed"), false, "no stray marker for an id that was never actually written");
+  });
+});
+
+test("orq wait: a verify/baseline run typed as a relative prefix marks its event consumed, and a died one persists under the launch id", async () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const O = join(root, ".orquestra", "GH-61"), out = join(O, "verify-api"), dead = join(O, "verify-dead");
+  mkdirSync(O, { recursive: true });
+  const ended = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return writeEvent({ kind: "done", owner: "me", title: "v", status: "ok", loud: false, line: "l", prefix: out, token: "tok-v", ws: root, issue: "GH-61" });
+  });
+  writeFileSync(`${out}.job.json`, JSON.stringify({ cmd: "verify", title: "v", out, owner: "me", token: "tok-v" }));
+  writeFileSync(`${out}.done`, "status=ok\n");
+  writeFileSync(`${dead}.job.json`, JSON.stringify({ cmd: "verify", title: "d", out: dead, owner: "me", token: "tok-d" }));
+  writeFileSync(`${dead}.pid`, String(spawnSync(process.execPath, ["-e", ""]).pid));
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "20", ...[out, dead].map((p) => relative(root, p))], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 1, w.stdout + w.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { eventId, hasState, readEvent } = await import("./inbox.js");
+    assert.equal(hasState(ended.id, "consumed"), true);
+    const died = readEvent(eventId("done", dead, "tok-d", "died"));
+    assert.equal(died?.issue, "GH-61");
+    assert.equal(hasState(died!.id, "consumed"), true);
+  });
+});
+
+test("implicit ack via orq claim -r: acks the issue's consumed events but never an unconsumed one", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "conductor-1";
+  const ws = root, issue = "GH-31";
+  const [consumedEv, pendingEv] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const c = writeEvent({ kind: "done", owner: "conductor-1", title: "t1", status: "ok", loud: false, line: "l1", prefix: join(ws, ".orquestra", issue, "impl1"), token: "tok-a", ws, issue });
+    const p = writeEvent({ kind: "done", owner: "conductor-1", title: "t2", status: "fail", loud: true, line: "l2", prefix: join(ws, ".orquestra", issue, "impl2"), token: "tok-b", ws, issue });
+    setState(c.id, "consumed");
+    return [c, p];
+  });
+  const r = run("claim", "-w", root, "-r", issue);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(consumedEv.id, "acked"), true);
+    assert.equal(hasState(pendingEv.id, "acked"), false);
+    assert.equal(hasState(pendingEv.id, "consumed"), false);
+  });
+});
+
+test("orq claim -r: acks by the issue's current claim owner (read before the owner file is removed), and -r --any acks none", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const ws = root, issue = "GH-42";
+  const takenOver = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    // Recorded at launch under the OLD owner; a claim takeover since then means the issue's owner file now names
+    // someone else. ackIssue must resolve by that current owner while the file still exists, not by e.owner.
+    const e = writeEvent({ kind: "done", owner: "old-conductor", title: "t", status: "ok", loud: false, line: "l", prefix: join(ws, ".orquestra", issue, "impl"), token: "tok-x", ws, issue });
+    setState(e.id, "consumed");
+    return e;
+  });
+  mkdirSync(join(ws, ".orquestra", issue), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", issue, "owner"), "pane=new-conductor kind=id account=x at=2026-01-01T00:00:00Z\n");
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "new-conductor";
+  const r = run("claim", "-w", root, "-r", issue);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(takenOver.id, "acked"), true);
+  });
+  // -r --any releases someone ELSE's claim; the caller never read those events, so none are acked.
+  const issue2 = "GH-43", other = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const e = writeEvent({ kind: "done", owner: "someone-else", title: "t2", status: "ok", loud: false, line: "l2", prefix: join(ws, ".orquestra", issue2, "impl"), token: "tok-y", ws, issue: issue2 });
+    setState(e.id, "consumed");
+    return e;
+  });
+  mkdirSync(join(ws, ".orquestra", issue2), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", issue2, "owner"), "pane=someone-else kind=id account=x at=2026-01-01T00:00:00Z\n");
+  const r2 = run("claim", "-w", root, "-r", issue2, "--any");
+  assert.equal(r2.status, 0, r2.stdout + r2.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(other.id, "acked"), false);
+  });
 });
