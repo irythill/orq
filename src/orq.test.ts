@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
@@ -27,7 +28,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, DASH_HTML, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -123,6 +124,10 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.equal(page.status, 200);
     const html = await page.text();
     assert.match(html, /id="scoreboard"/);
+    assert.match(html, /id="inbox"/);
+    assert.match(html, /Nothing waiting/);
+    assert.match(html, /setTimeout\(pollInbox,5000\)/);
+    assert.doesNotMatch(html, /innerHTML/);
     assert.match(html, /r\.status===404/);
     assert.match(html, /This agent is no longer available/);
     assert.match(html, /retry=false;return/);
@@ -151,6 +156,140 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.equal(await withHost(`localhost:${address.port + 1}`), 403);
     assert.equal(await withHost(`localhost:${address.port}`), 200);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash inbox API puts even the oldest failure first before capping the payload, and caches the list", async (t) => {
+  let calls = 0;
+  const events = Array.from({ length: 105 }, (_, i) => {
+    const at = 104 - i, loud = at === 0;
+    return { id: String(at), at, kind: "done" as const, owner: "alice", title: "t", status: loud ? "fail" : "ok", loud, line: "l", state: "pending" as const };
+  });
+  const server = createDashServer({
+    getBoard: async () => { throw Error("inbox must not read the board"); },
+    getInbox: async () => { calls++; return { events, total: events.length }; },
+  });
+  try { await new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(0, "127.0.0.1", ok); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  try {
+    const url = `http://127.0.0.1:${address.port}/api/inbox`;
+    const payload = await (await fetch(url)).json() as { events: { id: string }[]; total: number };
+    assert.equal(payload.total, 105);
+    assert.deepEqual(payload.events.map((e) => e.id), ["0", ...Array.from({ length: 99 }, (_, i) => String(104 - i))]);
+    await (await fetch(url)).json();
+    assert.equal(calls, 1);
+  } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
+});
+
+test("dash inbox API scopes, orders, scrubs and caps read-only inbox events", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-inbox-")), ws = join(root, "workspace"), other = join(root, "other");
+  try { await withInboxState(async () => {
+    mkdirSync(ws, { recursive: true }); mkdirSync(other, { recursive: true });
+    const { writeEvent, setState } = await import("./inbox.js");
+    const early = writeEvent({ kind: "done", owner: "alice", ws, issue: "GH-1", title: "<b>plain</b> token=shh", status: "ok", loud: false, line: "hello secret=shh", token: "one" });
+    const failed = writeEvent({ kind: "ci", owner: "bob", ws, issue: "GH-2", title: "failed", status: "failed", loud: true, line: "token=hidden", token: "two" });
+    writeEvent({ kind: "done", owner: "x", ws: other, issue: "GH-3", title: "foreign", status: "ok", loud: false, line: "foreign", token: "three" });
+    const acked = writeEvent({ kind: "done", owner: "x", ws, issue: "GH-4", title: "acked", status: "ok", loud: false, line: "acked", token: "four" }); setState(acked.id, "acked");
+    const superseded = writeEvent({ kind: "done", owner: "x", ws, issue: "GH-5", title: "superseded", status: "unconfirmed", loud: false, line: "hidden", token: "five" }); writeFileSync(join(process.env.XDG_STATE_HOME!, "orq", "inbox", `${superseded.id}.superseded`), "");
+    const { createDashServer } = await import("./commands/dash.js");
+    const board = { conductors: [{ id: "alice", name: "" }, { id: "bob", name: "Bob" }] } as unknown as Snapshot;
+    const server = createDashServer({ workspaces: [ws], readOnly: true, getBoard: async () => board });
+    try { await new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(0, "127.0.0.1", ok); }); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+    const address = server.address(); assert.ok(address && typeof address !== "string"); const base = `http://127.0.0.1:${address.port}`;
+    try {
+      const before = readdirSync(join(process.env.XDG_STATE_HOME!, "orq", "inbox")).sort();
+      await fetch(`${base}/api/board`);
+      const response = await fetch(`${base}/api/inbox`); assert.equal(response.status, 200); assert.equal(response.headers.get("cache-control"), "no-store");
+      const payload = await response.json() as { events: { owner: string; title: string; kind: string; status: string }[]; total: number };
+      assert.equal(payload.total, 2); assert.deepEqual(payload.events.map((e) => e.kind), ["ci", "done"]);
+      assert.deepEqual(payload.events.map((e) => e.owner), ["Bob", "alice"]);
+      assert.equal(payload.events[1].title, "<b>plain</b> token=[redacted]"); assert.equal(payload.events[0].status, "failed");
+      assert.doesNotMatch(JSON.stringify(payload), /"(?:ws|prefix|repo|branch|sha)"/);
+      assert.deepEqual(readdirSync(join(process.env.XDG_STATE_HOME!, "orq", "inbox")).sort(), before);
+      const foreign = await new Promise<number>((ok, bad) => { const req = httpRequest({ host: "127.0.0.1", port: address.port, path: "/api/inbox", headers: { host: `foreign.example:${address.port}` } }, (res) => { res.resume(); ok(res.statusCode ?? 0); }); req.on("error", bad); req.end(); });
+      assert.equal(foreign, 403);
+    } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
+  }); } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("dash inbox keeps focused answers open across refreshes and retries failed loads in the expanded rows", async () => {
+  let active: InboxNode | undefined;
+  class InboxNode {
+    children: InboxNode[] = [];
+    dataset: Record<string, string> = {};
+    textContent = "";
+    className = "";
+    open = false;
+    isConnected = true;
+    onToggle?: () => void | Promise<void>;
+    append(...nodes: InboxNode[]) { this.children.push(...nodes); }
+    replaceChildren() { this.children = []; active = undefined; }
+    focus() { active = this; }
+    addEventListener(event: string, listener: () => void | Promise<void>) {
+      assert.equal(event, "toggle");
+      this.onToggle = listener;
+    }
+    async toggle() { this.open = !this.open; await this.onToggle?.(); }
+  }
+  const cards = new InboxNode(), requests: string[] = [];
+  const document = { get activeElement() { return active; }, createElement: () => new InboxNode() };
+  const elSource = DASH_HTML.match(/^const el=.*$/m)?.[0];
+  assert.ok(elSource);
+  const inboxScript = DASH_HTML.slice(DASH_HTML.indexOf("let inboxMoreOpen"), DASH_HTML.indexOf("function tickAgents"));
+  const events = Array.from({ length: 11 }, (_, id) => ({
+    id: String(id), issue: "GH-1", title: "<b>literal</b>", kind: "done", status: "ok",
+    loud: false, owner: "alice", state: "pending", age: 1, answer: id === 0 || id === 10 ? "impl.out.md" : undefined,
+  }));
+  const render = runInNewContext(elSource + "\n" + inboxScript + "\nrenderInbox", {
+    document, box: () => cards, dur: dashDur,
+    fetch: async (url: string) => {
+      requests.push(url);
+      return { ok: requests.length > 1, text: async () => "<b>answer</b>" };
+    },
+  }) as (payload: { events: typeof events; total: number }) => void;
+  const draw = (rows: typeof events) => render({ events: rows, total: rows.length });
+  draw(events);
+  const rest = cards.children[10], more = rest.children[0], row = rest.children[1];
+  assert.equal(more.textContent, "Show 1 more");
+  await rest.toggle();
+  assert.equal(more.textContent, "Hide remaining");
+  await rest.toggle();
+  assert.equal(more.textContent, "Show 1 more");
+  await rest.toggle();
+  assert.match(row.children[2].textContent, /<b>literal<\/b>/);
+  const answer = row.children[5], [summary, body] = answer.children;
+  assert.equal(summary.dataset.inboxAnswer, "10");
+  assert.equal(cards.children[0].children[5].children[0].dataset.inboxAnswer, "0");
+  summary.focus();
+  await answer.toggle();
+  assert.equal(body.textContent, "Answer unavailable");
+  await answer.toggle();
+  await answer.toggle();
+  assert.equal(body.textContent, "<b>answer</b>");
+  assert.deepEqual(requests, Array(2).fill("/api/issues/GH-1/answer?file=impl.out.md"));
+
+  const older = events.map((e) => ({ ...e, age: 6 }));
+  draw(older);
+  assert.equal(cards.children[10], rest);
+  assert.equal(rest.children[1], row);
+  assert.equal(row.children[3].textContent, "6s ago");
+  assert.equal(active, summary);
+
+  draw(older.map((e) => e.id === "0" ? { ...e, owner: "Alice" } : e));
+  const rebuiltRest = cards.children[10], reopened = rebuiltRest.children[1].children[5];
+  assert.notEqual(rebuiltRest, rest);
+  assert.equal(rebuiltRest.open, true);
+  assert.equal(reopened.open, true);
+  assert.equal(reopened.children[1].textContent, "<b>answer</b>");
+  assert.equal(active, reopened.children[0]);
+  assert.equal(requests.length, 2);
+
+  draw(events.slice(0, 10));
+  draw(events);
+  const readded = cards.children[10].children[1].children[5];
+  assert.equal(readded.open, false);
+  assert.equal(readded.children[1].textContent, "Open to load answer…");
 });
 
 test("dash agent tails use recorded run artifacts, bound logs, scrub output and stay available read-only", async (t) => {
@@ -8340,6 +8479,36 @@ test("orq inbox ack <id>: acks the caller's own event even when it was never con
     assert.equal(hasState(mine.id, "acked"), true);
     assert.equal(hasState(theirs.id, "acked"), false);
   });
+});
+
+test("orq inbox --any is read-only, workspace-scoped and rejects wait and ack", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "workspace"), other = join(root, "other");
+  const testEnv: NodeJS.ProcessEnv = env;
+  delete testEnv.HERDR_PANE_ID;
+  delete testEnv.HERDR_ENV;
+  delete testEnv.ORQ_CONDUCTOR_ID;
+  try { await withInboxState(async () => {
+    env.XDG_STATE_HOME = process.env.XDG_STATE_HOME!;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const a = writeEvent({ kind: "done", owner: "alice", ws, issue: "GH-1", title: "one", status: "ok", loud: false, line: "one", token: "a" });
+    const b = writeEvent({ kind: "ci", owner: "bob", ws, issue: "GH-2", title: "two", status: "failed", loud: true, line: "two", token: "b" });
+    writeEvent({ kind: "done", owner: "alice", ws: other, issue: "GH-3", title: "foreign", status: "ok", loud: false, line: "foreign", token: "c" });
+    const hidden = writeEvent({ kind: "done", owner: "alice", ws, issue: "GH-4", title: "acked", status: "ok", loud: false, line: "acked", token: "d" }); setState(hidden.id, "acked");
+    const superseded = writeEvent({ kind: "done", owner: "alice", ws, issue: "GH-5", title: "superseded", status: "unconfirmed", loud: false, line: "hidden", token: "e" }); writeFileSync(join(process.env.XDG_STATE_HOME!, "orq", "inbox", `${superseded.id}.superseded`), "");
+    const dir = join(env.XDG_STATE_HOME, "orq", "inbox");
+    writeFileSync(join(dir, `${a.id}.json`), JSON.stringify({ ...a, at: b.at + 1 }));
+    const before = readdirSync(dir).sort();
+    const listed = run("inbox", "--any", "--json", "-w", ws);
+    assert.equal(listed.status, 0, listed.stderr);
+    assert.deepEqual((JSON.parse(listed.stdout) as { id: string; owner: string }[]).map((e) => [e.id, e.owner]), [[a.id, "alice"], [b.id, "bob"]]);
+    assert.deepEqual(readdirSync(dir).sort(), before);
+    assert.equal(run("inbox", "--any", "--wait").status, 2);
+    assert.equal(run("inbox", "ack", "--any").status, 2);
+    testEnv.ORQ_CONDUCTOR_ID = "alice";
+    const waited = run("inbox", "--wait", "--timeout", "5", "--peek", "--json", "-w", ws);
+    assert.equal(waited.status, 0); assert.ok(JSON.parse(waited.stdout).some((e: { id: string }) => e.id === a.id));
+    assert.deepEqual(readdirSync(dir).sort(), before);
+  }); } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("inbox: ackIssue acks CONSUMED or DELIVERED events, never a merely pending one (#120)", async () => {

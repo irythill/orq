@@ -20,6 +20,8 @@ import { handoffFile, issueOf, stateDir, workspaceOfPrefix } from "./paths.js";
 
 export type Kind = "done" | "ci" | "review";
 export type State = "delivered" | "consumed" | "acked";
+export type ListingState = "pending" | "delivered" | "consumed" | "acked";
+export type Listed = Event & { state: ListingState };
 
 export interface Event {
   id: string; at: number; kind: Kind; owner: string; ws?: string; issue?: string; title: string; status: string;
@@ -101,6 +103,13 @@ export function allEvents(): Event[] {
 }
 
 export const hasState = (id: string, s: State | "superseded"): boolean => existsSync(markerFile(id, s));
+/** Returns the most advanced durable reader state for an event. */
+export function stateOf(id: string): ListingState {
+  if (hasState(id, "acked")) return "acked";
+  if (hasState(id, "consumed")) return "consumed";
+  if (hasState(id, "delivered")) return "delivered";
+  return "pending";
+}
 /** Marks `id` as being in state `s`; a repeat (the same reader twice, or two readers racing) is a harmless no-op. */
 export const setState = (id: string, s: State): boolean => createExclusive(markerFile(id, s), "");
 
@@ -141,6 +150,14 @@ export function effectiveOwner(e: Event): string {
 export function eventsFor(me: string, issue?: string): Event[] {
   return allEvents().filter((e) => effectiveOwner(e) === me && (!issue || e.issue === issue) && !isSuperseded(e))
     .sort((a, b) => a.at - b.at);
+}
+
+/** Unacked, non-superseded events in the requested workspaces, newest first, with their effective owner and state. */
+export function listUnacked(wss: string[], issue?: string): Listed[] {
+  return allEvents().filter((e) => !!e.ws && wss.includes(e.ws) && (!issue || e.issue === issue)
+    && !hasState(e.id, "acked") && !isSuperseded(e))
+    .map((e) => ({ ...e, owner: effectiveOwner(e), state: stateOf(e.id) }))
+    .sort((a, b) => b.at - a.at);
 }
 
 /** Acks `me`'s events of `issue` in workspace `ws` that were CONSUMED (a reader printed them) or DELIVERED (the
@@ -203,9 +220,9 @@ export function summarizeByOwner(wss?: string[]): OwnerSummary[] {
   for (const e of allEvents()) {
     if (isSuperseded(e) || hasState(e.id, "acked")) continue;
     if (wss && (!e.ws || !wss.includes(e.ws))) continue;
-    const owner = effectiveOwner(e);
+    const owner = effectiveOwner(e), state = stateOf(e.id);
     const s = byOwner.get(owner) ?? { owner, pending: 0, delivered: 0, consumed: 0 };
-    if (hasState(e.id, "consumed")) s.consumed++; else if (hasState(e.id, "delivered")) s.delivered++; else s.pending++;
+    if (state === "consumed") s.consumed++; else if (state === "delivered") s.delivered++; else s.pending++;
     if (e.loud && (s.failAt === undefined || e.at > s.failAt)) { s.newestFailure = e.line; s.failAt = e.at; }
     byOwner.set(owner, s);
   }
