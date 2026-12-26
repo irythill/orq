@@ -100,12 +100,24 @@ export function readEvent(id: string): Event | undefined {
   try { return JSON.parse(readFileSync(eventFile(id), "utf8")) as Event; } catch { return undefined; }
 }
 
-/** Every persisted event, whatever its state; a file still being written by a racing writer is skipped this round. */
+// An event file is created exclusively and never rewritten (see the header comment), so once parsed its content
+// can be cached forever — a caller polling the inbox once a second (`orq wait`, `orq inbox --wait`) re-reads and
+// re-parses only files it hasn't successfully read yet, not the whole, ever-growing, directory every time.
+const eventCache = new Map<string, Event>();
+
+/** Every persisted event, whatever its state; a file still being written by a racing writer is skipped this round
+ *  (and retried on the next call, uncached). */
 export function allEvents(): Event[] {
   let files: string[];
   try { files = readdirSync(dir()).filter((f) => f.endsWith(".json")); } catch { return []; }
   const out: Event[] = [];
-  for (const f of files) { try { out.push(JSON.parse(readFileSync(join(dir(), f), "utf8")) as Event); } catch { /* racing writer */ } }
+  for (const f of files) {
+    const path = join(dir(), f); // the full path, not just the filename: different state dirs (tests) can reuse the same id
+    const cached = eventCache.get(path);
+    if (cached) { out.push(cached); continue; }
+    try { const e = JSON.parse(readFileSync(path, "utf8")) as Event; eventCache.set(path, e); out.push(e); }
+    catch { /* racing writer */ }
+  }
   return out;
 }
 
@@ -209,12 +221,22 @@ export function persistProgress(job: { prefix: string; owner?: string; token?: s
   } catch (e) { console.error(`orq: could not persist the progress event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
 }
 
-/** `prefix`'s progress events still unconsumed and unacked, oldest first — what `orq wait` prints inline for the
- *  prefixes it watches, without counting as a completion (src/commands/wait.ts). */
+/** Each of `prefixes`' progress events still unconsumed and unacked, oldest first — one directory read for every
+ *  prefix `orq wait` watches, not one per prefix per poll (src/commands/wait.ts). */
+export function pendingProgressEventsByPrefix(prefixes: Iterable<string>): Map<string, Event[]> {
+  const want = new Set(prefixes), out = new Map<string, Event[]>();
+  for (const e of allEvents()) {
+    if (e.kind !== "progress" || !e.prefix || !want.has(e.prefix) || isSuperseded(e) || hasState(e.id, "consumed") || hasState(e.id, "acked")) continue;
+    const list = out.get(e.prefix); if (list) list.push(e); else out.set(e.prefix, [e]);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.at - b.at);
+  return out;
+}
+
+/** `prefix`'s progress events still unconsumed and unacked, oldest first — what `orq inbox --wait`'s single
+ *  prefix needs (src/commands/wait.ts batches this across several with `pendingProgressEventsByPrefix` instead). */
 export function pendingProgressEvents(prefix: string): Event[] {
-  return allEvents().filter((e) => e.kind === "progress" && e.prefix === prefix && !isSuperseded(e)
-    && !hasState(e.id, "consumed") && !hasState(e.id, "acked"))
-    .sort((a, b) => a.at - b.at);
+  return pendingProgressEventsByPrefix([prefix]).get(prefix) ?? [];
 }
 
 /** Marks `prefix`'s progress events superseded: the run ended, or its next turn started, so none is left pending

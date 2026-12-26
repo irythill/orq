@@ -110,7 +110,7 @@ function tail(file: string, observe?: ProgressReadObserver, bytes = 16_384): { t
 }
 
 const transcriptCache = new Map<string, string>();
-function transcriptPath(config: string, session: string): string | undefined {
+export function transcriptPath(config: string, session: string): string | undefined {
   const key = config + "\0" + session;
   const cached = transcriptCache.get(key);
   if (cached) return cached;
@@ -119,7 +119,18 @@ function transcriptPath(config: string, session: string): string | undefined {
   return found;
 }
 
-function transcriptEvidence(file: string, now: number, observe?: ProgressReadObserver): { activity: string; at: number } | undefined {
+/** One piece of evidence (a run's registry reading, its live log tail, or — TUI Claude — its transcript) with the
+ *  time it was observed, so the freshest of several sources can be picked by `latestActivity`. */
+export interface EvidenceCandidate { activity: string; at: number; source: Progress["activitySource"] }
+
+/** The freshest of a run's evidence candidates, by timestamp — the one thing both `agentProgress` (reading
+ *  everything from disk) and a live runner (already holding some of it in memory) must agree on, so a Claude
+ *  screen session whose only real evidence is its transcript isn't judged quiet from a stale worktree reading. */
+export function latestActivity(candidates: EvidenceCandidate[]): EvidenceCandidate | undefined {
+  return candidates.reduce<EvidenceCandidate | undefined>((best, c) => (!best || c.at > best.at ? c : best), undefined);
+}
+
+export function transcriptEvidence(file: string, now: number, observe?: ProgressReadObserver): { activity: string; at: number } | undefined {
   const first = tail(file, observe), parse = (text: string, modifiedAt?: number) => {
     for (const line of text.split(/\r?\n/).reverse()) {
       try {
@@ -144,7 +155,7 @@ function agentProgress(a: ProgressAgent, now: number, observe?: ProgressReadObse
   if (!live || !a.prefix) return p;
   const state = obj(join(stateDir(), "agents", a.unit + ".json"));
   const recorded = state?.progress && typeof state.progress === "object" ? state.progress as Record<string, unknown> : {};
-  const candidates: { activity: string; at: number; source: Progress["activitySource"] }[] = [];
+  const candidates: EvidenceCandidate[] = [];
   const savedAt = epoch(recorded.activityAt);
   if (savedAt && typeof recorded.activity === "string" && ["log", "screen", "worktree"].includes(String(recorded.activitySource)))
     candidates.push({ activity: compact(recorded.activity), at: savedAt, source: recorded.activitySource as Progress["activitySource"] });
@@ -159,8 +170,7 @@ function agentProgress(a: ProgressAgent, now: number, observe?: ProgressReadObse
     const path = transcriptPath(config, job.session), evidence = path ? transcriptEvidence(path, now, observe) : undefined;
     if (evidence) candidates.push({ ...evidence, source: "transcript" });
   }
-  candidates.sort((x, y) => y.at - x.at);
-  const latest = candidates[0];
+  const latest = latestActivity(candidates);
   if (latest) Object.assign(p, { activity: latest.activity, activityAt: latest.at, activitySource: latest.source });
   return p;
 }
@@ -261,9 +271,12 @@ const BLOCKED_MIN = 2;
  *  (`turnStartedAt` changing) clears it. */
 export interface ProgressWatchState {
   turnStartedAt?: number;
-  quietWarnedForActivityAt?: number;
+  quietWarnedForBaseline?: number;
   blockedSince?: number;
   blockedWarned?: boolean;
+  /** When the run was last seen leave "blocked": silence after that counts from here, not from whatever stale
+   *  activity reading predates (or happened during) the block. */
+  lastBlockEndAt?: number;
   lastEveryAt?: number;
   lastSentAt?: number;
 }
@@ -288,15 +301,19 @@ export type ProgressSignal =
  * already sent so each kind fires at most as often as its own rule allows — QUIET once per silence (again only
  * after new activity starts a new one), BLOCKED once per block, EVERY spaced by its own interval and never within
  * a minute of another line (quiet, blocked or a previous every). No evidence of activity at all (`activityAt`
- * undefined) never triggers QUIET; a non-"running"/"blocked" state never triggers anything.
+ * undefined) never triggers QUIET; a non-"running"/"blocked" state never triggers anything. QUIET's silence is
+ * measured from the latest of the last real activity, the turn's own start and the end of the last block — never
+ * from a stale `activityAt` a follow-up's new turn, or the end of a block, has already made irrelevant.
  */
 export function progressStep(s: ProgressWatchState, now: number, r: ProgressReading, pol: ProgressPolicy): ProgressSignal | undefined {
   if (s.turnStartedAt !== r.turnStartedAt) {
-    s.turnStartedAt = r.turnStartedAt; s.quietWarnedForActivityAt = undefined;
-    s.blockedSince = undefined; s.blockedWarned = false; s.lastEveryAt = undefined;
+    s.turnStartedAt = r.turnStartedAt; s.quietWarnedForBaseline = undefined;
+    s.blockedSince = undefined; s.blockedWarned = false; s.lastBlockEndAt = undefined; s.lastEveryAt = undefined;
   }
-  if (r.state !== "blocked") { s.blockedSince = undefined; s.blockedWarned = false; }
-  else s.blockedSince ??= now;
+  if (r.state !== "blocked") {
+    if (s.blockedSince !== undefined) s.lastBlockEndAt = now; // just unblocked
+    s.blockedSince = undefined; s.blockedWarned = false;
+  } else s.blockedSince ??= now;
   const runningMs = r.turnStartedAt !== undefined ? Math.max(0, now - r.turnStartedAt) : undefined;
 
   if (pol.quietMin > 0 && r.state === "blocked" && s.blockedSince !== undefined && !s.blockedWarned
@@ -304,10 +321,13 @@ export function progressStep(s: ProgressWatchState, now: number, r: ProgressRead
     s.blockedWarned = true; s.lastSentAt = now;
     return { kind: "blocked", blockedMs: now - s.blockedSince };
   }
-  if (pol.quietMin > 0 && r.state === "running" && r.activityAt !== undefined
-    && s.quietWarnedForActivityAt !== r.activityAt && now - r.activityAt >= pol.quietMin * 60_000) {
-    s.quietWarnedForActivityAt = r.activityAt; s.lastSentAt = now;
-    return { kind: "quiet", activity: r.activity, silenceMs: now - r.activityAt, runningMs };
+  if (pol.quietMin > 0 && r.state === "running" && r.activityAt !== undefined) {
+    const baseline = Math.max(r.activityAt, r.turnStartedAt ?? -Infinity, s.lastBlockEndAt ?? -Infinity);
+    const silenceMs = now - baseline;
+    if (silenceMs >= pol.quietMin * 60_000 && s.quietWarnedForBaseline !== baseline) {
+      s.quietWarnedForBaseline = baseline; s.lastSentAt = now;
+      return { kind: "quiet", activity: r.activity, silenceMs, runningMs };
+    }
   }
   if (pol.everyMin > 0 && r.state === "running" && runningMs !== undefined) {
     const everyMs = pol.everyMin * 60_000;
@@ -329,8 +349,9 @@ export function durationLabel(ms: number): string {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60}m`;
 }
 
-/** The text after "[ORQ AGENT WARN] " for a progress signal (src/notice.ts's `notify` adds that prefix). Only
- *  orq's own words, the activity label and durations: never the run's output, a path or its prompt. */
+/** The text after "[ORQ AGENT WARN] " for a progress signal — the caller must add that prefix itself before
+ *  persisting or sending it (notify() and the durable inbox both store the line verbatim, with no prefix of their
+ *  own). Only orq's own words, the activity label and durations: never the run's output, a path or its prompt. */
 export function formatProgressWarn(title: string, sig: ProgressSignal): string {
   if (sig.kind === "blocked") return `${title} waiting for an answer on its screen for ${durationLabel(sig.blockedMs)}`;
   if (sig.kind === "quiet") {

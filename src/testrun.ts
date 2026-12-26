@@ -422,15 +422,20 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     lastActivityAt = Date.now();
     if (j.cmd === "verify" && j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0)) {
       const pol = j.progress, watch: ProgressWatchState = {}, turnStartedAt = Date.now();
-      const tickMs = Math.max(1, Number(process.env.ORQ_PROGRESS_TICK_S ?? 30)) * 1000;
+      // 50ms floor (not 1s): a fractional quiet_min in a test must still see several ticks inside a couple of
+      // real seconds.
+      const tickMs = Math.max(0.05, Number(process.env.ORQ_PROGRESS_TICK_S ?? 30)) * 1000;
       const timer = setInterval(() => {
         try {
           const now = Date.now();
           const sig = progressStep(watch, now, { state: "running", activity: lastActivity, activityAt: lastActivityAt, turnStartedAt }, pol);
           if (!sig) return;
-          const line = formatProgressWarn(j.title, sig);
+          const line = `[ORQ AGENT WARN] ${formatProgressWarn(j.title, sig)}`;
           const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
-          if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${line}`, undefined, inboxId);
+          // Another process racing this timer (there is none in-process here, but `finish()` itself can run
+          // concurrently with a queued tick) may have already ended the turn: don't leave a stale notice pending.
+          if (existsSync(`${O}.done`)) { supersedeProgress(O); return; }
+          if (j.parent) notify(j.parent, line, undefined, inboxId);
         } catch { /* a failed reading never affects the run */ }
       }, tickMs);
       timer.unref();

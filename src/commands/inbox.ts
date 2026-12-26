@@ -122,13 +122,12 @@ export async function inbox(argv: string[]): Promise<number> {
   for (;;) {
     maybeCollectCi();
     const evs = mine(true);
-    // A `progress` event (src/progress.ts: quiet/blocked/every) is a heads-up, never a completion: show and
-    // consume it, but keep waiting for a real one.
-    const progressEvs = evs.filter((e) => e.kind === "progress"), realEvs = evs.filter((e) => e.kind !== "progress");
-    if (progressEvs.length) { show(progressEvs, json); if (!peek) for (const e of progressEvs) setState(e.id, "consumed"); }
-    if (realEvs.length) {
-      show(realEvs, json);
-      if (!peek) for (const e of realEvs) setState(e.id, "consumed");
+    if (evs.length) {
+      // A `progress` event (src/progress.ts: quiet/blocked/every) is a heads-up, not a completion, but a
+      // one-shot `--wait` still returns once it has shown something: a caller waiting on this call's exit is
+      // only ever woken when it returns.
+      show(evs, json);
+      if (!peek) for (const e of evs) setState(e.id, "consumed");
       return 0;
     }
     if (Date.now() > end) { console.log("no events"); return 124; }
