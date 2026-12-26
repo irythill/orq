@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-26
+
 ### Added
 - `orq dash` adds a read-only Inbox section for unacked events across its workspaces, with failures first and on-demand
   answer links. `orq inbox --any` lists the same events across conductors without consuming them. (#237)
