@@ -122,9 +122,13 @@ export async function inbox(argv: string[]): Promise<number> {
   for (;;) {
     maybeCollectCi();
     const evs = mine(true);
-    if (evs.length) {
-      show(evs, json);
-      if (!peek) for (const e of evs) setState(e.id, "consumed");
+    // A `progress` event (src/progress.ts: quiet/blocked/every) is a heads-up, never a completion: show and
+    // consume it, but keep waiting for a real one.
+    const progressEvs = evs.filter((e) => e.kind === "progress"), realEvs = evs.filter((e) => e.kind !== "progress");
+    if (progressEvs.length) { show(progressEvs, json); if (!peek) for (const e of progressEvs) setState(e.id, "consumed"); }
+    if (realEvs.length) {
+      show(realEvs, json);
+      if (!peek) for (const e of realEvs) setState(e.id, "consumed");
       return 0;
     }
     if (Date.now() > end) { console.log("no events"); return 124; }

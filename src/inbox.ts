@@ -18,7 +18,7 @@ import { createExclusive } from "./fsutil.js";
 // need to mark an inbox event delivered, so inbox.ts must not import anything back from notice.ts.
 import { handoffFile, issueOf, stateDir, workspaceOfPrefix } from "./paths.js";
 
-export type Kind = "done" | "ci" | "review";
+export type Kind = "done" | "ci" | "review" | "progress";
 export type State = "delivered" | "consumed" | "acked";
 export type ListingState = "pending" | "delivered" | "consumed" | "acked";
 export type Listed = Event & { state: ListingState };
@@ -48,6 +48,13 @@ export function eventId(kind: Kind, prefix: string, token: string, status: strin
  *  occurrence, while a retried or concurrent collection of the very same transition reuses it. */
 export function ciEventId(kind: "ci" | "review", ws: string, issue: string, repo: string, branch: string, status: string, sha: string, seq: number): string {
   return createHash("sha256").update(`${kind}\n${ws}\n${issue}\n${repo}\n${branch}\n${status}\n${sha}\n${seq}`).digest("hex").slice(0, 24);
+}
+
+/** Deterministic id for one progress (quiet/blocked/every — src/progress.ts) signal: unlike a run's single `done`,
+ *  several of these can happen within the same run/token, so `seq` (a per-run counter the caller keeps) tells them
+ *  apart; a retried persist of the same signal reuses the same seq and gets the event already on disk. */
+export function progressEventId(prefix: string, token: string, seq: number): string {
+  return createHash("sha256").update(`progress\n${prefix}\n${token}\n${seq}`).digest("hex").slice(0, 24);
 }
 
 function persistEvent(id: string, rest: Omit<Event, "id" | "at">): Event {
@@ -113,8 +120,10 @@ export function stateOf(id: string): ListingState {
 /** Marks `id` as being in state `s`; a repeat (the same reader twice, or two readers racing) is a harmless no-op. */
 export const setState = (id: string, s: State): boolean => createExclusive(markerFile(id, s), "");
 
-/** A tentative `unconfirmed` event superseded by its run's final outcome: hidden from listing and waiting. */
-export const isSuperseded = (e: Event): boolean => e.status === "unconfirmed" && hasState(e.id, "superseded");
+/** An event superseded by a later one of the same run (a tentative `unconfirmed` `done`, by its run's final
+ *  outcome; a `progress` signal, by the run ending or starting its next turn — `supersedeProgress`, below):
+ *  hidden from listing and waiting. */
+export const isSuperseded = (e: Event): boolean => hasState(e.id, "superseded");
 
 /** Follows `orq handoff` redirects from `pane` to the furthest hop recorded (handoffFile chain), without side
  *  effects: no liveness check, no herdr call — reading the inbox must never need herdr or mutate a redirect file
@@ -186,6 +195,34 @@ export function persistDone(job: { prefix: string; owner?: string; token?: strin
     const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
     return writeEvent({ kind: "done", owner: job.owner ?? "", ws, issue, title: job.title, status, loud, line, prefix: job.prefix, answer, token: job.token }).id;
   } catch (e) { console.error(`orq: could not persist the inbox event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
+}
+
+/** Persists one progress (quiet/blocked/every) signal, addressed the same way `persistDone` is — `line` is the
+ *  complete `[ORQ AGENT WARN] ...` text. Never loud (no popup, no red pane title) and never counted as a
+ *  completion by `orq wait`/`orq inbox --wait`. `seq`: see `progressEventId`. */
+export function persistProgress(job: { prefix: string; owner?: string; token?: string; title: string }, line: string, seq: number): string | undefined {
+  if (!job.token) return undefined;
+  try {
+    const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
+    const id = progressEventId(job.prefix, job.token, seq);
+    return persistEvent(id, { kind: "progress", owner: job.owner ?? "", ws, issue, title: job.title, status: "progress", loud: false, line, prefix: job.prefix }).id;
+  } catch (e) { console.error(`orq: could not persist the progress event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
+}
+
+/** `prefix`'s progress events still unconsumed and unacked, oldest first — what `orq wait` prints inline for the
+ *  prefixes it watches, without counting as a completion (src/commands/wait.ts). */
+export function pendingProgressEvents(prefix: string): Event[] {
+  return allEvents().filter((e) => e.kind === "progress" && e.prefix === prefix && !isSuperseded(e)
+    && !hasState(e.id, "consumed") && !hasState(e.id, "acked"))
+    .sort((a, b) => a.at - b.at);
+}
+
+/** Marks `prefix`'s progress events superseded: the run ended, or its next turn started, so none is left pending
+ *  in the inbox, the board or the dashboard. Never throws; returns how many. */
+export function supersedeProgress(prefix: string): number {
+  const evs = allEvents().filter((e) => e.kind === "progress" && e.prefix === prefix && !isSuperseded(e));
+  for (const e of evs) try { createExclusive(markerFile(e.id, "superseded"), ""); } catch { /* best effort */ }
+  return evs.length;
 }
 
 // --- gc (orq gc) ------------------------------------------------------------------------------------------------

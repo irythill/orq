@@ -6,7 +6,7 @@
 // Claude Code: run it as a background task; it wakes the conductor when it exits.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { eventId, persistDone, readEvent, setState } from "../inbox.js";
+import { eventId, pendingProgressEvents, persistDone, readEvent, setState } from "../inbox.js";
 import { alive } from "../lock.js";
 import { ackPrefix, isLoud } from "../notice.js";
 import { doneStatus, readableDeniedField } from "../process.js";
@@ -76,6 +76,14 @@ function markConsumed(prefix: string, done: string): void {
   } catch { /* best effort */ }
 }
 
+/** Prints and consumes `prefix`'s pending progress (quiet/blocked/every) events — never a completion, just a
+ *  heads-up printed inline while `orq wait` keeps waiting on the same prefix. */
+function printProgress(prefix: string): void {
+  let job: JobRecord = {};
+  try { job = JSON.parse(read(`${prefix}.job.json`) ?? "{}"); } catch { return; }
+  for (const e of pendingProgressEvents(launchPrefix(job, prefix))) { console.log(e.line); setState(e.id, "consumed"); }
+}
+
 export async function wait(argv: string[]): Promise<number> {
   let any = false, timeout = 0, answer = false;
   const pending: string[] = [];
@@ -91,6 +99,7 @@ export async function wait(argv: string[]): Promise<number> {
   let failed = false;
   for (;;) {
     for (const p of [...pending]) {
+      printProgress(p);
       const d = doneLine(p);
       if (!d) continue;
       pending.splice(pending.indexOf(p), 1);

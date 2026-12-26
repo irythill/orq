@@ -29,9 +29,10 @@ import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
-import { ackIssue, persistDone } from "../inbox.js";
+import { ackIssue, persistDone, persistProgress, supersedeProgress } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
-import { createProgressRecorder, createTuiEvidence, logActivity, normalizeProgressScreen } from "../progress.js";
+import { createProgressRecorder, createTuiEvidence, fileTime, formatProgressWarn, logActivity, normalizeProgressScreen,
+  progressPolicy, progressStep, type ProgressPolicy, type ProgressState, type ProgressWatchState } from "../progress.js";
 export { normalizeProgressScreen } from "../progress.js";
 
 export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
@@ -51,6 +52,7 @@ export interface Job {
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
+  progress?: ProgressPolicy; // policy.progress, read once at launch (src/progress.ts)
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
   fresh?: string;
@@ -90,6 +92,7 @@ const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER || conductorId
 function ackInboxForPrefix(O: string): void {
   const ws = workspaceOfPrefix(O), issue = ws ? issueOf(O.replace(/\\/g, "/")) : undefined;
   if (ws && issue) ackIssue(ws, issue, conductorIdentity().me);
+  supersedeProgress(O); // a new turn starts: this prefix's old progress (quiet/blocked/every) events are stale
 }
 
 const git = (dir: string, ...a: string[]) => {
@@ -476,6 +479,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
+    progress: progressPolicy(cfg),
     ...levelJobFields(level, classification),
     account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(),
   };
@@ -715,6 +719,7 @@ export function finishDone(j: Job, status: string, doneText: string, answer = `$
   // one; fall back to `j`'s own when the file can't be read (e.g. a relaunch that already removed it).
   let owner = j.owner, token = j.token;
   try { ({ owner, token } = JSON.parse(readFileSync(`${j.prefix}.job.json`, "utf8")) as Job); } catch { /* use j's own */ }
+  supersedeProgress(j.prefix); // the run ends: its progress (quiet/blocked/every) events are stale
   const line = formatDoneLine(j.title, doneText, answer);
   return persistDone({ ...j, owner, token }, status, line, isLoud(line), answer);
 }
@@ -1064,7 +1069,8 @@ const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 
  * Claude's transcript for -T) are saved to <prefix>.meter.json and the board's state, each soft limit warns the
  * conductor once, and a hard limit or a loop calls `stop`. `flush` takes the last readings when the run ends.
  */
-function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void, evidence?: () => void): { timer?: NodeJS.Timeout; flush: () => void } {
+function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void, evidence?: () => void,
+  progressTick?: () => void): { timer?: NodeJS.Timeout; flush: () => void } {
   const b = j.budget, O = j.prefix, warned = new Set<string>(), warnings: string[] = [];
   // Only streams the meter can read: anything else would show readings of 0 that mean "unknown".
   const readable = j.tui ? j.format === "claude" : j.format === "claude" || j.format === "opencode";
@@ -1104,6 +1110,7 @@ function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop)
         appendFileSync(`${O}.guard`, `${new Date().toISOString()} warn ${w}\n`);
         if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${j.title} ${w}; ${meterLine(mt)} (see ${O}.guard)`);
       }
+      progressTick?.();
       keep();
       if (v.stop) {
         fired = true;
@@ -1188,6 +1195,21 @@ async function runJob(file: string): Promise<number> {
   const recorder = createProgressRecorder((record) => { progressState = record as Obj; state(); });
   const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => recorder.record(activity, source, changed || source !== "log");
   const tuiEvidence = createTuiEvidence((activity, source) => recordProgress(activity, source, true));
+  // This run's own report to its conductor that it looks wrong (GH-121 part 2, policy.progress): fed from the
+  // same evidence `recorder` already tracks, on whatever tick the runner already has (the TUI tick below, or
+  // watchRun's guard tick for a headless run with a readable stream).
+  const progressWatch: ProgressWatchState = {};
+  let progressSeq = 0;
+  const emitProgress = (liveState: ProgressState, now = Date.now()): void => {
+    if (!j.progress || (j.progress.quietMin <= 0 && j.progress.everyMin <= 0)) return;
+    const sig = progressStep(progressWatch, now,
+      { state: liveState, activity: recorder.current?.activity, activityAt: recorder.current?.activityAt, turnStartedAt: fileTime(`${O}.run.sh`) },
+      j.progress);
+    if (!sig) return;
+    const line = formatProgressWarn(j.title, sig);
+    const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
+    if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${line}`, undefined, inboxId);
+  };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();
@@ -1310,6 +1332,7 @@ async function runJob(file: string): Promise<number> {
             if (doneStamp > 0 && nextDoneStamp === 0) state({ role: roleOf(basename(O), Boolean(j.ro), true) });
             doneStamp = nextDoneStamp;
             tuiEvidence(j.format === "claude" ? undefined : observed.screen, observed.tree);
+            emitProgress(doneStamp > 0 ? "idle" : lastHerdrState === "blocked" ? "blocked" : "running", now);
             if (w?.tick(now)) noHook(j, herdrPane!);
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
@@ -1390,7 +1413,7 @@ async function runJob(file: string): Promise<number> {
             stopped ??= s;
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
             kill();
-          }, () => recordProgress("worktree changed", "worktree", true));
+          }, () => recordProgress("worktree changed", "worktree", true), () => emitProgress("running"));
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             log.write(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent\n`);

@@ -3,6 +3,7 @@ import { closeSync, existsSync, fstatSync, openSync, readFileSync, readdirSync, 
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { alive } from "./lock.js";
+import { type Obj } from "./config.js";
 import { stateDir } from "./paths.js";
 import { roleFromPrefix } from "./roles.js";
 import { claudeTranscript } from "./run-guard.js";
@@ -174,7 +175,7 @@ function lockState(pid: number): "queued" | "running" | undefined {
   return undefined;
 }
 
-const fileTime = (file: string): number | undefined => { try { return statSync(file).mtimeMs; } catch { return undefined; } };
+export const fileTime = (file: string): number | undefined => { try { return statSync(file).mtimeMs; } catch { return undefined; } };
 
 function testProgress(workspace: string, folder: string, kind: "verify" | "baseline", now: number, retentionMs: number,
   observe?: ProgressReadObserver): Progress[] {
@@ -233,4 +234,110 @@ export function collectProgress(workspaces: string[] | undefined, agents: Progre
     out.push(...testProgress(workspace, join(root, "baseline"), "baseline", now, retentionMs, observe));
   }
   return out.sort((a, b) => (a.startedAt ?? now) - (b.startedAt ?? now) || a.unit.localeCompare(b.unit));
+}
+
+// --- a run's own report that it looks wrong (GH-121 part 2): quiet / blocked / every -----------------------------
+
+export interface ProgressPolicy { quietMin: number; everyMin: number }
+
+/** [policy.progress]: minutes of silence before a run is flagged, and how often an EVERY status line repeats (0 =
+ *  off for either); quiet_min = 0 also turns off the BLOCKED signal, below. Invalid values warn and fall back to
+ *  the default. Read once at launch and carried in the job (Job.progress / TestJob.progress): never re-read mid-run. */
+export function progressPolicy(cfg: Obj): ProgressPolicy {
+  const p = ((cfg.policy ?? {}) as Obj).progress as Obj | undefined;
+  const num = (key: string, def: number): number => {
+    const raw = p?.[key] ?? def;
+    if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+    console.error(`orq: invalid policy.progress.${key} (${JSON.stringify(raw)}); using default ${def}`);
+    return def;
+  };
+  return { quietMin: num("quiet_min", 15), everyMin: num("every_min", 0) };
+}
+
+/** How long herdr must have reported the run blocked (a dialog/question on its screen) before BLOCKED fires. */
+const BLOCKED_MIN = 2;
+
+/** Remembers what was already sent, across ticks, for one run's quiet/blocked/every decision; a new turn
+ *  (`turnStartedAt` changing) clears it. */
+export interface ProgressWatchState {
+  turnStartedAt?: number;
+  quietWarnedForActivityAt?: number;
+  blockedSince?: number;
+  blockedWarned?: boolean;
+  lastEveryAt?: number;
+  lastSentAt?: number;
+}
+
+export interface ProgressReading {
+  /** Only "running" and "blocked" are an active turn; idle (a finished -T turn awaiting a follow-up), queued,
+   *  ended, died or unknown never trigger a signal. */
+  state: ProgressState;
+  activity?: string;
+  activityAt?: number;
+  /** When the current turn began (e.g. `<prefix>.run.sh`'s mtime); undefined = unknown, no duration shown. */
+  turnStartedAt?: number;
+}
+
+export type ProgressSignal =
+  | { kind: "quiet"; activity?: string; silenceMs: number; runningMs?: number }
+  | { kind: "blocked"; blockedMs: number }
+  | { kind: "every"; runningMs?: number; activity?: string; sinceActivityMs?: number };
+
+/**
+ * One tick of the quiet/blocked/every decision: pure given `state`/`now`, mutating `s` to remember what was
+ * already sent so each kind fires at most as often as its own rule allows — QUIET once per silence (again only
+ * after new activity starts a new one), BLOCKED once per block, EVERY spaced by its own interval and never within
+ * a minute of another line (quiet, blocked or a previous every). No evidence of activity at all (`activityAt`
+ * undefined) never triggers QUIET; a non-"running"/"blocked" state never triggers anything.
+ */
+export function progressStep(s: ProgressWatchState, now: number, r: ProgressReading, pol: ProgressPolicy): ProgressSignal | undefined {
+  if (s.turnStartedAt !== r.turnStartedAt) {
+    s.turnStartedAt = r.turnStartedAt; s.quietWarnedForActivityAt = undefined;
+    s.blockedSince = undefined; s.blockedWarned = false; s.lastEveryAt = undefined;
+  }
+  if (r.state !== "blocked") { s.blockedSince = undefined; s.blockedWarned = false; }
+  else s.blockedSince ??= now;
+  const runningMs = r.turnStartedAt !== undefined ? Math.max(0, now - r.turnStartedAt) : undefined;
+
+  if (pol.quietMin > 0 && r.state === "blocked" && s.blockedSince !== undefined && !s.blockedWarned
+    && now - s.blockedSince >= BLOCKED_MIN * 60_000) {
+    s.blockedWarned = true; s.lastSentAt = now;
+    return { kind: "blocked", blockedMs: now - s.blockedSince };
+  }
+  if (pol.quietMin > 0 && r.state === "running" && r.activityAt !== undefined
+    && s.quietWarnedForActivityAt !== r.activityAt && now - r.activityAt >= pol.quietMin * 60_000) {
+    s.quietWarnedForActivityAt = r.activityAt; s.lastSentAt = now;
+    return { kind: "quiet", activity: r.activity, silenceMs: now - r.activityAt, runningMs };
+  }
+  if (pol.everyMin > 0 && r.state === "running" && runningMs !== undefined) {
+    const everyMs = pol.everyMin * 60_000;
+    const due = s.lastEveryAt === undefined ? runningMs >= everyMs : now - s.lastEveryAt >= everyMs;
+    const tooSoon = s.lastSentAt !== undefined && now - s.lastSentAt < 60_000;
+    if (due && !tooSoon) {
+      s.lastEveryAt = now; s.lastSentAt = now;
+      return { kind: "every", runningMs, activity: r.activity, sinceActivityMs: r.activityAt !== undefined ? now - r.activityAt : undefined };
+    }
+  }
+  return undefined;
+}
+
+/** "40m" / "2h3m" / "45s" (only for the rare sub-minute reading). */
+export function durationLabel(ms: number): string {
+  const s = Math.max(0, Math.round(ms / 1000));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${m % 60}m`;
+}
+
+/** The text after "[ORQ AGENT WARN] " for a progress signal (src/notice.ts's `notify` adds that prefix). Only
+ *  orq's own words, the activity label and durations: never the run's output, a path or its prompt. */
+export function formatProgressWarn(title: string, sig: ProgressSignal): string {
+  if (sig.kind === "blocked") return `${title} waiting for an answer on its screen for ${durationLabel(sig.blockedMs)}`;
+  if (sig.kind === "quiet") {
+    const running = sig.runningMs !== undefined ? `; running ${durationLabel(sig.runningMs)}` : "";
+    return `${title} no activity seen for ${durationLabel(sig.silenceMs)} (last: ${sig.activity ?? "?"})${running}`;
+  }
+  const running = sig.runningMs !== undefined ? `running ${durationLabel(sig.runningMs)}` : "";
+  const since = sig.sinceActivityMs !== undefined ? `, last activity ${durationLabel(sig.sinceActivityMs)} ago (${sig.activity ?? "?"})` : "";
+  return `${title} ${running}${since}`.trimEnd();
 }

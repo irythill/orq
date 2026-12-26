@@ -16,10 +16,11 @@ import { conductorIdentity } from "./commands/claim.js";
 import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { persistDone } from "./inbox.js";
+import { persistDone, persistProgress, supersedeProgress } from "./inbox.js";
 import { acquire, release } from "./lock.js";
 import { handoffFile, isLoud, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
+import { formatProgressWarn, logActivity, progressPolicy, progressStep, type ProgressPolicy, type ProgressWatchState } from "./progress.js";
 import { closeOwnTab, detectHost, type Host, launch } from "./terminal.js";
 import { stopWorktreeProcesses } from "./worktree-processes.js";
 
@@ -361,6 +362,8 @@ export interface TestJob {
   // owner/token (src/inbox.ts): undefined for an `-x`/`--here` run, which never goes through launchJob and
   // prints its result directly to the caller — no inbox event for it.
   owner?: string; token?: string;
+  progress?: ProgressPolicy; // policy.progress, read once at launch (src/progress.ts); `orq verify` only — a
+  // baseline's single full-suite run has no intermediate evidence to watch.
 }
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -371,7 +374,7 @@ export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeA
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const job: TestJob = { ...j, parent: process.env.HERDR_PANE_ID ?? "", host: detectHost(cfg), closeAfter,
     keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0,
-    owner: conductorIdentity().me, token: randomUUID() };
+    owner: conductorIdentity().me, token: randomUUID(), progress: progressPolicy(cfg) };
   writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
   return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : j.repo, keep: job.keep,
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
@@ -388,7 +391,11 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
   done: (st: string) => { fields: string; notice: string }): Promise<number> {
   const O = j.out;
   writeFileSync(`${O}.pid`, String(process.pid));
-  const log = createWriteStream(`${O}.log`), say = teller(log);
+  const log = createWriteStream(`${O}.log`), sayRaw = teller(log);
+  // A test command's own output is the only evidence this job has; labelled activity when it parses, else a
+  // generic fallback (testProgress, src/progress.ts, reads the same fallback from a run's .log).
+  let lastActivityAt: number | undefined, lastActivity = "test output", progressSeq = 0;
+  const say = (l: string) => { lastActivityAt = Date.now(); lastActivity = logActivity(l) ?? lastActivity; sayRaw(l); };
   const c: Ctx = { say, slots, cleanup: [] };
   let st = "fail", ended = false;
   const finish = () => {
@@ -396,6 +403,7 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     ended = true;
     for (const f of c.cleanup.splice(0)) try { f(); } catch { /* best effort */ }
     release("verify", process.pid);
+    supersedeProgress(O); // the run ends: its progress (quiet/every) events are stale
     const { fields, notice } = done(st);
     const doneText = `${fields} at=${new Date().toISOString()}\n`;
     const answer = answerPath(O), line = formatDoneLine(j.title, doneText, answer);
@@ -410,6 +418,24 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
   for (const s of sigs) process.on(s, stop);
   try {
     await acquire("verify", process.pid, label, slots, () => say("another verification is running; waiting for my turn..."));
+    // Time in the queue doesn't count: the quiet/every clock starts now, once the turn is actually active.
+    lastActivityAt = Date.now();
+    if (j.cmd === "verify" && j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0)) {
+      const pol = j.progress, watch: ProgressWatchState = {}, turnStartedAt = Date.now();
+      const tickMs = Math.max(1, Number(process.env.ORQ_PROGRESS_TICK_S ?? 30)) * 1000;
+      const timer = setInterval(() => {
+        try {
+          const now = Date.now();
+          const sig = progressStep(watch, now, { state: "running", activity: lastActivity, activityAt: lastActivityAt, turnStartedAt }, pol);
+          if (!sig) return;
+          const line = formatProgressWarn(j.title, sig);
+          const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
+          if (j.parent) notify(j.parent, `[ORQ AGENT WARN] ${line}`, undefined, inboxId);
+        } catch { /* a failed reading never affects the run */ }
+      }, tickMs);
+      timer.unref();
+      c.cleanup.push(() => clearInterval(timer));
+    }
     if (await body(c)) st = "ok";
   } catch (e) {
     say(`orq ${j.cmd}: ${(e as Error).message}`);
