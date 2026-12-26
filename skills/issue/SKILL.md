@@ -244,6 +244,7 @@ Any runner works: the repo's test command is `[repos.<repo>] test` in `.orq/work
 bun, node, pytest, go — or a command), else detected from `package.json`; `unsupported runner` → ask the user for it
 instead of running tests by hand. `split=none` (a command with no report): `status=fail` counts as new failures — read
 `$O/verify-<repo>.log` for them.
+`reason=timeout` means a test hung or was too slow; fix it or raise `[machine] test_timeout_min`.
 `new=0` → the round waits only on the review. `new>0` → wait for the review(s) of this round too, then send one
 follow-up: with no blockers, only the failing tests in `$O/verify-fix-<n>.md` (not `fix-<n>.md`) and `--reason verify`
 in the `-R` call of step 6; with blockers, the failing tests go into `$O/fix-<n>.md` with the blockers (a review round). A follow-up that only unblocks the child (files it

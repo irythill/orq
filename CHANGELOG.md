@@ -27,6 +27,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   pending. (#120)
 
 ### Fixed
+- `orq verify` and `orq baseline` stop test commands at the configured `machine.test_timeout_min` limit (20 minutes by default; baseline gets three times as long), report timed-out runs, and release the test queue slot. (#401)
 - The missing-hook watch for a `-T` agent on herdr no longer mistakes herdr's own busy/idle status lagging the
   end-of-turn hook for a new turn: a busy reading right after `.done` is written only starts a watch once the pane
   was seen idle after that `.done` and then busy again, or it has stayed busy 30 s or more since that `.done` with

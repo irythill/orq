@@ -183,6 +183,8 @@ none of the runs has a split). The `new tok` and `total tok` columns keep their 
 `orq verify` runs each repo's test command in the conductor, queued and memory-capped, and splits new failures from
 those that already fail on the base. The command comes from `[repos.<repo>] test` in the workspace config; without
 one, the runner is detected from the `test` script of `package.json` (vitest, jest, `bun test`, `node --test`).
+`[machine] test_timeout_min` limits each command to 20 minutes by default; `0` disables the limit, and fractions are
+allowed. Invalid or negative values warn and use 20 minutes. `orq baseline` runs full suites with three times this limit.
 
 ```toml
 [repos.api]

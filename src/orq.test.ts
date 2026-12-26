@@ -2843,7 +2843,7 @@ test("suggestRoles: the maintainer's setup comes out of plain answers", async ()
   assert.deepEqual(p.roles.opinion, { pick: "auto", pool: ["copilot"] });
   assert.equal(p.agents.claude.shared, true);
   assert.deepEqual(p.agents.antigravity.roles, ["review"]);
-  assert.deepEqual(p.machine, { agent_mem_max: "4G", test_mem_max: "5G" });
+  assert.deepEqual(p.machine, { agent_mem_max: "4G", test_mem_max: "5G", test_timeout_min: 20 });
   assert.equal(p.weights.tokens, 0.45);
 });
 
@@ -3105,6 +3105,26 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
   assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300 }), 137);
   assert.equal(await runCapped(process.execPath, ["-e", "process.exit(3)"], { cap: 2 ** 30, mode: "watchdog" }), 3);
   assert.equal(await runCapped(process.execPath, ["-e", "0"], { mode: "auto" }), 0); // no cap
+  let timedOut = false;
+  const start = Date.now();
+  const tree = "const{spawn}=require('child_process');spawn(process.execPath,['-e','setInterval(()=>{},30000)'],{stdio:['ignore','inherit','ignore']});setInterval(()=>{},30000)";
+  assert.equal(await runCapped(process.execPath, ["-e", tree], { mode: "off", timeoutMs: 1000, onTimeout: () => { timedOut = true; } }), 124);
+  assert.equal(timedOut, true);
+  assert.ok(Date.now() - start < 4000, "timeout must resolve within the grace period");
+});
+
+test("testrun: test timeout defaults, validates and accepts fractions and off", async () => {
+  const { testTimeoutMin } = await import("./testrun.js");
+  assert.equal(testTimeoutMin({ machine: {} }), 20);
+  assert.equal(testTimeoutMin({ machine: { test_timeout_min: 0 } }), 0);
+  assert.equal(testTimeoutMin({ machine: { test_timeout_min: 0.25 } }), 0.25);
+  const old = console.error, warnings: string[] = [];
+  console.error = (s?: unknown) => warnings.push(String(s));
+  try {
+    assert.equal(testTimeoutMin({ machine: { test_timeout_min: -1 } }), 20);
+    assert.equal(testTimeoutMin({ machine: { test_timeout_min: "slow" } }), 20);
+  } finally { console.error = old; }
+  assert.equal(warnings.length, 2);
 });
 
 test("process: agent_priority lowers the agent (and what it starts) in every mode; normal changes nothing", async () => {

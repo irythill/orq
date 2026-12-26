@@ -21,7 +21,7 @@ export interface Proposal {
   agents: Record<string, { vendor: string; quota?: string[]; shared?: boolean; roles: string[] }>;
   roles: Record<string, { agent?: string; fallback?: string[]; pick?: "auto"; pool?: string[]; rule?: string }>;
   weights: { quality: number; tokens: number; speed: number };
-  machine: { agent_mem_max: string; test_mem_max: string };
+  machine: { agent_mem_max: string; test_mem_max: string; test_timeout_min: number };
   reasons: string[];
   notices: string[];
 }
@@ -99,7 +99,7 @@ export function suggestRoles(a: Answers): Proposal {
   // each. Tests get a bit more, up to 40 % of RAM.
   const per = Math.max(2, Math.min(8, Math.floor((a.ramGB * 0.6) / Math.min(Math.max(1, a.parallel), 2))));
   const test = Math.max(2, Math.min(per + 2, Math.floor(a.ramGB * 0.4)));
-  return { agents, roles, weights, machine: { agent_mem_max: `${per}G`, test_mem_max: `${test}G` }, reasons, notices };
+  return { agents, roles, weights, machine: { agent_mem_max: `${per}G`, test_mem_max: `${test}G`, test_timeout_min: 20 }, reasons, notices };
 }
 
 const q = (s: string) => JSON.stringify(s);
@@ -108,7 +108,8 @@ const list = (xs: string[]) => `[${xs.map(q).join(", ")}]`;
 /** The proposal as a commented config.toml (new installs; agent models are left to the CLI defaults). */
 export function toToml(p: Proposal): string {
   const out = ["# Written by `orq setup`. Edit freely: everything here is a suggestion (docs/portability.md §4).", "",
-    "[machine]", `agent_mem_max = ${q(p.machine.agent_mem_max)}`, `test_mem_max  = ${q(p.machine.test_mem_max)}`, ""];
+    "[machine]", `agent_mem_max = ${q(p.machine.agent_mem_max)}`, `test_mem_max  = ${q(p.machine.test_mem_max)}`,
+    `test_timeout_min = ${p.machine.test_timeout_min}`, ""];
   for (const [n, a] of Object.entries(p.agents)) {
     out.push(`[agents.${n}]`, `vendor = ${q(a.vendor)}`, `roles  = ${list(a.roles)}`);
     if (a.quota) out.push(`quota  = ${list(a.quota)}`);

@@ -179,8 +179,9 @@ export function killTree(pid: number, group = true): void {
 }
 
 export interface RunOpts {
-  cap?: number; swap?: number; mode?: MemMode; unit?: string; intervalMs?: number; cwd?: string; priority?: Priority;
+  cap?: number; swap?: number; mode?: MemMode; unit?: string; intervalMs?: number; timeoutMs?: number; cwd?: string; priority?: Priority;
   stdio?: StdioOptions; env?: NodeJS.ProcessEnv; onSpawn?: (c: ChildProcess) => void;
+  onTimeout?: () => void;
   quote?: boolean; // Windows shell (.cmd shims): quote each argument instead of passing a command line as is
   tty?: boolean; // an interactive screen (-T): stays in the terminal's session; the watchdog kills its tree pid by pid
   onError?: (e: NodeJS.ErrnoException) => void; // the command could not start (E2BIG, ENOENT, EACCES...): rc is SPAWN_FAILED
@@ -212,7 +213,7 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
     try { c = spawn("systemd-run", sd, { stdio: o.stdio ?? "inherit", cwd: o.cwd, env: o.env }); } catch (e) { return startFailed(e, o); }
     applyPriority(c.pid, o.priority); // --scope execs the command in this same process
     o.onSpawn?.(c);
-    return wait(c, o);
+    return timedWait(c, o);
   }
   const win = process.platform === "win32";
   // Own process group on Linux/macOS, so the whole tree can be killed at once (not for a screen: it needs the terminal).
@@ -225,7 +226,7 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   } catch (e) { return startFailed(e, o); }
   applyPriority(child.pid, o.priority);
   o.onSpawn?.(child);
-  if (mode === "off" || !child.pid) return wait(child, o);
+  if (mode === "off" || !child.pid) return timedWait(child, o);
   const fwd = (sig: NodeJS.Signals) => () => { try { process.kill(-child.pid!, sig); } catch { child.kill(sig); } };
   const onInt = fwd("SIGINT"), onTerm = fwd("SIGTERM");
   if (!win && !o.tty) { process.on("SIGINT", onInt); process.on("SIGTERM", onTerm); }
@@ -241,14 +242,40 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
       killTree(child.pid!, !o.tty);
     }
   }, o.intervalMs ?? 1000);
-  return wait(child, o).then((code) => {
+  return timedWait(child, o).then((code) => {
     clearInterval(timer);
     process.off("SIGINT", onInt); process.off("SIGTERM", onTerm);
     return killed ? 137 : code;
   });
 }
 
-const wait = (c: ChildProcess, o: RunOpts = {}) => new Promise<number>((res) => {
+const wait = (c: ChildProcess, o: RunOpts = {}, closeOnPipes = false) => new Promise<number>((res) => {
   c.on("error", (e) => { startFailed(e, o).then(res); });
-  c.on("exit", (code, sig) => res(code ?? (sig ? 128 + 9 : 1)));
+  c.on(closeOnPipes ? "close" : "exit", (code, sig) => res(code ?? (sig ? 128 + 9 : 1)));
 });
+
+/** Resolve on the timeout even when a descendant keeps the child's output pipes open. */
+function timedWait(c: ChildProcess, o: RunOpts): Promise<number> {
+  if (!o.timeoutMs || o.timeoutMs <= 0) return wait(c, o);
+  const done = wait(c, o, true);
+  return new Promise<number>((resolve) => {
+    let expired = false;
+    const timer = setTimeout(() => {
+      expired = true;
+      o.onTimeout?.();
+      if (c.pid) {
+        killTree(c.pid, false);
+        if (!o.tty) killTree(c.pid, true);
+      }
+      const grace = setTimeout(() => {
+        c.stdout?.destroy(); c.stderr?.destroy();
+        resolve(124);
+      }, 2000);
+      done.then(() => { clearTimeout(grace); resolve(124); });
+    }, o.timeoutMs);
+    done.then((code) => {
+      clearTimeout(timer);
+      resolve(expired ? 124 : code);
+    });
+  });
+}

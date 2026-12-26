@@ -175,17 +175,27 @@ export function testCap(cfg: Obj): { cap?: number; mode: MemMode } {
 }
 
 /** Run argv in `dir` under the cap; its output goes to the screen and log (unless !show). Resolves to the exit code. */
-export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, show = true): Promise<number> {
+export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, timeoutMs: number, show = true): Promise<{ code: number; timedOut: boolean; output: string[] }> {
   const [tool, ...args] = argv, bin = localBin(dir, tool);
   const [cmd, rest] = tool === "node" ? [process.execPath, args] : bin ? [process.execPath, [bin, ...args]]
     : tool === "jest" || tool === "vitest" ? ["npx", argv] : [tool, args];
+  const output: string[] = [];
+  let timedOut = false;
   return runCapped(cmd, rest, {
-    ...cap, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
+    ...cap, timeoutMs, onTimeout: () => { timedOut = true; }, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
     onSpawn: (p) => {
       c.child = p.pid;
-      if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) c.say(l); });
+      if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) { output.push(l); if (output.length > 20) output.shift(); c.say(l); } });
     },
-  }).finally(() => { c.child = undefined; });
+  }).then((code) => ({ code, timedOut, output })).finally(() => { c.child = undefined; });
+}
+
+/** Configured wall time per test command; invalid values warn and use the default. */
+export function testTimeoutMin(cfg: Obj): number {
+  const raw = ((cfg.machine ?? {}) as Obj).test_timeout_min ?? 20;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+  console.error(`orq: invalid machine.test_timeout_min (${String(raw)}); using default 20 minutes`);
+  return 20;
 }
 
 interface TestReport {
@@ -201,17 +211,20 @@ export interface SuiteRun extends Partial<TestReport> {
   code: number;
   reported: boolean;
   perFile: boolean;
+  timedOut: boolean;
+  output: string[];
 }
 
 /** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
 export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
-  show = true): Promise<SuiteRun> {
+  timeoutMin = 20, show = true): Promise<SuiteRun> {
   const template = tc[mode]!, reported = template.includes("{report}");
   const report = join(tmpdir(), `orq-tests-${process.pid}-${Date.now()}.report`);
   try {
-    const code = await runTests(dir, expandCmd(template, files, report), cap, c, show);
+    const run = await runTests(dir, expandCmd(template, files, report), cap, c, timeoutMin * 60_000, show);
+    if (run.timedOut) return { code: run.code, reported, perFile: false, timedOut: true, output: run.output };
     const r = reported ? failures(report, dir) : undefined;
-    return { code, reported, perFile: false, ...r };
+    return { code: run.code, reported, perFile: false, timedOut: false, output: run.output, ...r };
   } finally { rmSync(report, { force: true }); }
 }
 
