@@ -29,7 +29,7 @@ import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
-import { ackIssue, persistDone, persistProgress, supersedeProgress } from "../inbox.js";
+import { ackIssue, persistDone, persistProgress, supersedeProgress, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
 import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
   normalizeProgressScreen, progressPolicy, progressStep, transcriptEvidence, transcriptPath,
@@ -720,7 +720,6 @@ export function finishDone(j: Job, status: string, doneText: string, answer = `$
   // one; fall back to `j`'s own when the file can't be read (e.g. a relaunch that already removed it).
   let owner = j.owner, token = j.token;
   try { ({ owner, token } = JSON.parse(readFileSync(`${j.prefix}.job.json`, "utf8")) as Job); } catch { /* use j's own */ }
-  supersedeProgress(j.prefix); // the run ends: its progress (quiet/blocked/every) events are stale
   const line = formatDoneLine(j.title, doneText, answer);
   return persistDone({ ...j, owner, token }, status, line, isLoud(line), answer);
 }
@@ -766,7 +765,7 @@ function turn(file: string, kind: string, rest: string[]): number {
     const flags = guardFlags(j, writeRefs(j, answer));
     const doneText = `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
     const inboxId = finishDone(j, st, doneText);
-    writeAtomic(`${O}.done`, doneText);
+    writeDone(O, doneText);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`, undefined, inboxId);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
@@ -985,7 +984,7 @@ export function noHook(j: Job, pane: string): void {
   writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
   const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
   const inboxId = finishDone(j, "unconfirmed", doneText);
-  writeAtomic(`${O}.done`, doneText);
+  writeDone(O, doneText);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`, undefined, inboxId);
 }
 
@@ -1063,7 +1062,7 @@ export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
   const doneText = `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`;
   const inboxId = finishDone(j, "fail", doneText);
-  writeAtomic(`${O}.done`, doneText);
+  writeDone(O, doneText);
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`), undefined, inboxId);
 }
 
@@ -1276,13 +1275,13 @@ async function runJob(file: string): Promise<number> {
         // SIGKILL & co: whatever an earlier turn wrote, the screen did not end normally.
         const doneText = `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "killed", doneText);
-        writeAtomic(`${O}.done`, doneText);
+        writeDone(O, doneText);
         if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`, undefined, inboxId);
       } else if (!existsSync(`${O}.done`)) {
         const why = tuiErr ? ` reason=spawn:${tuiErr.code ?? "error"}` : "";
         const doneText = `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "fail", doneText);
-        writeAtomic(`${O}.done`, doneText);
+        writeDone(O, doneText);
         if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=${code}${why} answer: ${O}.out.md`, undefined, inboxId);
       }
       rmSync(`${O}.pid`, { force: true });
@@ -1368,7 +1367,7 @@ async function runJob(file: string): Promise<number> {
                 writeFileSync(`${O}.out.md`, "The prompt did not start before the configured TUI idle timeout.");
                 const doneText = `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`;
                 const inboxId = finishDone(j, "fail", doneText);
-                writeAtomic(`${O}.done`, doneText);
+                writeDone(O, doneText);
                 if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`, undefined, inboxId);
                 console.log("[orq agent] prompt did not start before the TUI idle timeout; stopping it");
                 if (child) killTree(child, false);
@@ -1532,7 +1531,7 @@ async function runJob(file: string): Promise<number> {
     return 0;
   }
   const inboxId = finishDone(j, st, `${done}\n`);
-  writeAtomic(`${O}.done`, `${done}\n`);
+  writeDone(O, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`), undefined, inboxId);

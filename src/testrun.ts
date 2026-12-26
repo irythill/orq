@@ -16,7 +16,7 @@ import { conductorIdentity } from "./commands/claim.js";
 import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
-import { persistDone, persistProgress, supersedeProgress } from "./inbox.js";
+import { persistDone, persistProgress, supersedeProgress, writeDone } from "./inbox.js";
 import { acquire, release } from "./lock.js";
 import { handoffFile, isLoud, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
@@ -403,12 +403,11 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     ended = true;
     for (const f of c.cleanup.splice(0)) try { f(); } catch { /* best effort */ }
     release("verify", process.pid);
-    supersedeProgress(O); // the run ends: its progress (quiet/every) events are stale
     const { fields, notice } = done(st);
     const doneText = `${fields} at=${new Date().toISOString()}\n`;
     const answer = answerPath(O), line = formatDoneLine(j.title, doneText, answer);
     const inboxId = persistDone({ prefix: O, owner: j.owner, token: j.token, title: j.title }, st, line, isLoud(line), answer);
-    writeAtomic(`${O}.done`, doneText);
+    writeDone(O, doneText);
     rmSync(`${O}.pid`, { force: true });
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`, undefined, inboxId);
     say(`[${j.cmd} ${"finished"}: ${fields}] ${notice.replace(/.* answer: /, "")}`);

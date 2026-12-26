@@ -8912,31 +8912,63 @@ test("inbox: persistProgress is idempotent per seq, pendingProgressEvents exclud
   });
 });
 
-test("inbox: a progress event persisted after its run's earlier supersede sweep is still superseded by a second one, closing the gap a late tick's persist can otherwise leave pending", async () => {
-  // The actual race (fix-round item 6) is a tick computing a signal just as the end-of-turn hook's own
-  // supersedeProgress sweep runs, so the tick's persist lands after that sweep and is missed by it; both
-  // agent.ts's emitProgress and testrun.ts's inJob timer now re-check `.done` and supersede again right after
-  // persisting. The exact interleaving of a real setInterval tick against the event loop isn't practical to force
-  // deterministically without mocking Node's timers, which this codebase's tests don't do; this test instead
-  // proves the guarantee that fix relies on: persisting after an earlier sweep leaves a gap, and persisting right
-  // before calling supersedeProgress a second time closes it, same as the new code in both callers does.
+test("inbox: a notice persisted between a run's final event and its .done is superseded by writeDone", async () => {
   await withInboxState(async () => {
-    const { persistProgress, pendingProgressEvents, supersedeProgress, isSuperseded, readEvent } = await import("./inbox.js");
-    const prefix = join(tmpdir(), "ws-progress-race", ".orquestra", "GH-121", "impl");
+    const { persistProgress, pendingProgressEvents, writeDone } = await import("./inbox.js");
+    const { finishDone } = await import("./commands/agent.js");
+    const prefix = join(mkdtempSync(join(tmpdir(), "orq-late-notice-")), "impl");
     const job = { prefix, owner: "me", token: "tok-1", title: "impl GH-121" };
-    supersedeProgress(prefix); // the end-of-turn hook's sweep: nothing pending yet, a no-op
+    const text = "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake\n";
+    finishDone(job as Parameters<typeof finishDone>[0], "ok", text);
     const id = persistProgress(job, "[ORQ AGENT WARN] impl GH-121 running 40m, last activity 1m ago (Bash)", 5)!;
-    assert.ok(id);
-    assert.deepEqual(pendingProgressEvents(prefix).map((e) => e.id), [id]); // the gap: persisted after the sweep
-    supersedeProgress(prefix); // the caller's own re-check-and-supersede, right after persisting
-    assert.equal(isSuperseded(readEvent(id)!), true);
+    assert.deepEqual(pendingProgressEvents(prefix).map((e) => e.id), [id]); // the runner's tick lands here, sees no .done
+    writeDone(prefix, text);
     assert.deepEqual(pendingProgressEvents(prefix), []);
+  });
+});
+
+test("inbox: events removed from disk leave the in-memory listing", async () => {
+  await withInboxState(async () => {
+    const { allEvents, persistProgress, removeEvent } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws-cache", ".orquestra", "GH-121", "impl"), job = { prefix, owner: "me", token: "tok-1", title: "t" };
+    const a = persistProgress(job, "a", 0)!, b = persistProgress(job, "b", 1)!;
+    assert.equal(allEvents().length, 2);
+    removeEvent(a);
+    assert.deepEqual(allEvents().map((e) => e.id), [b]);
+  });
+});
+
+test("orq wait --any: a notice returns 124 once; a run finished in the same pass wins", async () => {
+  await withInboxState(async () => {
+    const { wait } = await import("./commands/wait.js");
+    const { persistProgress } = await import("./inbox.js");
+    const O = join(mkdtempSync(join(tmpdir(), "orq-wait-any-")), "impl"), job = { prefix: O, owner: "me", token: "tok-1", title: "impl GH-121" };
+    writeFileSync(`${O}.job.json`, JSON.stringify(job));
+    writeFileSync(`${O}.pid`, String(process.pid));
+    const warn = "[ORQ AGENT WARN] impl GH-121 no activity seen for 15m (last: Bash); running 40m";
+    const waitAny = async () => {
+      const logs: string[] = [], orig = console.log;
+      console.log = (s: string) => logs.push(s);
+      try { return { rc: await wait(["--any", "--timeout", "5", O]), logs }; } finally { console.log = orig; }
+    };
+    persistProgress(job, warn, 0);
+    const first = await waitAny();
+    assert.equal(first.rc, 124);
+    assert.deepEqual(first.logs, [warn, `still running: ${O}`]);
+    persistProgress(job, warn, 1);
+    writeFileSync(`${O}.out.md`, "the answer");
+    writeFileSync(`${O}.done`, "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake\n");
+    const second = await waitAny();
+    assert.equal(second.rc, 0);
+    assert.equal(second.logs.filter((l) => l === warn).length, 1);
+    assert.match(second.logs.at(-1)!, /^\[ORQ AGENT DONE\] impl GH-121 status=ok/);
   });
 });
 
 test("orq verify (inJob): a suite that goes silent warns once (quiet) and still ends normally, leaving no pending progress event", async () => {
   await withInboxState(async () => {
-    for (const k of Object.keys(process.env)) if (k.startsWith("HERDR_")) delete process.env[k];
+    const inherited = Object.entries(process.env).filter(([k]) => k.startsWith("HERDR_"));
+    for (const [k] of inherited) delete process.env[k];
     process.env.ORQ_PROGRESS_TICK_S = "0.05"; // a tick well under a second: see the fix-round note on this floor
     try {
       const { inJob } = await import("./testrun.js");
@@ -8946,7 +8978,7 @@ test("orq verify (inJob): a suite that goes silent warns once (quiet) and still 
         out: O, parent: "", host: "plain" as const, closeAfter: 0, keep: false, owner: "me", token: "tok-1",
         progress: { quietMin: 0.005, everyMin: 0 } }; // 0.005 min = 300ms of silence
       const rc = await Promise.race([
-        inJob(job, "verify", 1, () => new Promise<boolean>((r) => setTimeout(() => r(true), 400)),
+        inJob(job, "verify", 1, () => new Promise<boolean>((r) => setTimeout(() => r(true), 1500)),
           (st) => ({ fields: `status=${st}`, notice: `verify ${st} answer: ${O}.txt` })),
         new Promise<number>((_, rej) => setTimeout(() => rej(new Error("inJob did not return")), 5000)),
       ]);
@@ -8955,7 +8987,7 @@ test("orq verify (inJob): a suite that goes silent warns once (quiet) and still 
       assert.equal(progressEvents.length, 1); // the silent suite warned exactly once
       assert.match(progressEvents[0].line, /^\[ORQ AGENT WARN\] verify-api no activity seen for /);
       assert.deepEqual(pendingProgressEvents(O), []); // the run ended: superseded, none left pending
-    } finally { delete process.env.ORQ_PROGRESS_TICK_S; }
+    } finally { delete process.env.ORQ_PROGRESS_TICK_S; Object.assign(process.env, Object.fromEntries(inherited)); }
   });
 });
 

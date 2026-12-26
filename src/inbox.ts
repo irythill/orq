@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createExclusive } from "./fsutil.js";
+import { createExclusive, writeAtomic } from "./fsutil.js";
 // From paths.ts, a leaf module, not notice.ts (which re-exports the same two): notice.ts's own notify()/noticeCmd
 // need to mark an inbox event delivered, so inbox.ts must not import anything back from notice.ts.
 import { handoffFile, issueOf, stateDir, workspaceOfPrefix } from "./paths.js";
@@ -119,6 +119,10 @@ export function allEvents(): Event[] {
     if (cached) { out.push(cached); continue; }
     try { const e = JSON.parse(readFileSync(path, "utf8")) as Event; eventCache.set(path, e); out.push(e); }
     catch { /* racing writer */ }
+  }
+  if (eventCache.size > files.length) { // events removed by `orq gc`
+    const here = new Set(files.map((f) => join(dir(), f)));
+    for (const path of eventCache.keys()) if (!here.has(path)) eventCache.delete(path);
   }
   return out;
 }
@@ -247,6 +251,13 @@ export function supersedeProgress(prefix: string): number {
   const evs = allEvents().filter((e) => e.kind === "progress" && e.prefix === prefix && !isSuperseded(e));
   for (const e of evs) try { createExclusive(markerFile(e.id, "superseded"), ""); } catch { /* best effort */ }
   return evs.length;
+}
+
+/** Writes a run's final `.done`, then supersedes its progress events. The order matters: a runner that persists a
+ *  notice at the same moment looks for `.done` right after, so one of the two always sees the other. */
+export function writeDone(prefix: string, text: string): void {
+  writeAtomic(`${prefix}.done`, text);
+  supersedeProgress(prefix);
 }
 
 // --- gc (orq gc) ------------------------------------------------------------------------------------------------
