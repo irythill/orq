@@ -5,6 +5,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- `orq progress` shows normalized activity and inactivity age for live agent, verify and baseline runs; the board and dashboard share those readings. (#121)
+
 ### Fixed
 - `orq verify` and `orq baseline` stop test commands at the configured `machine.test_timeout_min` limit (20 minutes by default; baseline gets three times as long), report timed-out runs, and release the test queue slot. (#401)
 

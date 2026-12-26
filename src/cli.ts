@@ -33,8 +33,9 @@ import { setup, USAGE as SETUP } from "./commands/setup.js";
 import { stats, USAGE as STATS } from "./commands/stats.js";
 import { verify, USAGE as VERIFY } from "./commands/verify.js";
 import { wait, USAGE as WAIT } from "./commands/wait.js";
+import { progress, USAGE as PROGRESS } from "./commands/progress.js";
 
-const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, dash, block, quota, pick, models, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, inbox, instructions, issue, verify, baseline, notice: noticeCmd, feed,
+const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, progress, dash, block, quota, pick, models, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, inbox, instructions, issue, verify, baseline, notice: noticeCmd, feed,
   completion: (a) => completion(a, Object.keys(COMMANDS)) };
 
 const usage = () => `orq <command> [args]
@@ -48,6 +49,7 @@ ${MODELS}
 ${STATS}
 ${ROUNDS}
 ${BOARD}
+${PROGRESS}
 ${DASH}
 ${LOCK}
 ${RUN}

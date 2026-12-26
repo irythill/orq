@@ -25,6 +25,7 @@ import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
+import { collectProgress, type Progress } from "../progress.js";
 
 export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
@@ -41,7 +42,7 @@ export interface Agent {
   unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
-  meter?: { turns: number; tokens?: number; context?: number }; warning?: string;
+  meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress;
 }
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
 export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
@@ -53,6 +54,7 @@ export interface Snapshot {
   at: string; mem: { used: number; total: number }; workspaces: string[];
   queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[]; plans: BoardPlan[];
   fronts: BoardFront[];
+  progress: Progress[];
   issueRounds?: { workspace: string; name: string; rounds: Pick<Metrics, "rounds" | "max" | "level"> }[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
@@ -474,12 +476,13 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
   const blocks = loadBlocks();
+  const progress = collectProgress(wss, now), byUnit = new Map(progress.map((p) => [p.unit, p]));
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
     queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
-      const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
+      const display = agentDisplayName(configFor(a.workspace), a.agent); return { ...a, ...(display !== a.agent ? { display } : {}), ...(byUnit.has(a.unit) ? { progress: byUnit.get(a.unit) } : {}) };
     }),
-    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, progress, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
     inbox: inboxSummary(wss),
   };
 }
@@ -528,7 +531,7 @@ export function hideHours(): number {
 }
 
 export function render(s: Snapshot, theme: string, cols: number, mode = colorMode(), hideH = HIDE_H): string[] {
-  const c = inks(theme, mode), W = Math.max(60, cols), out: string[] = [];
+  const c = inks(theme, mode), W = Math.max(60, cols), out: string[] = [], now = Date.parse(s.at);
   const meter = (pct: number, n: number) => {
     const f = Math.min(n, Math.round(Math.max(0, pct) * n / 100)), k = pct >= 90 ? c.err : pct >= 70 ? c.wrn : c.ok;
     return `${c.rul}▕${k}${"█".repeat(f)}${c.rul}${"░".repeat(n - f)}▏${c.r}`;
@@ -586,7 +589,9 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
       const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${"for"} ${dur(a.secs)}${c.r}` : "";
       const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length);
-      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : fit(a.activity ?? "", room).trimEnd();
+      const evidenceAt = a.progress?.activityAt ?? a.progress?.startedAt;
+      const quiet = evidenceAt && now - evidenceAt >= 300_000 ? ` · no activity ${dur(Math.floor((now - evidenceAt) / 1000))}` : "";
+      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : `${fit(a.activity ?? "", room).trimEnd()}${quiet}`;
       out.push(` ${mark}${c.r} ${n}  ${who} ${meter(pct, 4)} ${c.ink2}${gb(a.mem).padEnd(6)}${c.r} ${c.ink2}${mt}${c.r}${c.mut}${what}${c.r}${warn}`);
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);
     } else if (a.state === "died")

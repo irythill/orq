@@ -19,7 +19,7 @@ import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
 import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
-import { PICK_ROLES, type PickRole } from "../roles.js";
+import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
@@ -31,6 +31,7 @@ import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
 import { ackIssue, persistDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
+import { logActivity } from "../progress.js";
 
 export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
 
@@ -498,12 +499,7 @@ export function childTerminalTitle(cfg: Obj, agent: string, title: string): stri
 
 /** The role of a run without --role, from its prefix name (as orq stats reads it), then -R (fix) and -r (review). */
 export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
-  const n = name.toLowerCase();
-  if (n.startsWith("review")) return "review";
-  if (n.startsWith("watchdog")) return "watchdog";
-  if (n.startsWith("opinion")) return "opinion";
-  if (n.startsWith("fix") || resume) return "fix";
-  return ro ? "review" : "impl";
+  return roleFromPrefix(name, ro, resume);
 }
 
 /** -R warnings: the session's context is past the soft limit (keep -R) or at the hard one (start a fresh agent),
@@ -888,6 +884,11 @@ const NO_HOOK_GRACE_S = 90;
 /** What a -T screen looks like on one tick: its last lines (undefined when unreadable) and the worktree's state. */
 export interface Probe { screen: string | undefined; tree: string }
 
+/** Remove terminal clocks and spinner glyphs before deciding whether a TUI screen showed new work. */
+export function normalizeProgressScreen(screen: string): string {
+  return screen.split(/\r?\n/).map((line) => line.replace(/[0-9]/g, "").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒]/g, "").trimEnd()).join("\n").trim();
+}
+
 /** Is the agent visibly still working although herdr shows it idle: a busy marker (`busy`, agents.<name>.tui_busy) in
  *  the screen's last lines (a subagent, a background task), or the screen or the worktree changed since `prev`? */
 export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
@@ -1066,7 +1067,7 @@ const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 
  * Claude's transcript for -T) are saved to <prefix>.meter.json and the board's state, each soft limit warns the
  * conductor once, and a hard limit or a loop calls `stop`. `flush` takes the last readings when the run ends.
  */
-function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void): { timer?: NodeJS.Timeout; flush: () => void } {
+function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void, evidence?: () => void): { timer?: NodeJS.Timeout; flush: () => void } {
   const b = j.budget, O = j.prefix, warned = new Set<string>(), warnings: string[] = [];
   // Only streams the meter can read: anything else would show readings of 0 that mean "unknown".
   const readable = j.tui ? j.format === "claude" : j.format === "claude" || j.format === "opencode";
@@ -1089,12 +1090,17 @@ function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop)
     try { writeAtomic(`${O}.meter.json`, JSON.stringify(snap)); } catch { /* best effort */ }
     save({ ...snap, line: meterLine(mt) });
   };
-  if (write && existsSync(j.dir)) progress(mt, treeState(j.dir));
+  let lastTree = write && existsSync(j.dir) ? treeState(j.dir) : undefined;
+  if (lastTree !== undefined) progress(mt, lastTree);
   const timer = setInterval(() => {
     if (fired) return;
     try {
       read();
-      if (write && existsSync(j.dir)) progress(mt, treeState(j.dir));
+      if (write && existsSync(j.dir)) {
+        const current = treeState(j.dir);
+        if (lastTree !== undefined && current !== lastTree) evidence?.();
+        lastTree = current; progress(mt, current);
+      }
       const v = judge(mt, b, warned, write);
       for (const w of v.warn) {
         warnings.push(w);
@@ -1177,8 +1183,17 @@ async function runJob(file: string): Promise<number> {
   const stateF = join(stateDir(), "agents", `${j.unit}.json`);
   const at = new Date().toISOString();
   let meterState: Obj | undefined;
-  const state = (extra: Obj = {}) => { try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at,
-    ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
+  let progressState: Obj | undefined;
+  let runnerState: Obj = {};
+  const state = (extra: Obj = {}) => { runnerState = { ...runnerState, ...extra }; try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at, role: j.role,
+    ...(progressState ? { progress: progressState } : {}),
+    ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...runnerState })); } catch { /* best effort */ } };
+  const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => {
+    const clean = activity.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
+    if (!clean || (!changed && progressState?.activity === clean && progressState.activitySource === source)) return;
+    progressState = { activity: clean, activityAt: Date.now(), activitySource: source };
+    state();
+  };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();
@@ -1269,7 +1284,7 @@ async function runJob(file: string): Promise<number> {
             stopped ??= s;
             console.log(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`);
             if (child) killTree(child, false);
-          });
+          }, () => recordProgress("worktree changed", "worktree", true));
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             console.log(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent`);
@@ -1287,12 +1302,27 @@ async function runJob(file: string): Promise<number> {
           // has agent status for the missing-hook watch. Each tick shares a probe if both watches need one.
           let currentProbe: Probe | undefined;
           const probe = () => currentProbe ??= readProbe();
+          let lastHerdrState: string | undefined;
           const w = herdrPane ? hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
-            status: () => paneStatus(herdrPane), probe }) : undefined;
+            status: () => { const value = paneStatus(herdrPane); if (value !== lastHerdrState) { lastHerdrState = value; if (value) state({ herdrState: value }); } return value; }, probe }) : undefined;
           let started = false, warned = false;
           const tick = () => {
             const now = Date.now();
             currentProbe = undefined;
+            const observed = probe();
+            if (observed.screen !== undefined && j.format !== "claude") {
+              const normalized = normalizeProgressScreen(observed.screen);
+              const prior = typeof progressState?.screen === "string" ? progressState.screen : undefined;
+              if (prior !== normalized) {
+                progressState = { ...progressState, screen: normalized };
+                if (prior !== undefined) recordProgress("screen changed", "screen", true); else state();
+              }
+            }
+            if (observed.tree && progressState?.tree !== observed.tree) {
+              const prior = progressState?.tree;
+              progressState = { ...progressState, tree: observed.tree };
+              if (prior !== undefined) recordProgress("worktree changed", "worktree", true); else state();
+            }
             if (w?.tick(now)) noHook(j, herdrPane!);
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
@@ -1352,10 +1382,11 @@ async function runJob(file: string): Promise<number> {
     let run: ReturnType<typeof watchRun> | undefined;
     const onLine = (l: string, isOut: boolean) => {
       log.write(`${l}\n`); logText += `${l}\n`; lastLine = l; lastAt = Date.now();
+      const safe = fmt.show(l);
+      if (isOut) recordProgress(logActivity(l) ?? "output", "log", true);
       if (isOut && j.budget) feed(mt, l);
       if (j.format === "text") { if (isOut) { stdout += `${l}\n`; process.stdout.write(`${l}\n`); } return; }
-      const s = fmt.show(l);
-      if (s) process.stdout.write(s);
+      if (safe) process.stdout.write(safe);
     };
     try {
       rc = await runCapped(j.argv[0], j.argv.slice(1), {
@@ -1371,7 +1402,7 @@ async function runJob(file: string): Promise<number> {
             stopped ??= s;
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
             kill();
-          });
+          }, () => recordProgress("worktree changed", "worktree", true));
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             log.write(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent\n`);

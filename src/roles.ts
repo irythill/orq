@@ -9,6 +9,15 @@ import type { Obj } from "./config.js";
 /** What the conductor asks for (orq pick <role>) → the [roles] section that answers it. */
 export const PICK_ROLES = ["impl", "fix", "worker", "review", "opinion", "watchdog"] as const;
 export type PickRole = (typeof PICK_ROLES)[number];
+/** Prefix fallback shared by the agent launcher and progress reader. */
+export function roleFromPrefix(name: string, readOnly: boolean, resume: boolean): PickRole {
+  const n = name.toLowerCase();
+  if (n.startsWith("review")) return "review";
+  if (n.startsWith("watchdog")) return "watchdog";
+  if (n.startsWith("opinion")) return "opinion";
+  if (n.startsWith("fix") || resume) return "fix";
+  return readOnly ? "review" : "impl";
+}
 const SECTION: Record<PickRole, string[]> = {
   impl: ["primary"], fix: ["primary"], worker: ["workers", "primary"], review: ["reviewer"], opinion: ["opinion"], watchdog: ["watchdog"],
 };

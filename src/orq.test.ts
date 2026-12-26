@@ -99,9 +99,42 @@ function sandbox() {
   const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"),
     HOME: join(root, "home"), USERPROFILE: join(root, "home"), APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata") };
   for (const k of ["ORQ_CONFIG", "CLAUDE_CONFIG_DIR", "CLAUDE_ACCOUNTS_FILE"]) delete (env as Record<string, string | undefined>)[k];
+  for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
   return { root, env, run };
 }
+
+test("progress: known stream activities are safe, partial logs are ignored, and screen clocks do not count", async () => {
+  const { logActivity } = await import("./progress.js");
+  const { normalizeProgressScreen } = await import("./commands/agent.js");
+  assert.equal(logActivity('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read"}]}}\n{half'), "Read");
+  assert.equal(logActivity('{"type":"item.started","item":{"type":"command_execution","name":"Bash"}}'), "Bash");
+  assert.equal(logActivity('{"type":"tool_use","part":{"tool":"edit"}}'), "edit");
+  assert.equal(logActivity('{"type":"tool_use","part":{"tool":"Read"}}\n{"half'), "Read");
+  assert.equal(logActivity("{half"), undefined);
+  assert.equal(logActivity("private agent prose"), undefined);
+  assert.equal(normalizeProgressScreen("⠋ Working (6m 08s)  \n$ git status"), normalizeProgressScreen("⠙ Working (6m 09s)\n$ git status"));
+  assert.notEqual(normalizeProgressScreen("$ git status\n"), normalizeProgressScreen("$ git diff\n"));
+});
+
+test("progress: idle alive and dead runs keep missing evidence absent", async () => {
+  const { root, env } = sandbox(), state = join(root, "state", "orq", "agents"), ws = join(root, "ws"), prefix = join(ws, ".orquestra", "GH-121", "impl-demo");
+  mkdirSync(state, { recursive: true }); mkdirSync(dirname(prefix), { recursive: true });
+  writeFileSync(join(state, "alive-unit.json"), JSON.stringify({ pid: process.pid, prefix, title: "Build", agent: "codex", role: "impl", at: new Date(1000).toISOString() }));
+  writeFileSync(join(state, "dead-unit.json"), JSON.stringify({ pid: 999999999, prefix: `${prefix}-dead`, title: "Gone", agent: "custom", at: new Date(2000).toISOString() }));
+  const previous = { ...process.env };
+  try {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { collectProgress } = await import("./progress.js"), rows = collectProgress([ws], 50_000);
+    assert.equal(rows.find((p) => p.unit === "alive-unit")?.state, "running");
+    assert.equal(rows.find((p) => p.unit === "dead-unit")?.state, "died");
+    assert.equal(rows.find((p) => p.unit === "alive-unit")?.activityAt, undefined);
+    assert.equal(rows.find((p) => p.unit === "alive-unit")?.activity, undefined);
+  } finally {
+    for (const k of Object.keys(process.env)) if (!(k in previous)) delete process.env[k];
+    Object.assign(process.env, previous); rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
   const src = "# mine\n[ui]\nlang = \"en\"\ntheme = \"lcd\"\n\n[machine]\ntui = true\n";
@@ -4362,7 +4395,7 @@ test("board --collect-ci: a failing non-herdr owner's notice lands in ci.log, ne
 test("board: render colors only when asked, activity from the log tail", async () => {
   const { render, activity, dur } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+    agents: [], conductors: [], plans: [], fronts: [], progress: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
   assert.ok(!render(s, "gunmetal", 80, "none").join("\n").includes("\x1b"));
   assert.ok(render(s, "gunmetal", 80, "true").join("\n").includes("\x1b[48;2;25;27;29m"));
   assert.ok(render(s, "gunmetal", 80, "basic").join("\n").includes("\x1b[36m"));
@@ -5549,7 +5582,7 @@ test("notice: ack records an acknowledgement and clears the pane title, only for
 test("board: red line lists failures whose notice was not delivered or acknowledged", async () => {
   const { render } = await import("./commands/board.js");
   const s = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
+    agents: [], conductors: [], plans: [], fronts: [], progress: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [],
     notices: [{ id: "a", issue: "ABC-1", line: "[HERDR-AGENT DONE] verify demo status=fail new=2 answer: /x", at: Date.now() - 120_000, why: "undelivered" as const }] };
   const text = render(s, "gunmetal", 100, "none").join("\n");
   assert.match(text, /1 failure\(s\) the conductor may not know about/);
@@ -8725,7 +8758,7 @@ test("inbox: summarizeByOwner groups unacked events by owner (pending/delivered/
 test("board: the INBOX section shows only when there is an unacked event, compact per owner (#120)", async () => {
   const { render } = await import("./commands/board.js");
   const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
-    agents: [], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
+    agents: [], conductors: [], plans: [], fronts: [], progress: [], quota: { lines: [] }, ci: { entries: [] }, blocks: {}, scoreboard: [], notices: [] };
   const hidden = render({ ...base, inbox: [] }, "gunmetal", 100, "none").join("\n");
   assert.doesNotMatch(hidden, /inbox event\(s\) unacked/);
   const shown = render({ ...base, inbox: [{ owner: "alice", pending: 1, delivered: 2, consumed: 3, newestFailure: "[ORQ CI] GH-1 demo failed (sha1) answer: x" }] }, "gunmetal", 100, "none").join("\n");
