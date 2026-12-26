@@ -6,6 +6,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ## [Unreleased]
 
 ### Added
+- `orq dash` adds a read-only Inbox section for unacked events across its workspaces, with failures first and on-demand
+  answer links. `orq inbox --any` lists the same events across conductors without consuming them. (#237)
 - A durable conductor inbox: every terminal outcome of `orq agent`/`orq verify`/`orq baseline` is persisted under
   `<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched, independent of
   herdr and replayable after a restart. New `orq inbox` lists, waits for and acknowledges events; a claim takeover or

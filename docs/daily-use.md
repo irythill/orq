@@ -65,6 +65,9 @@ time, while a retried or concurrent collection of the very same transition reuse
 - `orq inbox` lists the caller's events not yet acked, oldest first, and marks them consumed — the replay after a
   restart: whatever is still unacked comes back. `--peek` lists without marking. `--issue <ID>` narrows to one issue
   across every workspace; add `-w <workspace>` to pin one, for the rare case where two workspaces share an issue ID.
+- `orq inbox --any [--json] [--issue <ID>] [-w <workspace>]` lists unacked events for every conductor in the selected
+  workspace, newest first, with owner and state. It is read-only and does not consume events; it cannot be combined
+  with `--wait` or `ack`.
 - `orq inbox --wait [--timeout <s>]` returns at once if there is a never-consumed event, else blocks (polling about
   once a second) until one arrives; exit 124 on timeout, like `orq wait`. With no board running, a stale target
   workspace (`-w`, else the configured one, else the cwd, only if it has `.orquestra/`) starts the same detached CI
@@ -158,7 +161,7 @@ itself at every completion signal
 (`[HERDR-AGENT DONE]` in a herdr pane, otherwise the `[ORQ AGENT DONE]` line printed by `orq wait`).
 You only come back when it asks for a decision or says it's done.
 
-To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Select **Tail** on a live agent card to follow its screen or recent formatted output; the panel stays open as cards refresh and shows the final answer when the agent ends. Its header summarizes what needs attention at a glance (agents running, queue size, red CI, tightest quota) and live agents are grouped into cards by conductor (agents that ended in the last 24h collapse into one expandable line, older ones are hidden); otherwise it covers the same ground as the board:
+To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Select **Tail** on a live agent card to follow its screen or recent formatted output; the panel stays open as cards refresh and shows the final answer when the agent ends. Its **Inbox** section polls every five seconds for unacked events across the dashboard workspaces, putting failures first and leaving acknowledgement with each event's conductor. The section shows ten events at a time with an expandable remainder. Its header summarizes what needs attention at a glance (agents running, queue size, red CI, tightest quota) and live agents are grouped into cards by conductor (agents that ended in the last 24h collapse into one expandable line, older ones are hidden); otherwise it covers the same ground as the board:
 test queue, running agents (model, memory against the cap, last action), conductors and their issues, memory, quota,
 CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
 its exit code doesn't; quota of an account no agent uses shows as off, and per-model and per-group rows (`antigravity/<group>`) fold

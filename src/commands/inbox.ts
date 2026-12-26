@@ -6,27 +6,19 @@ import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { collectedAt } from "../ci.js";
 import { getPath, loadConfig } from "../config.js";
-import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, readEvent, setState } from "../inbox.js";
+import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, listUnacked, readEvent, setState, stateOf } from "../inbox.js";
 import { startCollectCi, WAIT_CI_TTL } from "./board.js";
 import { conductorIdentity } from "./claim.js";
 
 export const USAGE = `orq inbox [--json] [--peek] [--issue <ID>] [-w <workspace>]   the caller's events not yet acked, oldest first (marks them consumed; --peek doesn't)
+orq inbox --any [--json] [--issue <ID>] [-w <workspace>]   unacked events for any conductor in the selected workspace(s), newest first (read-only)
 orq inbox --wait [--timeout <s>] [--peek] [--issue <ID>] [-w <workspace>] [--json]   block for the next unconsumed event (exit 124 = timeout, as orq wait)
 orq inbox ack <id>... | --issue <ID> [-w <workspace>] | --all   acknowledge events (an id acks the caller's event even if not yet consumed; --issue/--all only touch CONSUMED or DELIVERED ones)`;
 
-type Listed = Event & { state: "pending" | "delivered" | "consumed" | "acked" };
-
-function stateOf(id: string): Listed["state"] {
-  if (hasState(id, "acked")) return "acked";
-  if (hasState(id, "consumed")) return "consumed";
-  if (hasState(id, "delivered")) return "delivered";
-  return "pending";
-}
-
-function show(evs: Listed[], json: boolean): void {
+function show(evs: (Event & { state: string })[], json: boolean, any = false): void {
   if (json) { console.log(JSON.stringify(evs)); return; }
   if (!evs.length) { console.log("no events"); return; }
-  for (const e of evs) console.log(`${new Date(e.at).toISOString()} ${e.id} ${e.state}${e.issue ? ` issue=${e.issue}` : ""} ${e.line}`);
+  for (const e of evs) console.log(`${new Date(e.at).toISOString()} ${e.id} ${e.state}${e.issue ? ` issue=${e.issue}` : ""}${any ? ` owner=${e.owner}` : ""} ${e.line}`);
 }
 
 /** `me`'s events, optionally narrowed by issue and/or workspace — the same set the plain listing shows (no
@@ -84,21 +76,27 @@ function ciWorkspace(ws: string | undefined): string | undefined {
 
 export async function inbox(argv: string[]): Promise<number> {
   if (argv[0] === "ack") return ack(argv.slice(1));
-  let json = false, peek = false, wait = false, timeout = 0, issue: string | undefined, ws: string | undefined;
+  let json = false, peek = false, wait = false, any = false, timeout = 0, issue: string | undefined, ws: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--json") json = true; else if (a === "--peek") peek = true; else if (a === "--wait") wait = true;
+    if (a === "--json") json = true; else if (a === "--peek") peek = true; else if (a === "--wait") wait = true; else if (a === "--any") any = true;
     else if (a === "--timeout") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } timeout = Number(v); i++; }
     else if (a === "--issue") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } issue = v; i++; }
     else if (a === "-w") { const v = flagValue(argv, i); if (v === undefined) { console.error(USAGE); return 2; } ws = resolve(v); i++; }
     else { console.error(USAGE); return 2; }
   }
+  if (any && (wait || timeout !== 0)) { console.error(USAGE); return 2; }
   if (!(timeout >= 0)) { console.error(USAGE); return 2; } // also rejects NaN (non-numeric) and negative
+  if (any) {
+    const workspaces = ws ? [ws] : [resolve((getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd())];
+    show(listUnacked(workspaces, issue), json, true);
+    return 0;
+  }
   const { me } = conductorIdentity();
   const mine = (unconsumedOnly: boolean) => matching(me, issue, ws)
     .filter((e) => !hasState(e.id, "acked") && (!unconsumedOnly || !hasState(e.id, "consumed")))
     .sort((a, b) => a.at - b.at)
-    .map((e): Listed => ({ ...e, state: stateOf(e.id) }));
+    .map((e) => ({ ...e, state: stateOf(e.id) }));
   if (!wait) {
     const evs = mine(false);
     show(evs, json);
