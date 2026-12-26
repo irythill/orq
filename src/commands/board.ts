@@ -10,6 +10,7 @@ import { collectCi, collectedAt, type CiEntry, loadCache as loadCiCache } from "
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { agentDisplayName, argvModel } from "../agents.js";
+import { inboxSignature, type OwnerSummary, summarizeByOwner } from "../inbox.js";
 import { alive, status as lockStatus } from "../lock.js";
 import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
@@ -28,7 +29,8 @@ import { setValue } from "./set.js";
 export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
-const QTTL = 300_000, HIDE_H = 6, RETENTION_H = 24;
+export const QTTL = 300_000;
+const HIDE_H = 6, RETENTION_H = 24;
 type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
@@ -53,6 +55,7 @@ export interface Snapshot {
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
   roster?: RosterEntry[]; // every configured agent/account: enabled, disabled or blocked (orq dash)
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
+  inbox?: OwnerSummary[]; // unacked durable inbox events (src/inbox.ts) by effective owner, this scope's workspaces only
 }
 
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
@@ -384,7 +387,8 @@ async function collectQuota(): Promise<number> {
 
 // CI: the same never-block-the-board rule as quota — a stale cache starts `orq board --collect-ci -w <ws>...`
 // detached, reusing this same timer instead of a new one; the board itself only ever reads the cache file.
-function startCollectCi(wss: string[]): void {
+// Exported so `orq inbox --wait` (no board running) can start the very same collector instead of its own copy.
+export function startCollectCi(wss: string[]): void {
   const lock = join(qdir(), "ci.pid");
   if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
@@ -406,6 +410,18 @@ function ci(wss: string[], now: number): Snapshot["ci"] {
   const age = ages.some((a) => a === undefined) ? undefined : Math.max(...(ages as number[]));
   if (age === undefined || age > QTTL) startCollectCi(wss);
   return { entries, age };
+}
+
+// Inbox: cheap to compute (local files, no network) but still one JSON read per event, so a live board redrawing
+// every second skips it when nothing in <state>/inbox/ changed since the last redraw (inboxSignature(): a stat of
+// the directory, never an event's own contents).
+let inboxCache: { sig: string; result: OwnerSummary[] } | undefined;
+function inboxSummary(wss: string[]): OwnerSummary[] {
+  const sig = `${inboxSignature()}|${wss.join(",")}`;
+  if (inboxCache?.sig === sig) return inboxCache.result;
+  const result = summarizeByOwner(wss);
+  inboxCache = { sig, result };
+  return result;
 }
 
 // Detached (stdio: "ignore"): collectCi()'s default notice (console.log) would otherwise vanish into /dev/null,
@@ -456,6 +472,7 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
       const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
     }),
     conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    inbox: inboxSummary(wss),
   };
 }
 
@@ -525,6 +542,18 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     for (const n of s.notices.slice(0, 5)) {
       const what = n.line.replace(/^\[[^\]]+\] /, "").replace(/ answer: .*/, "");
       out.push(` ${c.err}  ${fit(n.issue ?? "-", 10)}${c.r} ${c.ink}${fit(what, Math.max(20, W - 44))}${c.r} ${c.err}${n.why === "undelivered" ? "not delivered" : "not acknowledged"}${c.r} ${c.mut}${ago(n.at)}${" ago"}${c.r}`);
+    }
+  }
+
+  // Compact: unacked inbox events (done/CI/review, src/inbox.ts) per effective owner. Shown only when there is at
+  // least one; the red notices line above and when it clears are unaffected.
+  const inboxSummaryRows = s.inbox ?? [];
+  if (inboxSummaryRows.length) {
+    const total = inboxSummaryRows.reduce((n, o) => n + o.pending + o.delivered + o.consumed, 0);
+    out.push(` ${c.wrn}${c.b}✉ ${`${total} inbox event(s) unacked`}${c.r}`);
+    for (const o of inboxSummaryRows.slice(0, 5)) {
+      const fail = o.newestFailure ? ` ${c.err}${fit(o.newestFailure.replace(/^\[[^\]]+\] /, "").replace(/ answer: .*/, ""), Math.max(10, W - 56))}${c.r}` : "";
+      out.push(` ${c.wrn}  ${fit(o.owner || "(unclaimed)", 18)}${c.r} ${c.mut}${`pending ${o.pending} · delivered ${o.delivered} · consumed ${o.consumed}`}${c.r}${fail}`);
     }
   }
 

@@ -1,6 +1,7 @@
 /**
- * The durable conductor inbox: immutable completion events of `orq agent` / `orq verify` / `orq baseline`,
- * addressed to a conductor identity (claim.ts's `conductorIdentity().me`) and replayable after a restart.
+ * The durable conductor inbox: immutable events of `orq agent`/`orq verify`/`orq baseline` (kind `done`), and of CI
+ * transitions and bot reviews on a claimed issue's PR (kind `ci`/`review`, from src/ci.ts's `collectCi`), addressed
+ * to a conductor identity (claim.ts's `conductorIdentity().me`) and replayable after a restart.
  *   <stateDir()>/inbox/<id>.json            one event, created exclusively (fsutil.createExclusive): never rewritten
  *   <stateDir()>/inbox/<id>.delivered        the transport (herdr) accepted the line
  *   <stateDir()>/inbox/<id>.consumed         a reader printed it (`orq wait`, `orq inbox`)
@@ -10,24 +11,27 @@
  * concurrent writers of different events lose none. No herdr call is made from here — only file reads.
  */
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { createExclusive } from "./fsutil.js";
 // From paths.ts, a leaf module, not notice.ts (which re-exports the same two): notice.ts's own notify()/noticeCmd
 // need to mark an inbox event delivered, so inbox.ts must not import anything back from notice.ts.
 import { handoffFile, issueOf, stateDir, workspaceOfPrefix } from "./paths.js";
 
-export type Kind = "done";
+export type Kind = "done" | "ci" | "review";
 export type State = "delivered" | "consumed" | "acked";
 
 export interface Event {
   id: string; at: number; kind: Kind; owner: string; ws?: string; issue?: string; title: string; status: string;
-  loud: boolean; line: string; prefix: string; answer?: string;
+  loud: boolean; line: string; prefix?: string; answer?: string;
+  /** CI/review only (src/ci.ts): the worktree's repo, branch, open PR number and head SHA. */
+  repo?: string; branch?: string; pr?: number; sha?: string;
 }
 
 const dir = () => join(stateDir(), "inbox");
 const eventFile = (id: string) => join(dir(), `${id}.json`);
 const markerFile = (id: string, s: State | "superseded") => join(dir(), `${id}.${s}`);
+const MARKERS: (State | "superseded")[] = ["delivered", "consumed", "acked", "superseded"];
 
 /** Deterministic id: the same run (prefix + token) ending with the same status writes the same event twice (a
  *  no-op); a fresh run (new token, from a relaunch or a `-R` continuation) or a different status is always new. */
@@ -35,20 +39,43 @@ export function eventId(kind: Kind, prefix: string, token: string, status: strin
   return createHash("sha256").update(`${kind}\n${prefix}\n${token}\n${status}`).digest("hex").slice(0, 24);
 }
 
+/** Deterministic id for a CI/review event (src/ci.ts's `collectCi`): kind, the entry's workspace/issue/repo/branch,
+ *  its state (`ci`) or the bot's login (`review`, carried in `status` the same way), the head sha, and `seq` — a
+ *  per-entry transition counter `collectCi` keeps in its cache (`CiEntry.seq`) and increments with every news item,
+ *  so a repeated transition on the same commit (failed → passed → failed again, a re-run) still gets a fresh id per
+ *  occurrence, while a retried or concurrent collection of the very same transition reuses it. */
+export function ciEventId(kind: "ci" | "review", ws: string, issue: string, repo: string, branch: string, status: string, sha: string, seq: number): string {
+  return createHash("sha256").update(`${kind}\n${ws}\n${issue}\n${repo}\n${branch}\n${status}\n${sha}\n${seq}`).digest("hex").slice(0, 24);
+}
+
+function persistEvent(id: string, rest: Omit<Event, "id" | "at">): Event {
+  const file = eventFile(id);
+  createExclusive(file, JSON.stringify({ id, at: Date.now(), ...rest }));
+  return JSON.parse(readFileSync(file, "utf8")) as Event;
+}
+
 /** Persists a run's outcome, before `.done` is written and before any transport. Idempotent: a retry with the
  *  same prefix/token/status returns the event already on disk instead of writing again. When `status` is not
  *  `unconfirmed`, also marks that run's earlier tentative `unconfirmed` event (if any) superseded, so it drops out
  *  of listings. */
 export function writeEvent(e: Omit<Event, "id" | "at"> & { token: string }): Event {
-  const { token, ...rest } = e;
-  const id = eventId(e.kind, e.prefix, token, e.status);
-  const file = eventFile(id);
-  createExclusive(file, JSON.stringify({ id, at: Date.now(), ...rest }));
+  const { token, ...rest } = e, prefix = e.prefix ?? "";
+  const id = eventId(e.kind, prefix, token, e.status);
+  const ev = persistEvent(id, rest);
   if (e.status !== "unconfirmed") {
-    const tentativeId = eventId(e.kind, e.prefix, token, "unconfirmed");
+    const tentativeId = eventId(e.kind, prefix, token, "unconfirmed");
     if (tentativeId !== id && existsSync(eventFile(tentativeId))) createExclusive(markerFile(tentativeId, "superseded"), "");
   }
-  return JSON.parse(readFileSync(file, "utf8")) as Event;
+  return ev;
+}
+
+/** Persists one CI/review news item (src/ci.ts's `collectCi`), under its own deterministic id (`ciEventId`).
+ *  Idempotent the same way `writeEvent` is: a retry or a concurrent collector computing the same id gets the event
+ *  already on disk instead of a duplicate. */
+export function persistCiEvent(e: Omit<Event, "id" | "at" | "kind"> & { kind: "ci" | "review"; seq: number }): Event {
+  const { seq, ...rest } = e;
+  const id = ciEventId(e.kind, e.ws ?? "", e.issue ?? "", e.repo ?? "", e.branch ?? "", e.status, e.sha ?? "", seq);
+  return persistEvent(id, rest);
 }
 
 export function readEvent(id: string): Event | undefined {
@@ -107,11 +134,14 @@ export function eventsFor(me: string, issue?: string): Event[] {
     .sort((a, b) => a.at - b.at);
 }
 
-/** Acks `me`'s CONSUMED events of `issue` in workspace `ws` (never unconsumed ones): the implicit ack when
- *  `orq agent`/`orq verify` start on that issue again, or `orq claim -r` releases it. Returns how many. */
+/** Acks `me`'s events of `issue` in workspace `ws` that were CONSUMED (a reader printed them) or DELIVERED (the
+ *  transport, herdr, typed them into the conductor's pane — handed over even though nothing in that flow ever calls
+ *  `orq inbox`/`orq wait` to consume them; without this a herdr conductor would never ack anything). A merely
+ *  pending event is never touched. The implicit ack when `orq agent`/`orq verify` start on that issue again, or
+ *  `orq claim -r` releases it. Returns how many. */
 export function ackIssue(ws: string, issue: string, me: string): number {
   const evs = allEvents().filter((e) => e.ws === ws && e.issue === issue && effectiveOwner(e) === me
-    && hasState(e.id, "consumed") && !hasState(e.id, "acked"));
+    && (hasState(e.id, "consumed") || hasState(e.id, "delivered")) && !hasState(e.id, "acked"));
   for (const e of evs) setState(e.id, "acked");
   return evs.length;
 }
@@ -130,4 +160,49 @@ export function persistDone(job: { prefix: string; owner?: string; token?: strin
     const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
     return writeEvent({ kind: "done", owner: job.owner ?? "", ws, issue, title: job.title, status, loud, line, prefix: job.prefix, answer, token: job.token }).id;
   } catch (e) { console.error(`orq: could not persist the inbox event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
+}
+
+// --- gc (orq gc) ------------------------------------------------------------------------------------------------
+
+/** `ws`'s events eligible for `orq gc`: acked or superseded, and older than `cutoff` (`at`, epoch ms). An unacked
+ *  event, whatever its age, is never a candidate. */
+export function gcCandidates(ws: string, cutoff: number): Event[] {
+  return allEvents().filter((e) => e.ws === ws && e.at < cutoff && (hasState(e.id, "acked") || isSuperseded(e)));
+}
+
+/** Removes one event: the event file first, so an interrupted removal can never bring it back as a pending event
+ *  (no file = invisible to `allEvents()`); its marker files after. Never throws. */
+export function removeEvent(id: string): void {
+  try { rmSync(eventFile(id), { force: true }); } catch { /* best effort */ }
+  for (const s of MARKERS) try { rmSync(markerFile(id, s), { force: true }); } catch { /* best effort */ }
+}
+
+// --- board / orq notice summaries ----------------------------------------------------------------------------
+
+export interface OwnerSummary { owner: string; pending: number; delivered: number; consumed: number; newestFailure?: string }
+
+/** Unacked events (whatever their state, superseded ones excluded) grouped by effective owner: how many are
+ *  pending (neither delivered nor consumed), delivered and consumed, plus the newest loud (failure) line. Resolves
+ *  no identity beyond the owner string already on disk: never calls herdr. `wss`, when given, scopes to those
+ *  workspaces (as the rest of the board does); omitted, every workspace counts (`orq notice`'s summary line). */
+export function summarizeByOwner(wss?: string[]): OwnerSummary[] {
+  const byOwner = new Map<string, OwnerSummary & { failAt?: number }>();
+  for (const e of allEvents()) {
+    if (isSuperseded(e) || hasState(e.id, "acked")) continue;
+    if (wss && (!e.ws || !wss.includes(e.ws))) continue;
+    const owner = effectiveOwner(e);
+    const s = byOwner.get(owner) ?? { owner, pending: 0, delivered: 0, consumed: 0 };
+    if (hasState(e.id, "consumed")) s.consumed++; else if (hasState(e.id, "delivered")) s.delivered++; else s.pending++;
+    if (e.loud && (s.failAt === undefined || e.at > s.failAt)) { s.newestFailure = e.line; s.failAt = e.at; }
+    byOwner.set(owner, s);
+  }
+  return [...byOwner.values()].map(({ failAt: _f, ...s }) => s).sort((a, b) => a.owner.localeCompare(b.owner));
+}
+
+/** A cheap signature of the inbox directory (path + mtime + size): changes whenever an event or marker file is
+ *  added (every write here creates a new directory entry, never rewrites one), so a caller that redraws often (the
+ *  board) can skip recomputing `summarizeByOwner()` when nothing changed, without reading any event's contents. */
+export function inboxSignature(): string {
+  const d = dir();
+  try { const st = statSync(d); return `${d}|${st.mtimeMs}|${st.size}`; } catch { return `${d}|0`; }
 }

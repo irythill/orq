@@ -9,7 +9,15 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 - A durable conductor inbox: every terminal outcome of `orq agent`/`orq verify`/`orq baseline` is persisted under
   `<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched, independent of
   herdr and replayable after a restart. New `orq inbox` lists, waits for and acknowledges events; a claim takeover or
-  `orq handoff` retargets pending events to the new owner at once. (#120)
+  `orq handoff` retargets pending events to the new owner at once. CI transitions (including `passed`) and new bot
+  reviews on a claimed issue's PR are persisted the same way, addressed to the issue's recorded owner even if not
+  alive right now; `orq inbox --wait` starts the same detached CI collector `orq board` uses when there is no board.
+  Acking an issue (starting `orq agent`/`orq verify` again, `orq claim -r`, or `orq inbox ack`) now also covers
+  DELIVERED events (herdr typed them straight into the pane), not just CONSUMED ones. `orq board` shows a compact
+  INBOX section of unacked events per owner when there is at least one, and `orq notice` adds one summary line of
+  them by state. `orq gc` removes acked/superseded inbox events past `gc.retention_days`. Conductor instructions and
+  the issue playbook now run `orq inbox` on start/resume and wait on `orq inbox --wait` for CI with no child pending.
+  (#120)
 
 ## [0.36.0] — 2026-12-26
 

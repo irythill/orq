@@ -11,7 +11,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getPath, loadConfig } from "./config.js";
-import { setState } from "./inbox.js";
+import { allEvents, hasState, isSuperseded, setState } from "./inbox.js";
 import { handoffFile, issueOf, stateDir } from "./paths.js";
 // Re-exported here too: existing imports (claim.ts, testrun.ts, agent.ts...) use "./notice.js"/"./testrun.js" for
 // these. Defined in paths.ts, a leaf module, so src/inbox.ts can use them without importing notice.ts back.
@@ -309,6 +309,15 @@ export const ackPrefix = (prefix: string): void => ack(issueOf(prefix.replace(/\
 
 export const USAGE = "orq notice [--list] [-n N]   the delivery log of notices to conductors (what was sent, retried, failed)";
 
+/** One summary line of the durable inbox's (src/inbox.ts) unacked events, by state, across every workspace and
+ *  owner — the same for herdr and non-herdr backends, since `orq notice` itself isn't addressed to one identity. */
+function inboxSummaryLine(): string {
+  const evs = allEvents().filter((e) => !isSuperseded(e) && !hasState(e.id, "acked"));
+  let pending = 0, delivered = 0, consumed = 0;
+  for (const e of evs) { if (hasState(e.id, "consumed")) consumed++; else if (hasState(e.id, "delivered")) delivered++; else pending++; }
+  return `inbox: ${evs.length} unacked (${pending} pending, ${delivered} delivered, ${consumed} consumed)`;
+}
+
 export async function noticeCmd(argv: string[]): Promise<number> {
   if (argv[0] === "--send") return (await send(argv[1], argv[2], argv.slice(4).join(" "), argv[3] || undefined)) ? 0 : 1;
   let n = 20;
@@ -316,10 +325,11 @@ export async function noticeCmd(argv: string[]): Promise<number> {
     if (argv[i] === "-n") n = Number(argv[++i]); else if (argv[i] !== "--list") { console.error(USAGE); return 2; }
   }
   const evs = readLog();
-  if (!evs.length) { console.log(`no notices yet (${logFile()})`); return 0; }
-  for (const e of evs.slice(-Math.max(1, n || 20))) {
+  if (!evs.length) console.log(`no notices yet (${logFile()})`);
+  else for (const e of evs.slice(-Math.max(1, n || 20))) {
     const t = new Date(e.at).toTimeString().slice(0, 8);
     console.log(`${t} ${e.id} ${e.ev}${e.loud ? " LOUD" : ""}${e.pane ? ` pane=${e.pane}` : ""}${e.issue ? ` issue=${e.issue}` : ""}${e.n ? ` try=${e.n}` : ""} ${e.line ?? e.detail ?? ""}`.trimEnd());
   }
+  console.log(inboxSummaryLine());
   return 0;
 }

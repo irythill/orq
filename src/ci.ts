@@ -14,13 +14,20 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { aliveOwner } from "./commands/claim.js";
 import { writeAtomic } from "./fsutil.js";
+import { persistCiEvent } from "./inbox.js";
 import { issueFromName, issuePattern } from "./issue.js";
 import { alive } from "./lock.js";
 import { stateDir } from "./paths.js";
 import { notify } from "./testrun.js";
 
 export type CiState = "queued" | "running" | "passed" | "failed" | "none";
-export interface CiEntry { ws: string; issue: string; repo: string; branch: string; pr?: number; sha?: string; state: CiState; bot?: { login: string; sha: string; at: string }; notified?: string; notifiedBot?: string; at: number }
+export interface CiEntry { ws: string; issue: string; repo: string; branch: string; pr?: number; sha?: string; state: CiState; bot?: { login: string; sha: string; at: string }; notified?: string; notifiedBot?: string;
+  /** A per-entry transition counter, incremented with every news item persisted to the durable inbox (src/inbox.ts's
+   *  `ciEventId`), so a repeated transition on the same commit still gets a fresh event id each time. */
+  seq?: number; at: number }
+
+/** The durable inbox's event line for a CI transition (both `failed` and the new `passed`). */
+const ciLine = (issue: string, repo: string, state: CiState, sha: string): string => `[ORQ CI] ${issue} ${repo} ${state} (${sha.slice(0, 7)})`;
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const output = (cwd: string, ...args: string[]) => { const r = git(cwd, ...args); return r.status === 0 ? r.stdout.trim() : undefined; };
@@ -54,17 +61,24 @@ export function collectedAt(ws: string): number | undefined {
   catch { return undefined; }
 }
 
-/** Issues with matching worktree branches, resolving a live current or last owner only for those issues. */
-export function claimedIssues(ws: string, worktrees = listWorktrees(ws), pattern?: string): { id: string; owner: string; kind: string }[] {
-  const O = join(ws, ".orquestra"), out: { id: string; owner: string; kind: string }[] = [];
+/** Issues with matching worktree branches, resolving a live current or last owner only for those issues.
+ *  `recordedOwner` is that same current-else-last identity but EVEN IF it isn't alive right now — liveness only
+ *  decides the transport (`owner`/`kind`, used for herdr-notify vs. a plain fallback); an inbox event (src/inbox.ts)
+ *  must still be addressed to it, so an offline conductor can find it later with `orq inbox`. No recorded owner at
+ *  all (never claimed) → `recordedOwner` is also "". */
+export function claimedIssues(ws: string, worktrees = listWorktrees(ws), pattern?: string): { id: string; owner: string; kind: string; recordedOwner: string }[] {
+  const O = join(ws, ".orquestra"), out: { id: string; owner: string; kind: string; recordedOwner: string }[] = [];
   for (const d of existsSync(O) ? readdirSync(O, { withFileTypes: true }).filter((x) => x.isDirectory() && !x.name.startsWith(".")).map((x) => x.name) : []) {
     if (!issueBranches(ws, d, worktrees, pattern).length) continue;
     const f = join(O, d, "owner");
     const t = existsSync(f) ? readFileSync(f, "utf8").trim() : "";
     const currentAlive = !!t && aliveOwner(t), lastFile = join(O, d, "last-owner");
-    const last = !currentAlive && existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
+    const lastRaw = existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
+    const last = !currentAlive ? lastRaw : "";
     const chosen = currentAlive ? t : last && aliveOwner(last) ? last : "";
-    out.push({ id: d, owner: /pane=(\S+)/.exec(chosen)?.[1] ?? "", kind: /kind=(\S+)/.exec(chosen)?.[1] ?? "herdr" });
+    const recorded = t || lastRaw;
+    out.push({ id: d, owner: /pane=(\S+)/.exec(chosen)?.[1] ?? "", kind: /kind=(\S+)/.exec(chosen)?.[1] ?? "herdr",
+      recordedOwner: /pane=(\S+)/.exec(recorded)?.[1] ?? "" });
   }
   return out;
 }
@@ -183,51 +197,73 @@ function notifyDesktop(issue: string, repo: string, state: CiState): void {
  * lock is released, so they never hold up another collector's read-modify-write.
  * A non-herdr owner has no pane herdr-notify can reach, so the line goes through `hooks.notice`
  * (console.log by default) instead. `hooks` also lets tests swap in no-op notifiers.
+ * Every transition treated as news (passed included) is also persisted to the durable inbox (src/inbox.ts),
+ * inside the same lock and before `saveCache` writes the `notified`/`seq` marks: a crash between the two repeats
+ * a no-op write and never loses the event. If persisting throws, the mark is left as it was, so the next
+ * collection retries it; the transport notification below still fires either way.
  */
-export function collectCi(ws: string, hooks: { desktop?: typeof notifyDesktop; owner?: typeof notify; notice?: (line: string) => void } = {}): CiEntry[] {
+export function collectCi(ws: string, hooks: { desktop?: typeof notifyDesktop; owner?: (pane: string, line: string, inboxId?: string) => void; notice?: (line: string) => void } = {}): CiEntry[] {
   // Detached: collectCi() must never block on a conductor stuck in a dialog (herdr-notify waits up to 30 min).
-  const desktop = hooks.desktop ?? notifyDesktop, toOwner = hooks.owner ?? ((pane: string, line: string) => notify(pane, line)),
+  const desktop = hooks.desktop ?? notifyDesktop,
+    toOwner = hooks.owner ?? ((pane: string, line: string, inboxId?: string) => notify(pane, line, undefined, inboxId)),
     notice = hooks.notice ?? ((l: string) => console.log(l));
   const now = Date.now(), worktrees = listWorktrees(ws), pattern = issuePattern(ws);
-  const found = claimedIssues(ws, worktrees, pattern).flatMap(({ id, owner, kind }) =>
-    issueBranches(ws, id, worktrees, pattern).map(({ repo, branch }) => ({ id, owner, kind, repo, branch, ...prStatus(join(ws, repo), branch) }))
+  const found = claimedIssues(ws, worktrees, pattern).flatMap(({ id, owner, kind, recordedOwner }) =>
+    issueBranches(ws, id, worktrees, pattern).map(({ repo, branch }) => ({ id, owner, kind, recordedOwner, repo, branch, ...prStatus(join(ws, repo), branch) }))
       .filter((entry) => entry.pr !== undefined));
 
-  const toNotify: { owner: string; kind: string; id: string; repo: string; state: CiState; sha: string; bot?: NonNullable<CiEntry["bot"]> }[] = [];
+  const toNotify: { owner: string; kind: string; id: string; repo: string; state: CiState; sha: string; bot?: NonNullable<CiEntry["bot"]>; eventId?: string }[] = [];
   const mine: CiEntry[] = withCacheLock(() => {
     const cache = loadCache(), mine: CiEntry[] = [];
-    for (const { id, owner, kind, repo, branch, pr, sha, state, bot } of found) {
+    for (const { id, owner, kind, recordedOwner, repo, branch, pr, sha, state, bot } of found) {
       const prev = cache.find((e) => e.ws === ws && e.issue === id && e.repo === repo && e.branch === branch);
-      let notified = prev?.notified;
+      let notified = prev?.notified, notifiedBot = prev?.notifiedBot, seq = prev?.seq ?? 0;
       const mark = sha ? `${state}:${sha}` : undefined;
-      if (prev && (state === "passed" || state === "failed") && mark && notified !== mark) {
-        toNotify.push({ owner, kind, id, repo, state, sha: sha! });
-        notified = mark;
+      if (prev && (state === "passed" || state === "failed") && mark && notified !== mark && sha) {
+        const nextSeq = seq + 1, line = ciLine(id, repo, state, sha);
+        let eid: string | undefined;
+        try {
+          // Addressed to the recorded owner even if it's not alive right now (claimedIssues()'s `recordedOwner`):
+          // an offline conductor must still find this with `orq inbox` when it comes back.
+          eid = persistCiEvent({ kind: "ci", owner: recordedOwner, ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), sha,
+            status: state, title: `${id} ${repo}`, loud: state === "failed", line, seq: nextSeq }).id;
+          seq = nextSeq; notified = mark;
+        } catch (e) { console.error(`orq: could not persist the CI inbox event for ${id} ${repo}: ${(e as Error).message}`); }
+        toNotify.push({ owner, kind, id, repo, state, sha, eventId: eid });
       }
       if (!prev && mark) notified = mark; // first sighting: known, not news
       const botMark = bot && sha === bot.sha ? `${bot.login}:${sha}` : undefined;
-      let notifiedBot = prev?.notifiedBot;
-      if (prev && bot && botMark && notifiedBot !== botMark) { toNotify.push({ owner, kind, id, repo, state, sha: bot.sha, bot }); notifiedBot = botMark; }
+      if (prev && bot && botMark && notifiedBot !== botMark) {
+        const nextSeq = seq + 1, line = `[ORQ CI] ${id} ${repo} review by ${bot.login} (${bot.sha.slice(0, 7)})`;
+        let eid: string | undefined;
+        try {
+          eid = persistCiEvent({ kind: "review", owner: recordedOwner, ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), sha: bot.sha,
+            status: bot.login, title: `${id} ${repo}`, loud: false, line, seq: nextSeq }).id;
+          seq = nextSeq; notifiedBot = botMark;
+        } catch (e) { console.error(`orq: could not persist the review inbox event for ${id} ${repo}: ${(e as Error).message}`); }
+        toNotify.push({ owner, kind, id, repo, state, sha: bot.sha, bot, eventId: eid });
+      }
       if (!prev && botMark) notifiedBot = botMark;
-      mine.push({ ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), ...(sha ? { sha } : {}), ...(bot ? { bot } : {}), state, ...(notified ? { notified } : {}), ...(notifiedBot ? { notifiedBot } : {}), at: now });
+      mine.push({ ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), ...(sha ? { sha } : {}), ...(bot ? { bot } : {}), state,
+        ...(notified ? { notified } : {}), ...(notifiedBot ? { notifiedBot } : {}), ...(seq ? { seq } : {}), at: now });
     }
     saveCache([...cache.filter((e) => e.ws !== ws), ...mine]);
     return mine;
   });
 
-  for (const { owner, kind, id, repo, state, sha, bot } of toNotify) {
+  for (const { owner, kind, id, repo, state, sha, bot, eventId } of toNotify) {
     if (bot) {
       if (owner) {
         const line = `[ORQ CI] ${id} ${repo} review by ${bot.login} (${sha.slice(0, 7)})`;
-        if (kind === "herdr") toOwner(owner, line); else notice(line);
+        if (kind === "herdr") toOwner(owner, line, eventId); else notice(line);
       }
       continue;
     }
     // A failure the owner is told about already pops up (src/notice.ts signals it loudly): no second popup.
     if (!(state === "failed" && owner && kind === "herdr")) desktop(id, repo, state);
     if (state === "failed" && owner) {
-      const line = `[ORQ CI] ${id} ${repo} failed (${sha.slice(0, 7)})`;
-      if (kind === "herdr") toOwner(owner, line); else notice(line);
+      const line = ciLine(id, repo, state, sha);
+      if (kind === "herdr") toOwner(owner, line, eventId); else notice(line);
     }
   }
   markCollected(ws, now);

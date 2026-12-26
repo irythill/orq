@@ -2,13 +2,17 @@
  * orq inbox — reads and acknowledges the durable conductor inbox (src/inbox.ts): the replay path for a conductor
  * that only has `ORQ_CONDUCTOR_ID` set (no herdr pane to be typed into), and a restart's catch-up.
  */
-import { resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { collectedAt } from "../ci.js";
+import { getPath, loadConfig } from "../config.js";
 import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, readEvent, setState } from "../inbox.js";
+import { QTTL, startCollectCi } from "./board.js";
 import { conductorIdentity } from "./claim.js";
 
 export const USAGE = `orq inbox [--json] [--peek] [--issue <ID>] [-w <workspace>]   the caller's events not yet acked, oldest first (marks them consumed; --peek doesn't)
 orq inbox --wait [--timeout <s>] [--peek] [--issue <ID>] [-w <workspace>] [--json]   block for the next unconsumed event (exit 124 = timeout, as orq wait)
-orq inbox ack <id>... | --issue <ID> [-w <workspace>] | --all   acknowledge events (an id acks the caller's event even if not yet consumed; --issue/--all only touch CONSUMED ones)`;
+orq inbox ack <id>... | --issue <ID> [-w <workspace>] | --all   acknowledge events (an id acks the caller's event even if not yet consumed; --issue/--all only touch CONSUMED or DELIVERED ones)`;
 
 type Listed = Event & { state: "pending" | "delivered" | "consumed" | "acked" };
 
@@ -36,7 +40,9 @@ async function ack(argv: string[]): Promise<number> {
   const ids: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a === "--issue") issue = argv[++i]; else if (a === "--all") all = true; else if (a === "-w") ws = resolve(argv[++i]);
+    if (a === "--issue") { if (++i >= argv.length) { console.error(USAGE); return 2; } issue = argv[i]; }
+    else if (a === "--all") all = true;
+    else if (a === "-w") { if (++i >= argv.length) { console.error(USAGE); return 2; } ws = resolve(argv[i]); }
     else if (!a.startsWith("-")) ids.push(a); else { console.error(USAGE); return 2; }
   }
   if (!ids.length && issue === undefined && !all) { console.error(USAGE); return 2; }
@@ -52,10 +58,20 @@ async function ack(argv: string[]): Promise<number> {
     console.log(`acked: ${ids.join(" ")}`);
     return 0;
   }
-  const evs = matching(me, issue, ws).filter((e) => hasState(e.id, "consumed") && !hasState(e.id, "acked"));
+  // CONSUMED (a reader printed it) or DELIVERED (herdr typed it into the pane, handed over without ever going
+  // through a reader): never a merely pending event. Matches ackIssue's implicit ack (src/inbox.ts).
+  const evs = matching(me, issue, ws).filter((e) => (hasState(e.id, "consumed") || hasState(e.id, "delivered")) && !hasState(e.id, "acked"));
   for (const e of evs) setState(e.id, "acked");
   console.log(`acked ${evs.length} event(s)`);
   return 0;
+}
+
+/** `-w`, else the configured workspace, else the cwd — only when it actually has `.orquestra/` (the same scope
+ *  `orq board` uses for CI collection). Undefined when none of those qualifies: `orq inbox --wait` then starts no
+ *  collector, and the wait loop itself still never calls `gh`. */
+function ciWorkspace(ws: string | undefined): string | undefined {
+  const w = ws ?? resolve((getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd());
+  return existsSync(join(w, ".orquestra")) ? w : undefined;
 }
 
 export async function inbox(argv: string[]): Promise<number> {
@@ -64,8 +80,9 @@ export async function inbox(argv: string[]): Promise<number> {
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--json") json = true; else if (a === "--peek") peek = true; else if (a === "--wait") wait = true;
-    else if (a === "--timeout") timeout = Number(argv[++i]); else if (a === "--issue") issue = argv[++i];
-    else if (a === "-w") ws = resolve(argv[++i]);
+    else if (a === "--timeout") { if (++i >= argv.length) { console.error(USAGE); return 2; } timeout = Number(argv[i]); }
+    else if (a === "--issue") { if (++i >= argv.length) { console.error(USAGE); return 2; } issue = argv[i]; }
+    else if (a === "-w") { if (++i >= argv.length) { console.error(USAGE); return 2; } ws = resolve(argv[i]); }
     else { console.error(USAGE); return 2; }
   }
   if (Number.isNaN(timeout)) { console.error(USAGE); return 2; }
@@ -80,6 +97,10 @@ export async function inbox(argv: string[]): Promise<number> {
     if (!peek) for (const e of evs) setState(e.id, "consumed");
     return 0;
   }
+  // CI without a board: a stale workspace starts the same detached collector `orq board` uses (shared code, same
+  // TTL and duplicate-collector guard). This call never blocks on `gh` itself; it only maybe starts a process that does.
+  const ciWs = ciWorkspace(ws);
+  if (ciWs) { const at = collectedAt(ciWs); if (at === undefined || Date.now() - at > QTTL) startCollectCi([ciWs]); }
   const end = timeout > 0 ? Date.now() + timeout * 1000 : Infinity;
   for (;;) {
     const evs = mine(true);

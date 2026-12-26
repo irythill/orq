@@ -49,31 +49,44 @@ that missed it (restarted, was busy elsewhere), can still read it with `orq inbo
 ### The durable inbox
 
 Every terminal outcome of `orq agent`/`orq verify`/`orq baseline` (ok, fail, killed, a guard stop, not-started, a
-tentative `unconfirmed`, or a runner that died without writing `.done`) is persisted under
-`<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched
+tentative `unconfirmed`, or a runner that died without writing `.done`; kind `done`), and every CI transition
+(`passed`/`failed`) and new bot review on a claimed issue's PR that `orq ci`/the board's collector treats as news
+(kinds `ci`/`review`), is persisted under `<state>/inbox/` as an immutable event addressed to the identity recorded
+when the run was launched or, for CI/review, the issue's recorded owner, even if not alive right now
 (`ORQ_CONDUCTOR_ID`, a herdr pane id, or `<user>@<host>`) — independent of herdr, and still there after a restart.
 Events move through three states, each its own marker file next to the event, never rewriting it: `delivered` (the
 transport, herdr, accepted the line), `consumed` (a reader printed it — `orq wait` or `orq inbox`), `acked` (the
 conductor acted on it). A failed delivery never blocks the others, and writing the same event twice (a retried
 write) is a no-op; delivery is at-least-once, so two readers racing may both print the same event — they are
-expected to deduplicate by its `id`.
+expected to deduplicate by its `id`. A CI/review event's own id folds in a per-entry transition counter, so a
+repeated transition on the same commit (failed → passed → failed again, a re-run) still gets a fresh event each
+time, while a retried or concurrent collection of the very same transition reuses the one already on disk.
 
 - `orq inbox` lists the caller's events not yet acked, oldest first, and marks them consumed — the replay after a
   restart: whatever is still unacked comes back. `--peek` lists without marking. `--issue <ID>` narrows to one issue
   across every workspace; add `-w <workspace>` to pin one, for the rare case where two workspaces share an issue ID.
 - `orq inbox --wait [--timeout <s>]` returns at once if there is a never-consumed event, else blocks (polling about
-  once a second) until one arrives; exit 124 on timeout, like `orq wait`.
-- `orq inbox ack <id>...` (or `--issue <ID> [-w <workspace>]` / `--all`, touching only CONSUMED events — something
-  never read stays unacked) marks events acted on; an id acks the caller's own event even if it's not yet consumed.
-  Starting `orq agent`/`orq verify` on an issue again, and `orq claim -r`, do this implicitly for that issue's
-  already-consumed events in their own workspace (never its unconsumed ones). `orq claim -r --any` (releasing
-  someone else's claim) acks none of them — the caller never read those events.
+  once a second) until one arrives; exit 124 on timeout, like `orq wait`. With no board running, a stale target
+  workspace (`-w`, else the configured one, else the cwd, only if it has `.orquestra/`) starts the same detached CI
+  collector `orq board` uses; the wait loop itself never calls `gh`, so with no `gh` it simply never sees a CI event.
+- `orq inbox ack <id>...` (or `--issue <ID> [-w <workspace>]` / `--all`, touching CONSUMED or DELIVERED events —
+  DELIVERED because a herdr conductor, whose CI/review/done lines are typed straight into its pane, never calls
+  `orq inbox`/`orq wait` to consume anything; a merely pending event stays) marks events acted on; an id acks the
+  caller's own event even if it's not yet consumed. Starting `orq agent`/`orq verify` on an issue again, and
+  `orq claim -r`, do this implicitly for that issue's already-consumed-or-delivered events in their own workspace
+  (never its merely pending ones). `orq claim -r --any` (releasing someone else's claim) acks none of them — the
+  caller never read those events.
 - `--json` prints the event objects (`id`, `at`, `kind`, `owner`, `ws`, `issue`, `title`, `status`, `loud`, `line`,
-  `prefix`, `answer`, plus the computed `state`) as one array, nothing else on stdout.
+  plus `prefix`/`answer` for `done` events or `repo`/`branch`/`pr`/`sha` for `ci`/`review` ones, and the computed
+  `state`) as one array, nothing else on stdout.
 
 The issue's current claim owner (if any) always receives its pending events, and `orq handoff` redirects follow
 through too: a claim takeover (`orq claim -f`) or a handoff retargets pending events to the new owner at once: the
 previous owner stops seeing them, the new one does.
+
+`orq gc` removes acked or superseded inbox events past [`gc.retention_days`](configuration.md); `orq board` shows a
+compact INBOX section (pending/delivered/consumed per owner, newest failure) when any are unacked, and `orq notice`
+adds one summary line of them by state.
 
 ## Opening the conductor
 
