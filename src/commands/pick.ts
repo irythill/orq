@@ -87,6 +87,12 @@ function explainCandidates(res: ReturnType<typeof choose>): void {
   for (const n of res.notes) console.error(`  ${"out"}: ${n}`);
 }
 
+/** Counts a pick in the rotation history that later picks read. */
+export function recordPick(role: string, level: string, agent: string, model: string): void {
+  mkdirSync(stateDir(), { recursive: true });
+  appendFileSync(join(stateDir(), "picks.jsonl"), JSON.stringify({ t: Math.floor(Date.now() / 1000), role, level, agent, model }) + "\n");
+}
+
 export async function pick(argv: string[]): Promise<number> {
   const role = argv[0] as PickRole;
   if (!PICK_ROLES.includes(role)) { console.error(USAGE); return 2; }
@@ -192,9 +198,7 @@ export async function pick(argv: string[]): Promise<number> {
   // Review retries use the original pick inputs. Other roles carry the level as job metadata only.
   const ctx = role === "review" ? ctxForReview(implAgent, implVendor, level, net) : "";
   if (record) {
-    mkdirSync(stateDir(), { recursive: true });
-    appendFileSync(picksF, JSON.stringify({ t: Math.floor(Date.now() / 1000), role, level, agent: res.best.agent,
-      model: res.best.model }) + "\n");
+    recordPick(role, level, res.best.agent, res.best.model);
   }
   let secondArgs: string | undefined;
   if (role === "review") {

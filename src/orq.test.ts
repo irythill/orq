@@ -27,7 +27,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -121,7 +121,20 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   try {
     const page = await fetch(base);
     assert.equal(page.status, 200);
-    assert.match(await page.text(), /id="scoreboard"/);
+    const html = await page.text();
+    assert.match(html, /id="scoreboard"/);
+    assert.match(html, /r\.status===404/);
+    assert.match(html, /This agent is no longer available/);
+    assert.match(html, /retry=false;return/);
+    assert.match(html, /setInterval\(tickAgents,1000\)/);
+    assert.match(html, /Agent belongs to a workspace outside this dash/);
+    assert.match(html, /Array\.isArray\(s\.workspaces\)&&s\.workspaces\.includes\(a\.workspace\)/);
+    assert.match(html, /dialog\[open\]/);
+    const focusRestore = html.slice(html.indexOf("if(focusedUnit){"), html.indexOf("\n", html.indexOf("if(focusedUnit){")));
+    assert.match(focusRestore, /if\(button\)button\.focus\(\)/);
+    assert.doesNotMatch(focusRestore, /openTail/, "restoring focus must not reopen a closed panel");
+    assert.match(html, /addEventListener\('mousedown',event=>\{if\(event\.button===0&&!tail\.disabled\)\{event\.preventDefault\(\);openTail\(a\)\}\}\)/);
+    assert.match(html, /panel\.focus\(\)/);
     const response = await fetch(`${base}/api/board`);
     assert.equal(response.status, 200);
     const json = await response.json() as { queue: { waiters: unknown[] }; agents: { agent: string; display: string }[]; scoreboard: { role: string; agent: string; display: string }[]; marker: string };
@@ -138,6 +151,65 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.equal(await withHost(`localhost:${address.port + 1}`), 403);
     assert.equal(await withHost(`localhost:${address.port}`), 200);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash agent tails use recorded run artifacts, bound logs, scrub output and stay available read-only", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-tail-")), oldState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = root;
+  const workspace = join(root, "workspace"), artifactDir = join(workspace, ".orquestra", "ABC-123");
+  mkdirSync(artifactDir, { recursive: true });
+  const prefix = join(artifactDir, "impl"), agentsDir = join(root, "orq", "agents"); mkdirSync(agentsDir, { recursive: true });
+  const state = (unit: string, runPrefix: string, at = "2026-01-01T00:00:00.000Z") => writeFileSync(join(agentsDir, `${unit}.json`), JSON.stringify({ pid: process.pid, prefix: runPrefix, title: "Builder", agent: "codex", at }));
+  const job = (runPrefix: string, unit: string, format: string, tui = false) => writeFileSync(`${runPrefix}.job.json`, JSON.stringify({ prefix: runPrefix, unit, format, tui }));
+  const live = (unit: string, issue: string, stateName: "running" | "idle" | "ok" = "running", agentWorkspace = workspace) => ({ unit, title: "Build", agent: "codex", workspace: agentWorkspace, pid: process.pid, issue, label: issue, state: stateName, secs: 1, age: 1 });
+  const board = { at: new Date().toISOString(), workspaces: [workspace], queue: { holders: [], waiters: [] }, agents: [live("headless", "ABC-123"), live("screen", "ABC-123"), live("closed", "ABC-123"), live("ended", "ABC-123", "ok"), live("reused", "ABC-123")], conductors: [], plans: [], fronts: [], quota: { lines: [] }, ci: { entries: [] }, scoreboard: [] } as unknown as Snapshot;
+  state("headless", prefix); job(prefix, "headless", "claude");
+  writeFileSync(`${prefix}.log`, `${JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "visible token=hidden-value" }] } })}\n${JSON.stringify({ type: "user", message: { content: [{ type: "text", text: "must not render" }] } })}\n`);
+  const bigPrefix = join(artifactDir, "large"); state("large", bigPrefix); job(bigPrefix, "large", "text"); writeFileSync(`${bigPrefix}.log`, Array.from({ length: 400 }, (_, i) => `line-${i}: ${"x".repeat(800)}`).join("\n") + "\nlast line\n");
+  const missingPrefix = join(artifactDir, "missing"); state("missing", missingPrefix); job(missingPrefix, "missing", "text");
+  board.agents.push(live("large", "ABC-123"), live("missing", "ABC-123"));
+  const screenPrefix = join(artifactDir, "screen"); state("screen", screenPrefix); job(screenPrefix, "screen", "text", true); writeFileSync(`${screenPrefix}.pane`, "pane-1\n");
+  const closedPrefix = join(artifactDir, "closed"); state("closed", closedPrefix); job(closedPrefix, "closed", "text", true); writeFileSync(`${closedPrefix}.pane`, "pane-closed\n");
+  const endedPrefix = join(artifactDir, "ended"); state("ended", endedPrefix); job(endedPrefix, "ended", "text", true); writeFileSync(`${endedPrefix}.pane`, "pane-reused\n"); writeFileSync(`${endedPrefix}.out.md`, "final answer\n");
+  const reusedPrefix = join(artifactDir, "reused"); state("reused", reusedPrefix, "2026-01-01T00:00:00.000Z"); job(reusedPrefix, "reused", "text"); writeFileSync(`${reusedPrefix}.log`, "stale output\n"); state("newer", reusedPrefix, "2026-01-02T00:00:00.000Z");
+  let paneReads = 0;
+  const server = createDashServer({ readOnly: true, workspaces: [workspace], getBoard: async () => board, readTailPane: (pane) => { paneReads++; return pane === "pane-1" ? "screen output\n" : undefined; } });
+  try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const tail = async (unit: string): Promise<Record<string, unknown>> => { const response = await fetch(`${base}/api/agents/${encodeURIComponent(unit)}/tail`); return { status: response.status, ...(response.status === 200 ? await response.json() as Record<string, unknown> : {}) }; };
+  try {
+    const formatted = await tail("headless"); assert.equal(formatted.state, "running"); assert.equal(formatted.source, "log"); assert.match(String(formatted.text), /visible token=\[redacted\]/); assert.doesNotMatch(String(formatted.text), /must not render|hidden-value|\{"type"/);
+    const large = await tail("large"); assert.equal(large.truncated, true); assert.ok(String(large.text).length <= 256 * 1024); assert.match(String(large.text), /last line/);
+    const screen = await tail("screen"); assert.equal(screen.source, "screen"); assert.equal(screen.text, "screen output\n");
+    const closed = await tail("closed"); assert.match(String(closed.notice), /closed or unavailable/);
+    const beforeEnded = paneReads, ended = await tail("ended"); assert.equal(ended.source, "answer"); assert.equal(ended.text, "final answer\n"); assert.equal(paneReads, beforeEnded, "ended unit must not read its pane");
+    assert.match(String((await tail("missing")).notice), /Log file is missing/);
+    assert.match(String((await tail("reused")).notice), /prefix has been reused/);
+    assert.equal((await tail("absent")).status, 404);
+    const crossSite = await fetch(`${base}/api/agents/headless/tail`, { headers: { "Sec-Fetch-Site": "cross-site" } }); assert.equal(crossSite.status, 403); await crossSite.text();
+    board.agents.push({ ...live("foreign", "ABC-123"), workspace: join(root, "outside") });
+    assert.equal((await tail("foreign")).status, 404);
+    const laterWorkspace = join(root, "later-workspace"), laterPrefix = join(laterWorkspace, ".orquestra", "ABC-123", "impl");
+    mkdirSync(dirname(laterPrefix), { recursive: true }); state("later", laterPrefix); job(laterPrefix, "later", "text"); writeFileSync(`${laterPrefix}.log`, "later workspace output\n");
+    board.workspaces.push(laterWorkspace); board.agents.push(live("later", "ABC-123", "running", laterWorkspace));
+    assert.equal((await tail("later")).status, 200, "snapshot workspace scope is authoritative even when startup workspaces are narrower");
+    const noWorkspace = { ...live("no-workspace", "ABC-123"), workspace: undefined }; board.agents.push(noWorkspace);
+    assert.equal((await tail("no-workspace")).status, 404);
+    board.workspaces = [];
+    assert.equal((await tail("later")).status, 404, "an empty snapshot workspace scope denies an otherwise cached tail");
+  } finally {
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("dash tail cache eviction drops every reply at or beyond the one-second window", () => {
+  const tails = new Map([["fresh", { at: 1001, value: "fresh" }], ["expired", { at: 1000, value: "expired" }], ["old", { at: 1, value: "old" }]]);
+  evictExpiredTailCache(tails, 2000);
+  assert.deepEqual([...tails.keys()], ["fresh"]);
 });
 
 test("dash action API requires its token, accepted Host and same-origin JSON", async (t) => {
@@ -288,6 +360,165 @@ test("dash actions switch agents, block accounts and release another conductor's
   } finally {
     await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
   }
+});
+
+test("dash front actions preview and dispatch recorded argv, and validate follow-up prompts", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-front-actions-")), workspace = join(root, "workspace");
+  const id = "ABC-237", wt = join(root, "worktree"), dir = join(workspace, ".orquestra", id), token = "front-action-token";
+  mkdirSync(dir, { recursive: true });
+  // Same shape as real records: no base in the agents' jobs, and the first Codex session only in <prefix>.id.
+  mkdirSync(join(workspace, "api", ".git", "worktrees", "wt"), { recursive: true });
+  mkdirSync(join(workspace, "api", ".git", "refs", "remotes", "origin"), { recursive: true });
+  writeFileSync(join(workspace, "api", ".git", "refs", "remotes", "origin", "HEAD"), "ref: refs/remotes/origin/main\n");
+  mkdirSync(wt);
+  writeFileSync(join(wt, ".git"), `gitdir: ${join(workspace, "api", ".git", "worktrees", "wt")}\n`);
+  const impl = { repo: wt, dir: wt, agent: "builder", model: "model-a", effort: "low", account: "acct-a", prefix: join(dir, "impl-api"), ro: false, role: "impl" };
+  const reviewPrompt = join(dir, "review-api.md");
+  writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify(impl));
+  writeFileSync(join(dir, "impl-api.id"), "session-a\n");
+  writeFileSync(join(dir, "impl-api.md"), "Build it.\n");
+  writeFileSync(join(dir, "review-api.job.json"), JSON.stringify({ repo: wt, dir: wt, agent: "reviewer-a", ro: true, role: "review", prompt: join(dir, "review-api.prompt.md") }));
+  writeFileSync(join(dir, "review-api.prompt.md"), "Review the front.\n--- review-api.diff ---\nold diff\n");
+  writeFileSync(reviewPrompt, "Review the front.\n");
+  const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }], retentionHours: 24 };
+  const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
+  const launches: { args: string[]; cwd?: string }[] = [], picks: string[][] = [], recorded: unknown[][] = [];
+  const children: { child: ReturnType<typeof spawn>; closed: Promise<unknown> }[] = [];
+  let refuseResume = false;
+  const server = createDashServer({ token, getBoard: async () => board, getIssues: async () => issues,
+    pickReview: (args) => { picks.push(args); return { code: 0, output: "-a reviewer-b -m model-b -e medium --level heavy" }; },
+    recordPick: (...args) => { recorded.push(args); },
+    spawnAction: (args, cwd, logFd) => {
+      launches.push({ args, cwd });
+      let script: string, scriptArgs: string[] = [];
+      if (args[0] === "verify") script = "setInterval(() => {}, 1000)";
+      else if (args.includes("--role")) {
+        script = `
+          const fs = require("node:fs");
+          fs.writeFileSync(process.argv[1], "{}");
+          let tick = 0;
+          const log = setInterval(() => {
+            fs.writeSync(1, "stdout " + ++tick + "\\n");
+            fs.writeSync(2, "stderr " + tick + "\\n");
+            if (tick === 10) clearInterval(log);
+          }, 100);
+        `;
+        scriptArgs = [`${args[args.indexOf("-o") + 1]}.job.json`];
+      } else if (refuseResume) {
+        script = 'setTimeout(() => { console.log("x".repeat(5000)); console.error("  round limit reached api_key=private  "); process.exitCode = 4 }, 200)';
+      }
+      else script = 'console.log("  follow-up accepted  ")';
+      const child = spawn(process.execPath, ["-e", script, ...scriptArgs], { cwd, stdio: ["ignore", logFd, logFd] });
+      children.push({ child, closed: new Promise((done) => child.once("close", done)) });
+      return child;
+    } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    const post = (body: Record<string, unknown>, headers: Record<string, string> = {}) => new Promise<{ status: number; data: Record<string, unknown> }>((resolvePost, reject) => {
+      const host = `127.0.0.1:${address.port}`;
+      const req = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action",
+        headers: { host, origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, "sec-fetch-site": "same-origin", ...headers } }, (res) => {
+        let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", reject);
+        res.on("end", () => resolvePost({ status: res.statusCode ?? 0, data: JSON.parse(text) }));
+      });
+      req.on("error", reject); req.end(JSON.stringify(body));
+    });
+    const listed = await (await fetch(`http://127.0.0.1:${address.port}/api/issues`)).json() as { issues: { id: string; fronts: { actionUnavailable: unknown }[] }[]; retentionHours: number };
+    assert.equal(listed.retentionHours, 24, "the payload keeps its wrapper");
+    assert.equal(listed.issues[0].id, id);
+    assert.deepEqual(listed.issues[0].fronts[0].actionUnavailable, { verify: "", repick: "", resume: "" });
+    const target = { id, workspace, front: wt };
+    const verifyPreview = await post({ action: "verify", ...target, preview: true });
+    assert.equal(verifyPreview.status, 200);
+    assert.equal(verifyPreview.data.command, `orq verify -w ${JSON.stringify(workspace)} -r "api" -d ${JSON.stringify(wt)} -b "main" -o ${JSON.stringify(join(dir, "verify-api"))}`);
+    const verify = await post({ action: "verify", ...target, confirm: true });
+    assert.equal(verify.status, 200); assert.equal(verify.data.pid, children[0].child.pid);
+    assert.equal(verify.data.started, "timeout");
+    assert.equal(children[0].child.exitCode, null, "the launcher can outlive the startup window");
+    assert.deepEqual(launches.at(-1)?.args, ["verify", "-w", workspace, "-r", "api", "-d", wt, "-b", "main", "-o", join(dir, "verify-api")]);
+
+    const repickPreview = await post({ action: "review.repick", ...target, preview: true });
+    assert.equal(repickPreview.status, 200); assert.match(String(repickPreview.data.command), /--exclude-agent "reviewer-a"/);
+    assert.deepEqual(recorded, [], "a preview the user may cancel does not count in the rotation");
+    const repicked = await post({ action: "review.repick", ...target, confirm: true });
+    assert.equal(repicked.status, 200); assert.equal(repicked.data.pid, children[1].child.pid);
+    assert.equal(repicked.data.started, "artifact");
+    assert.equal(children[1].child.exitCode, null, "the artifact resolves the request while the launcher is still writing");
+    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "reviewer-b", "-m", "model-b", "-e", "medium", "--level", "heavy", "-t", `${id} review api`, "-d", wt,
+      "-o", join(dir, "review-api-1"), "-b", "main", "-r", "--role", "review", "-i", join(dir, "impl-api.md"), "--", reviewPrompt]);
+    assert.equal(readFileSync(join(dir, "review-api-1.pick"), "utf8"), "-a reviewer-b -m model-b -e medium --level heavy\n");
+    assert.deepEqual(picks[0], ["pick", "review", "--impl-agent", "builder", "--exclude-agent", "reviewer-a", "-w", workspace, "-d", wt, "--base", "main", "--no-record"]);
+    assert.deepEqual(recorded, [["review", "heavy", "reviewer-b", "model-b"]]);
+    await children[1].closed;
+    assert.equal(children[1].child.exitCode, 0);
+    const reviewerLog = readdirSync(dir).find((file) => /^review-api-1\.dash-.+\.log$/.test(file));
+    assert.ok(reviewerLog);
+    assert.match(readFileSync(join(dir, reviewerLog), "utf8"), /stdout 10\r?\nstderr 10\r?\n$/);
+
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "  ", preview: true })).status, 400);
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: "x".repeat(8193), preview: true })).status, 400);
+    const followup = "Please address the remaining finding.\n";
+    const resumePreview = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, preview: true });
+    assert.equal(resumePreview.status, 200); assert.equal(resumePreview.data.followupFile, "fix-1.md");
+    assert.equal(existsSync(join(dir, "fix-1.md")), false);
+    const resumed = await post({ action: "agent.resume", ...target, reason: "verify", prompt: followup, confirm: true });
+    assert.equal(resumed.status, 200); assert.equal(resumed.data.output, "follow-up accepted");
+    assert.deepEqual(launches.at(-1)?.args, ["agent", "-a", "builder", "-t", `${id} fix1 api`, "-d", wt, "-o", impl.prefix, "-R", "session-a",
+      "--reason", "verify", "-m", "model-a", "-e", "low", "-c", "acct-a", "--", join(dir, "fix-1.md")]);
+    assert.equal(readFileSync(join(dir, "fix-1.md"), "utf8"), followup);
+    refuseResume = true;
+    assert.equal((await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, preview: true })).status, 200);
+    const refused = await post({ action: "agent.resume", ...target, reason: "review", prompt: followup, confirm: true });
+    assert.equal(refused.status, 409); assert.equal(refused.data.ok, false);
+    assert.equal(refused.data.error, "round limit reached api_key=[redacted]");
+    assert.equal(refused.data.pid, undefined);
+    assert.equal(existsSync(join(dir, "fix-2.md")), false, "a refused follow-up leaves no round behind");
+    assert.equal((await post({ action: "verify", ...target, confirm: true })).status, 400, "confirmation without preview is refused");
+    assert.equal((await post({ action: "verify", ...target, preview: true }, { "x-orq-token": "bad" })).status, 403, "work actions retain the token guard");
+    writeFileSync(join(dir, "verify-api.job.json"), JSON.stringify({ cmd: "verify", repo: "api", wt, base: "dev" }));
+    const fromVerify = await post({ action: "verify", ...target, preview: true });
+    assert.match(String(fromVerify.data.command), /-b "dev"/, "the last verify's base wins over origin/HEAD");
+    writeFileSync(join(dir, "verify-api.pid"), String(process.pid));
+    const running = await post({ action: "verify", ...target, preview: true });
+    assert.equal(running.status, 400); assert.match(String(running.data.error), /already running/);
+    rmSync(join(dir, "verify-api.job.json")); rmSync(join(dir, "verify-api.pid"));
+    rmSync(join(workspace, "api", ".git", "refs", "remotes", "origin", "HEAD"));
+    const noBase = await post({ action: "verify", ...target, preview: true });
+    assert.equal(noBase.status, 400); assert.match(String(noBase.data.error), /base/i);
+    rmSync(reviewPrompt, { force: true });
+    const noReviewPrompt = await post({ action: "review.repick", ...target, preview: true });
+    assert.equal(noReviewPrompt.status, 400); assert.match(String(noReviewPrompt.data.error), /review prompt/i);
+  } finally {
+    for (const { child } of children) child.kill();
+    await Promise.all(children.map(({ closed }) => closed));
+    await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose()));
+  }
+});
+
+test("dash front actions report unavailable metadata and read-only blocks dispatch", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "orq-dash-front-unavailable-")), workspace = join(root, "workspace"), wt = join(root, "worktree");
+  const id = "ABC-238", dir = join(workspace, ".orquestra", id), token = "front-action-token";
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify({ repo: wt, dir: wt, agent: "builder", session: "s", prefix: join(dir, "impl-api") }));
+  const issues = { issues: [{ id, workspace, fronts: [{ worktree: wt }] }] };
+  const board = { roster: [], agents: [], plans: [], conductors: [], ci: { entries: [] }, fronts: [] } as unknown as Snapshot;
+  const server = createDashServer({ token, readOnly: true, getBoard: async () => board, getIssues: async () => issues, spawnAction: () => { throw new Error("must not dispatch"); } });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); });
+  try {
+    const address = server.address(); assert.ok(address && typeof address !== "string");
+    const host = `127.0.0.1:${address.port}`;
+    const response = await new Promise<{ status: number; body: string }>((resolvePost, reject) => {
+      const req = httpRequest({ hostname: "127.0.0.1", port: address.port, method: "POST", path: "/api/action", headers: { host,
+        origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, "sec-fetch-site": "same-origin" } }, (res) => {
+        let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", reject);
+        res.on("end", () => resolvePost({ status: res.statusCode ?? 0, body: text }));
+      }); req.on("error", reject); req.end(JSON.stringify({ action: "verify", id, workspace, front: wt, preview: true }));
+    });
+    assert.equal(response.status, 405);
+  } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
 });
 
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {
@@ -3752,6 +3983,67 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.match(base().stdout, /baseline already up to date/);
   assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
   assert.equal(run("verify", "-w", ws).status, 2);
+});
+
+test("verify --red-green rejects tests that pass without the fix and accepts a real regression test", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api");
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", ORQ_TERMINAL: "plain" });
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", a, { cwd: repo, env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  mkdirSync(join(repo, "tests"), { recursive: true });
+  writeFileSync(join(repo, "runner.cjs"), `const fs = require("fs"), a = process.argv.slice(2), out = a.find(x => x.startsWith("--junit=")).slice(8);
+  const files = a.filter(x => !x.startsWith("-")); if (!files.length) files.push(...fs.readdirSync("tests").filter(x => x.endsWith(".test.js")).map(x => "tests/" + x));
+const src = fs.readFileSync("src.js", "utf8"); let fail = 0;
+const cases = files.map(f => { const assertion = fs.readFileSync(f, "utf8").includes("assert-fixed"); const bad = assertion && !src.includes("FIX"); fail += bad;
+return '<testcase name="regression" file="' + f + '">' + (bad ? '<failure/>' : '') + '</testcase>'; });
+fs.writeFileSync(out, '<testsuites><testsuite>' + cases.join("") + '</testsuite></testsuites>'); process.exit(fail ? 1 : 0);\n`);
+  writeFileSync(join(repo, "src.js"), "BROKEN\n");
+  writeFileSync(join(repo, "tests", "smoke.test.js"), "passes\n");
+  mkdirSync(join(ws, ".orq"), { recursive: true });
+  writeFileSync(join(ws, ".orq", "workspace.toml"), `[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n\n[policy.verify]\nred_green = "fix"\n`);
+  git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+  spawnSync("git", ["init", "-q", "--bare", join(root, "origin.git")]);
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  git("checkout", "-qb", "fix/319");
+  writeFileSync(join(repo, "src.js"), "FIX\n");
+  writeFileSync(join(repo, "tests", "regression.test.js"), "passes regardless\n");
+  git("add", "."); git("commit", "-qm", "fix: repair behavior");
+  const O = join(ws, ".orquestra", "X-1", "verify-api"), verify = (...flags: string[]) => run("verify", "-x", ...flags, "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", O);
+  let r = verify();
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /reason=test-does-not-catch-bug not-catch=tests\/regression\.test\.js/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nRED: passed .*\nGREEN: passed/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+
+  writeFileSync(join(repo, "tests", "regression.test.js"), "assert-fixed\n");
+  git("add", "."); git("commit", "-qm", "test: assert fixed behavior");
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /red-green=ok/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nRED: failed as expected .*\nGREEN: passed/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+  writeFileSync(join(repo, "src.js"), "FIX updated\n");
+  rmSync(join(repo, "tests", "regression.test.js"));
+  git("add", "."); git("commit", "-qm", "fix: adjust implementation");
+  r = verify("--no-red-green");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.doesNotMatch(readFileSync(`${O}.done`, "utf8"), /red-green=/);
+  assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
+  r = verify();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /red-green=skipped reason=no-tests/);
+  assert.match(readFileSync(`${O}.txt`, "utf8"), /## Red-green\nSkipped: no changed test files/);
+  const { isBugFix } = await import("./commands/verify.js");
+  assert.equal(isBugFix(repo, "main"), true);
+  git("checkout", "-qb", "feature/319", "origin/main");
+  assert.equal(isBugFix(repo, "main"), false);
+  writeFileSync(join(repo, "src.js"), "BUGFIX\n");
+  git("add", "."); git("commit", "-qm", "fix(core): repair regression");
+  assert.equal(isBugFix(repo, "main"), true);
+  git("checkout", "-qb", "me/fix/320", "origin/main");
+  assert.equal(isBugFix(repo, "main", "me/"), true);
 });
 
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {

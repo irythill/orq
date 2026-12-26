@@ -236,6 +236,7 @@ and dispatch the cross review (step 5) right away, without waiting for the tests
 `orq verify -w $WS -r <repo> -d $WT -b <BASE> -o $O/verify-<repo> -g <group>` → `$O/verify-<repo>.txt` with
 **new failures** and pre-existing ones: if any test fails, it runs the same test files on an updated
 `origin/<BASE>` (whatever fails there is pre-existing). You get the done line (`[HERDR-AGENT DONE]` / `[ORQ AGENT DONE]`) `verify ... new=N`.
+For bug fixes, pass `--red-green` (or rely on `policy.verify.red_green = "fix"`).
 Any runner works: the repo's test command is `[repos.<repo>] test` in `.orq/workspace.toml` (a preset — jest, vitest,
 bun, node, pytest, go — or a command), else detected from `package.json`; `unsupported runner` → ask the user for it
 instead of running tests by hand. `split=none` (a command with no report): `status=fail` counts as new failures — read

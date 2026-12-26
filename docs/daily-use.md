@@ -112,7 +112,7 @@ itself at every completion signal
 (`[HERDR-AGENT DONE]` in a herdr pane, otherwise the `[ORQ AGENT DONE]` line printed by `orq wait`).
 You only come back when it asks for a decision or says it's done.
 
-To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Its header summarizes what needs attention at a glance (agents running, queue size, red CI, tightest quota) and live agents are grouped into cards by conductor (agents that ended in the last 24h collapse into one expandable line, older ones are hidden); otherwise it covers the same ground as the board:
+To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Select **Tail** on a live agent card to follow its screen or recent formatted output; the panel stays open as cards refresh and shows the final answer when the agent ends. Its header summarizes what needs attention at a glance (agents running, queue size, red CI, tightest quota) and live agents are grouped into cards by conductor (agents that ended in the last 24h collapse into one expandable line, older ones are hidden); otherwise it covers the same ground as the board:
 test queue, running agents (model, memory against the cap, last action), conductors and their issues, memory, quota,
 CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
 its exit code doesn't; quota of an account no agent uses shows as off, and per-model and per-group rows (`antigravity/<group>`) fold
@@ -123,6 +123,12 @@ header lists every scanned workspace, and the scoreboard uses the first one. Exp
 The dashboard's **Issues** section lists each `.orquestra/<issue>/` plan and its fronts, including rounds, verify and
 review results, unreviewed state, worktree path and any locally cached PR. Open an answer row to load its `.out.md`
 file on demand. Ended issues collapse and age out according to `ui.board_retention_hours`.
+
+On a recorded front, **Verify**, **Re-pick reviewer** and **Resume** offer the matching `orq` command. Each action
+shows its command before dispatch; Resume also asks for a plain-text follow-up prompt and a reason. Actions need the
+per-run token URL, and are unavailable when the recorded front lacks the required repo, base, review prompt or session.
+Files follow the `/issue` names (`verify-<front>`, `review-<front>-<n>`, `fix-<n>.md`), so `orq rounds` and `orq stats`
+count them. The base comes from the front's last `orq verify`, else from the repo's `origin/HEAD`.
 
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval

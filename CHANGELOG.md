@@ -5,6 +5,16 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.36.0] — 2026-12-26
+
+### Added
+- `orq dash` has a read-only **Tail** panel that follows a live agent's screen or recent output, with secrets redacted,
+  and shows its final answer when it ends. (#237)
+- `orq dash` can verify, re-pick a reviewer for, or resume work on a recorded front after showing the exact command;
+  `--read-only` disables these actions. (#237)
+- `orq verify --red-green` checks that changed tests fail with the fix removed and pass with it applied; bug-fix
+  branches and commits can enable the check through `[policy.verify] red_green = "fix"`.
+
 ## [0.35.0] — 2026-12-23
 
 ### Changed

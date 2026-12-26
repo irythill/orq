@@ -213,6 +213,12 @@ ext = "\\.(py|toml)$"                      # changed files that call for a run (
   `test_*.py` and `*_test.py` for pytest, and `*_test.go` for Go). In related mode, changed test files are included
   among the selected paths. Reports without per-file data add a note in `<out>.txt`. Commands without a report use
   the exit code alone.
+- `orq verify --red-green` checks changed test files against the branch fix: they must fail after restoring changed
+  non-test files from `origin/<base>` and pass on the branch. A test that passes in both states fails with
+  `reason=test-does-not-catch-bug` and `not-catch=<files>`. Use `--no-red-green` to disable the check. With no changed
+  tests, or a runner that cannot report selected test files, it records `red-green=skipped reason=no-tests|no-report`.
+- `[policy.verify] red_green = "off" | "fix"` (default `"off"`) runs the check automatically for `fix/` branches or
+  branches with a `fix:` / `fix(scope):` commit subject. `git.branch_prefix` is removed before checking a branch name.
 
 ## Design rubric
 

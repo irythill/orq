@@ -339,6 +339,7 @@ export const teller = (log: WriteStream) => (l: string) => { process.stdout.writ
 // --- the background job: launched on the TerminalHost like orq agent; .pid while running, .done at the end ----------
 export interface TestJob {
   cmd: "verify" | "baseline"; title: string; ws: string; repo: string; wt: string; base: string; out: string;
+  redGreen?: boolean;
   parent: string; host: Host; closeAfter: number; keep: boolean;
 }
 
