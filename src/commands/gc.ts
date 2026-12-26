@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
+import { gcCandidates, removeEvent } from "../inbox.js";
 import { issueFromName, issuePattern, issuesWithLiveAgent } from "../issue.js";
 import { alive } from "../lock.js";
 import { type Ev, readLog } from "../notice.js";
@@ -258,8 +259,17 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     else { archiveFailed = true; row.reason += `; ${"archiving failed; kept"}`; }
   }
 
+  // Durable inbox events (src/inbox.ts): acked or superseded, and older than the same retention as issue folders.
+  // removeEvent() removes the event file before its markers, and only removes the markers once that succeeded —
+  // on a real failure (Windows: a reader still has the file open) it reports the event as not removed rather than
+  // claiming success.
+  const inboxEvents = gcCandidates(ws, clock() - retentionDays * 86400_000);
+  const removedInboxIds = new Set<string>();
+  if (yes) for (const e of inboxEvents) if (removeEvent(e.id)) removedInboxIds.add(e.id);
+
   const agentStates = stale.map(({ unit, state, ageHours }) => ({ unit, state, ageHours, removed: yes }));
-  if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows, agentStates }));
+  const inboxRows = inboxEvents.map(({ id, kind, issue, at }) => ({ id, kind, issue, at, removed: removedInboxIds.has(id) }));
+  if (json) console.log(JSON.stringify({ worktrees: rows, archive: archiveRows, agentStates, inboxEvents: inboxRows }));
   else {
     const table = [["REPO", "WORKTREE", "BRANCH", "VERDICT", "REASON"], ...rows.map((r) => [r.repo, r.worktree, r.branch, r.verdict, r.reason])];
     const w = table[0].map((_, i) => Math.max(...table.map((t) => t[i].length)));
@@ -275,6 +285,14 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
     console.log(`\n${"Agent state"}`);
     for (const row of stale) console.log(`${yes ? "REMOVED" : "STALE"}  ${row.unit}  ${row.state}  ${row.ageHours}h`);
     if (!yes) console.log(`--yes removes these registry rows (retention ${retentionHours}h)`);
+  }
+  if (inboxEvents.length && !json) {
+    console.log(`\n${"Inbox events"}`);
+    for (const e of inboxEvents) {
+      const label = removedInboxIds.has(e.id) ? "REMOVED" : yes ? "REMOVE FAILED" : "ACKED/SUPERSEDED";
+      console.log(`${label}  ${e.id}  ${e.kind}${e.issue ? `  issue=${e.issue}` : ""}`);
+    }
+    if (!yes) console.log(`--yes removes these (retention ${retentionDays}d)`);
   }
   return failed || archiveFailed ? 1 : 0;
 }
