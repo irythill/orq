@@ -3123,7 +3123,7 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
   const parentHang = `const{spawn}=require('child_process');const c=spawn(process.execPath,['-e',${JSON.stringify(childScript)}],{stdio:['ignore','inherit','ignore']});process.stdout.write(String(c.pid)+'\\n');setInterval(()=>{},30000)`;
   a = await runTree(parentHang, 2000);
   try {
-    assert.equal(a.code, 124); assert.equal(a.timedOut, true); assert.ok(a.ms < 25_000, "ends by itself, long before the 30 s the processes would last");
+    assert.equal(a.code, 124); assert.equal(a.timedOut, true); assert.ok(a.ms < 15_000, "ends by itself, long before the 30 s the processes would last");
     assert.ok(a.pid > 0, "grandchild pid is reported");
     let alive = true;
     for (let i = 0; alive && i < 50; i++) { try { process.kill(a.pid, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; } }
@@ -4619,7 +4619,7 @@ fs.writeFileSync(out,'<testsuites><testsuite><testcase name="case" file="case.te
         assert.equal(baselineRun.status, 1, baselineRun.stdout + baselineRun.stderr);
         assert.match(readFileSync(join(baseline.ws, ".orquestra", "baseline", "api-main.txt.done"), "utf8"), /^status=fail sha=/);
         assert.match(baselineRun.stdout + baselineRun.stderr, /timed out after 0\.06 minutes/);
-        assert.ok(Date.now() - started >= 3600, "baseline gets three times the configured limit");
+        const took = Date.now() - started; assert.ok(took >= 3600 && took < 20_000, "baseline gets three times the configured limit");
         assert.equal(existsSync(join(baseline.ws, ".orquestra", "baseline", "api-main.txt")), false);
       })(),
     ]);
