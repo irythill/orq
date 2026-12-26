@@ -7778,3 +7778,258 @@ test("agent: refuses a write run into a worktree whose linked deps don't match i
   assert.ok(existsSync(join(main, "node_modules")), "main checkout untouched");
   assert.equal(readFileSync(join(main, "package-lock.json"), "utf8"), '{"v":1}');
 });
+
+/** Runs `body` with process.env.XDG_STATE_HOME pointed at a fresh temp dir, for tests that call src/inbox.ts
+ *  directly (in-process) rather than through the CLI. */
+async function withInboxState<T>(body: () => Promise<T> | T): Promise<T> {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-"));
+  const old = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = st;
+  try { return await body(); } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+}
+
+test("inbox: writeEvent is idempotent per run+status; a new token, status or run is a new event", async () => {
+  await withInboxState(async () => {
+    const { eventId, writeEvent, allEvents, readEvent } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws", ".orquestra", "GH-1", "impl");
+    const base = { kind: "done" as const, owner: "me", title: "t", loud: false, line: "line", prefix };
+    const a = writeEvent({ ...base, status: "ok", token: "tok-1" });
+    const again = writeEvent({ ...base, status: "ok", token: "tok-1" }); // a retried write of the same run+status: no-op
+    assert.equal(again.id, a.id);
+    assert.equal(allEvents().filter((e) => e.prefix === prefix).length, 1);
+    const relaunch = writeEvent({ ...base, status: "ok", token: "tok-2" }); // -R continuation / relaunch: a fresh run
+    assert.notEqual(relaunch.id, a.id);
+    const differentStatus = writeEvent({ ...base, status: "fail", token: "tok-1" });
+    assert.notEqual(differentStatus.id, a.id);
+    assert.equal(allEvents().filter((e) => e.prefix === prefix).length, 3);
+    assert.equal(readEvent(a.id)?.status, "ok");
+    assert.equal(eventId("done", prefix, "tok-1", "ok"), a.id);
+  });
+});
+
+test("inbox: two owners never see each other's events; a claim takeover or orq handoff retargets pending ones", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, effectiveOwner, eventsFor } = await import("./inbox.js");
+    const { handoffFile } = await import("./paths.js");
+    const ws = join(tmpdir(), "ws2"), issue = "GH-9", prefix = join(ws, ".orquestra", issue, "impl");
+    const ev = writeEvent({ kind: "done", owner: "pane-a", title: "t", status: "ok", loud: false, line: "line", prefix, token: "tok-1", ws, issue });
+    // No claim file yet: the recorded owner (pane-a) gets it; pane-b doesn't.
+    assert.equal(effectiveOwner(ev), "pane-a");
+    assert.deepEqual(eventsFor("pane-a").map((e) => e.id), [ev.id]);
+    assert.deepEqual(eventsFor("pane-b"), []);
+    // A claim takeover: the issue's owner file now names pane-b — it sees the event at once, pane-a stops.
+    mkdirSync(join(ws, ".orquestra", issue), { recursive: true });
+    writeFileSync(join(ws, ".orquestra", issue, "owner"), "pane=pane-b kind=id account=x at=2026-01-01T00:00:00Z\n");
+    assert.equal(effectiveOwner(ev), "pane-b");
+    assert.deepEqual(eventsFor("pane-a"), []);
+    assert.deepEqual(eventsFor("pane-b").map((e) => e.id), [ev.id]);
+    // orq handoff: pane-b redirects to pane-c — the event follows.
+    writeFileSync(handoffFile("pane-b"), "pane-c");
+    assert.equal(effectiveOwner(ev), "pane-c");
+    assert.deepEqual(eventsFor("pane-c").map((e) => e.id), [ev.id]);
+    // No claim at all (e.g. verify/baseline outside the issue flow): the recorded owner's own handoff is still followed.
+    const ev2 = writeEvent({ kind: "done", owner: "pane-x", title: "t", status: "ok", loud: false, line: "line2", prefix: `${prefix}2`, token: "tok-2" });
+    writeFileSync(handoffFile("pane-x"), "pane-y");
+    assert.equal(effectiveOwner(ev2), "pane-y");
+  });
+});
+
+test("inbox: a tentative unconfirmed event is superseded once its run's final outcome lands", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, isSuperseded, eventsFor } = await import("./inbox.js");
+    const prefix = join(tmpdir(), "ws3", ".orquestra", "GH-2", "impl");
+    const base = { kind: "done" as const, owner: "me", title: "t", loud: false, line: "line", prefix, token: "tok-1" };
+    const tentative = writeEvent({ ...base, status: "unconfirmed" });
+    assert.equal(isSuperseded(tentative), false);
+    assert.deepEqual(eventsFor("me").map((e) => e.id), [tentative.id]);
+    const final = writeEvent({ ...base, status: "ok" });
+    assert.equal(isSuperseded(tentative), true);
+    assert.deepEqual(eventsFor("me").map((e) => e.id), [final.id]);
+  });
+});
+
+test("inbox: concurrent writers of the same event produce one; of different events lose none", async () => {
+  const st = mkdtempSync(join(tmpdir(), "orq-inbox-"));
+  const inboxJs = fileURLToPath(new URL("./inbox.js", import.meta.url));
+  const script = join(st, "writer.mjs");
+  writeFileSync(script, `import { writeEvent } from ${JSON.stringify(inboxJs)};
+const [, , prefix, token, status] = process.argv;
+writeEvent({ kind: "done", owner: "me", title: "t", status, loud: false, line: "line " + status, prefix, token });
+`);
+  const prefix = join(st, "ws", ".orquestra", "GH-10", "impl");
+  const childEnv = { ...process.env, XDG_STATE_HOME: st };
+  const runWriter = (token: string, status: string) => new Promise<void>((res) => {
+    spawn(process.execPath, [script, prefix, token, status], { env: childEnv }).on("close", () => res());
+  });
+  // Five processes racing to write the exact same event (same token+status): exactly one survives.
+  await Promise.all(Array.from({ length: 5 }, () => runWriter("tok-a", "ok")));
+  const { allEvents } = await import("./inbox.js");
+  const old = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = st;
+  try {
+    assert.equal(allEvents().filter((e) => e.prefix === prefix && e.status === "ok").length, 1);
+    // Different runs/statuses racing at once: none lost.
+    await Promise.all([runWriter("tok-b", "fail"), runWriter("tok-c", "killed"), runWriter("tok-d", "unconfirmed")]);
+    assert.deepEqual(allEvents().filter((e) => e.prefix === prefix).map((e) => e.status).sort(), ["fail", "killed", "ok", "unconfirmed"]);
+  } finally { if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old; }
+});
+
+test("notice: send() marks the inbox event delivered only on a real transport success; a failed transport leaves it pending", async () => {
+  await withInboxState(async () => {
+    const { writeEvent, hasState } = await import("./inbox.js");
+    const { send } = await import("./notice.js");
+    const prefix = join(tmpdir(), "ws4", ".orquestra", "GH-4", "impl");
+    const ok = writeEvent({ kind: "done", owner: "me", title: "t", status: "ok", loud: false, line: "[ORQ AGENT DONE] t status=ok answer: x", prefix, token: "tok-1" });
+    assert.equal(hasState(ok.id, "delivered"), false);
+    const quietDeps = { run: () => ({ status: 0, stdout: "", stderr: "" }), sleep: async () => { /* no-op */ }, log: () => { /* no-op */ }, desktop: false };
+    assert.equal(await send("notice-1", "", ok.line, ok.id, quietDeps), true); // no conductor pane: signals only, a real success
+    assert.equal(hasState(ok.id, "delivered"), true);
+    const fail = writeEvent({ kind: "done", owner: "me", title: "t", status: "fail", loud: true, line: "[ORQ AGENT DONE] t status=fail answer: x", prefix: `${prefix}2`, token: "tok-1" });
+    const brokenDeps = { run: () => ({ status: 1, stdout: "", stderr: "" }), sleep: async () => { /* no real backoff: this test stays fast */ }, log: () => { /* no-op */ }, desktop: false };
+    assert.equal(await send("notice-2", "w1:p1", fail.line, fail.id, brokenDeps), false);
+    assert.equal(hasState(fail.id, "delivered"), false);
+  });
+});
+
+test("orq inbox: lists and marks consumed (not --peek), replays for a restart, --wait blocks for a never-consumed one, and ack respects consumed-only", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "me";
+  const ws = root, issueA = "GH-20", issueB = "GH-21";
+  const prefixA = join(ws, ".orquestra", issueA, "impl"), prefixB = join(ws, ".orquestra", issueB, "impl");
+  const [evA, evB] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return [
+      writeEvent({ kind: "done", owner: "me", title: "tA", status: "ok", loud: false, line: "[ORQ AGENT DONE] tA status=ok answer: a", prefix: prefixA, token: "tok-a", ws, issue: issueA }),
+      writeEvent({ kind: "done", owner: "me", title: "tB", status: "fail", loud: true, line: "[ORQ AGENT DONE] tB status=fail answer: b", prefix: prefixB, token: "tok-b", ws, issue: issueB }),
+    ];
+  });
+  // --peek shows both without consuming either.
+  const peeked = JSON.parse(run("inbox", "--json", "--peek").stdout);
+  assert.deepEqual(peeked.map((e: { id: string; state: string }) => [e.id, e.state]).sort(), [[evA.id, "pending"], [evB.id, "pending"]].sort());
+  // --issue filters.
+  const onlyA = JSON.parse(run("inbox", "--json", "--issue", issueA).stdout);
+  assert.deepEqual(onlyA.map((e: { id: string }) => e.id), [evA.id]);
+  // A plain list marks everything it shows consumed.
+  const listed = JSON.parse(run("inbox", "--json").stdout);
+  assert.deepEqual(listed.map((e: { id: string }) => e.id).sort(), [evA.id, evB.id].sort());
+  // Replay: a fresh process with the same identity still sees the unacked backlog, now consumed.
+  const again = JSON.parse(run("inbox", "--json").stdout);
+  assert.deepEqual(again.map((e: { id: string; state: string }) => [e.id, e.state]).sort(), [[evA.id, "consumed"], [evB.id, "consumed"]].sort());
+  // --wait only cares about never-consumed events: nothing left, so it times out.
+  const waited = run("inbox", "--wait", "--timeout", "1");
+  assert.equal(waited.status, 124);
+  // ack --issue only acks issueA's (consumed) events.
+  assert.match(run("inbox", "ack", "--issue", issueA).stdout, /acked 1 event/);
+  assert.deepEqual(JSON.parse(run("inbox", "--json", "--peek").stdout).map((e: { id: string }) => e.id), [evB.id]);
+  // ack by id works regardless of consumed state (evB is already consumed here too, but the id path doesn't care).
+  assert.match(run("inbox", "ack", evB.id).stdout, /acked/);
+  assert.deepEqual(JSON.parse(run("inbox", "--json", "--peek").stdout), []);
+  assert.match(run("inbox", "ack", "no-such-id").stderr, /no such event/);
+});
+
+test("orq inbox --wait: returns at once for a backlog, else polls until a fresh event arrives", async () => {
+  const { env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "waiter";
+  const prefix = join(tmpdir(), "ws5", ".orquestra", "GH-22", "impl");
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    writeEvent({ kind: "done", owner: "waiter", title: "t", status: "ok", loud: false, line: "[ORQ AGENT DONE] t status=ok answer: x", prefix, token: "tok-1" });
+  });
+  const immediate = run("inbox", "--wait", "--timeout", "30", "--json");
+  assert.equal(immediate.status, 0, immediate.stderr);
+  assert.equal(JSON.parse(immediate.stdout).length, 1);
+  const kid = spawn(process.execPath, [CLI, "inbox", "--wait", "--timeout", "15", "--json"], { env });
+  let out = "";
+  kid.stdout?.on("data", (d) => { out += d.toString("utf8"); });
+  await new Promise((r) => setTimeout(r, 300)); // the waiter is polling with nothing to find yet
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    writeEvent({ kind: "done", owner: "waiter", title: "t2", status: "ok", loud: false, line: "[ORQ AGENT DONE] t2 status=ok answer: y", prefix: `${prefix}2`, token: "tok-2" });
+  });
+  const code: number = await new Promise((res) => kid.on("close", (c) => res(c ?? -1)));
+  assert.equal(code, 0);
+  assert.equal(JSON.parse(out).length, 1);
+});
+
+test("agent end-to-end without HERDR_PANE_ID: persists a durable inbox event, implicit-acks the prior consumed one (never the unconsumed one), and orq wait marks it consumed but not acked", async () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "solo-conductor";
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  const repo = join(root, "repo"), issue = "GH-30", O = join(root, ".orquestra", issue, "impl");
+  mkdirSync(repo, { recursive: true });
+  const fake = join(root, "fast.mjs");
+  writeFileSync(fake, 'console.log("done fast");\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off",
+  } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  // Seed a consumed and an unconsumed event for this issue from an earlier front: dispatch should ack only the former.
+  const [consumedEv, pendingEv] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const c = writeEvent({ kind: "done", owner: "solo-conductor", title: "prior1", status: "ok", loud: false, line: "l1", prefix: `${O}.prior1`, token: "tok-p1", ws: root, issue });
+    const p = writeEvent({ kind: "done", owner: "solo-conductor", title: "prior2", status: "fail", loud: true, line: "l2", prefix: `${O}.prior2`, token: "tok-p2", ws: root, issue });
+    setState(c.id, "consumed");
+    return [c, p];
+  });
+  const dispatch = spawnSync(process.execPath, [CLI, "agent", "-a", "fake", "-t", "p", "-d", repo, "-o", O, "--", join(root, "p.md")], { env, cwd: root, encoding: "utf8" });
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(consumedEv.id, "acked"), true, "the consumed prior event is implicitly acked on a fresh dispatch");
+    assert.equal(hasState(pendingEv.id, "acked"), false, "the unconsumed one is left alone");
+    assert.equal(hasState(pendingEv.id, "consumed"), false);
+  });
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "60", O], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 0, w.stdout + w.stderr);
+  assert.match(w.stdout, /\[ORQ AGENT DONE\] p status=ok/);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { allEvents, effectiveOwner, hasState } = await import("./inbox.js");
+    const [ev] = allEvents().filter((e) => e.prefix === O);
+    assert.ok(ev, "the run persisted an inbox event before writing .done");
+    assert.equal(ev.status, "ok");
+    assert.equal(effectiveOwner(ev), "solo-conductor");
+    assert.equal(hasState(ev.id, "consumed"), true, "orq wait marks it consumed");
+    assert.equal(hasState(ev.id, "acked"), false, "but not acked — that's a separate, explicit step");
+  });
+  // A fresh conductor process with the same identity (no herdr installed) replays the backlog via `orq inbox`.
+  const inboxR = spawnSync(process.execPath, [CLI, "inbox", "--json"], { env, cwd: root, encoding: "utf8" });
+  assert.equal(inboxR.status, 0, inboxR.stderr);
+  const listed = JSON.parse(inboxR.stdout) as { id: string; state: string }[];
+  assert.equal(listed.length, 1); // the implicitly-acked and the wait-consumed ones don't reappear here as pending
+  assert.equal(listed[0].state, "consumed");
+  void run;
+});
+
+test("implicit ack via orq claim -r: acks the issue's consumed events but never an unconsumed one", async () => {
+  const { root, env, run } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  (env as Record<string, string>).ORQ_CONDUCTOR_ID = "conductor-1";
+  const ws = root, issue = "GH-31";
+  const [consumedEv, pendingEv] = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent, setState } = await import("./inbox.js");
+    const c = writeEvent({ kind: "done", owner: "conductor-1", title: "t1", status: "ok", loud: false, line: "l1", prefix: join(ws, ".orquestra", issue, "impl1"), token: "tok-a", ws, issue });
+    const p = writeEvent({ kind: "done", owner: "conductor-1", title: "t2", status: "fail", loud: true, line: "l2", prefix: join(ws, ".orquestra", issue, "impl2"), token: "tok-b", ws, issue });
+    setState(c.id, "consumed");
+    return [c, p];
+  });
+  const r = run("claim", "-w", root, "-r", issue);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { hasState } = await import("./inbox.js");
+    assert.equal(hasState(consumedEv.id, "acked"), true);
+    assert.equal(hasState(pendingEv.id, "acked"), false);
+    assert.equal(hasState(pendingEv.id, "consumed"), false);
+  });
+});

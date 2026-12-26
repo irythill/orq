@@ -10,6 +10,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { writeAtomic } from "../fsutil.js";
+import { ackIssue } from "../inbox.js";
 import { acquire, release } from "../lock.js";
 import { handoffFile } from "../notice.js";
 
@@ -185,7 +186,9 @@ export async function claim(argv: string[]): Promise<number> {
     if (mode === "release") {
       if (cur && !anyOwner && owner !== me) { console.log(`${id} belongs to ${owner}; not releasing it`); return 1; }
       if (cur) writeAtomic(join(O, id, "last-owner"), `${cur}\n`);
-      rmSync(F, { force: true }); console.log(`${id} released`); return 0;
+      rmSync(F, { force: true });
+      ackIssue(ws, id, me); // releasing: this conductor's already-read inbox events for the issue are acked
+      console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {
       if (aliveOwner(cur)) {

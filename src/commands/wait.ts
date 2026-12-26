@@ -6,8 +6,9 @@
 // Claude Code: run it as a background task; it wakes the conductor when it exits.
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
+import { eventId, persistDone, setState } from "../inbox.js";
 import { alive } from "../lock.js";
-import { ackPrefix } from "../notice.js";
+import { ackPrefix, isLoud } from "../notice.js";
 import { doneStatus, readableDeniedField } from "../process.js";
 
 export const USAGE = "orq wait [--any] [--timeout <s>] [--answer] <prefix>...   block until child agents finish (exit 1 = one failed)";
@@ -20,20 +21,50 @@ const runnerAlive = (prefix: string) => { const pid = Number(read(`${prefix}.pid
 export const tentative = (prefix: string) =>
   doneStatus(read(`${prefix}.done`) ?? "") === "unconfirmed" && runnerAlive(prefix);
 
+/** The harness-neutral "[ORQ AGENT DONE] ..." line for a run's `.done` content: what `orq wait` prints, and the
+ *  same text `orq agent`/`orq verify`/`orq baseline` persist as their inbox event's `line` (src/inbox.ts) — so a
+ *  conductor with no herdr sees the same message `orq wait` would have printed. */
+export function formatDoneLine(title: string, done: string, answer: string): string {
+  if (doneStatus(done) === "killed") done = done.replace(/\bstatus=\S+/, "status=killed"); // legacy "status=ok rc=137"
+  return `[ORQ AGENT DONE] ${title} ${readableDeniedField(done)} answer: ${answer}`;
+}
+
+/** Where a run's answer lives: `.out.md` (orq agent) or `.txt` (orq verify); falls back to the prefix itself
+ *  (orq baseline, whose "prefix" is already the output file). */
+export const answerPath = (prefix: string): string => [`${prefix}.out.md`, `${prefix}.txt`].find(existsSync) ?? prefix;
+
+/** A runner that died without writing `.done` persists no event itself: `orq wait`, the first to notice, persists
+ *  the synthesized "status=died" line with the same deterministic id a normal end would have used. */
+function persistDied(prefix: string, title: string, line: string, answer: string): void {
+  let job: { owner?: string; token?: string } = {};
+  try { job = JSON.parse(read(`${prefix}.job.json`) ?? "{}"); } catch { /* no job.json: nothing deterministic to persist */ }
+  persistDone({ prefix, owner: job.owner, token: job.token, title }, "died", line, isLoud(line), answer);
+}
+
 /** Finished? → its summary line and whether it went well. */
-export function doneLine(prefix: string): { line: string; ok: boolean } | undefined {
+export function doneLine(prefix: string): { line: string; ok: boolean; done: string } | undefined {
   let done = read(`${prefix}.done`)?.trim();
+  let died = false;
   if (done === undefined) {
     const pid = Number(read(`${prefix}.pid`));
     if (!pid || alive(pid) || existsSync(`${prefix}.done`)) return undefined;
     done = `status=died ${"(the runner exited without writing .done)"}`;
+    died = true;
   } else if (tentative(prefix)) return undefined;
   let title = basename(prefix);
   try { title = JSON.parse(read(`${prefix}.job.json`) ?? "").title || title; } catch { /* verify/baseline: no job */ }
-  const answer = [`${prefix}.out.md`, `${prefix}.txt`].find(existsSync) ?? prefix;
-  const status = doneStatus(done);
-  if (status === "killed") done = done.replace(/\bstatus=\S+/, "status=killed"); // legacy "status=ok rc=137"
-  return { line: `[ORQ AGENT DONE] ${title} ${readableDeniedField(done)} answer: ${answer}`, ok: status === "ok" };
+  const answer = answerPath(prefix), line = formatDoneLine(title, done, answer);
+  if (died) persistDied(prefix, title, line, answer);
+  return { line, ok: doneStatus(done) === "ok", done };
+}
+
+/** Marks the inbox event of a just-printed run as consumed (not acked — `ackPrefix` still covers the board's own
+ *  separate failure log). A run with no `.job.json` token (not launched through orq) has no event to mark. */
+function markConsumed(prefix: string, done: string): void {
+  try {
+    const job = JSON.parse(read(`${prefix}.job.json`) ?? "{}") as { token?: string };
+    if (job.token) setState(eventId("done", prefix, job.token, doneStatus(done) ?? ""), "consumed");
+  } catch { /* best effort */ }
 }
 
 export async function wait(argv: string[]): Promise<number> {
@@ -56,6 +87,7 @@ export async function wait(argv: string[]): Promise<number> {
       pending.splice(pending.indexOf(p), 1);
       console.log(d.line);
       ackPrefix(p); // the conductor has the result in hand: this issue's failure notice is acknowledged
+      markConsumed(p, d.done);
       if (answer) { const t = read(`${p}.out.md`); if (t) console.log(t.trimEnd()); }
       failed ||= !d.ok;
       if (any) return d.ok ? 0 : 1;
