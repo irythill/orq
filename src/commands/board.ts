@@ -25,7 +25,7 @@ import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
-import { collectProgress, type Progress } from "../progress.js";
+import { collectProgress, inactivityMs, type Progress, type ProgressAgent } from "../progress.js";
 
 export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
@@ -39,10 +39,10 @@ type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
 export interface Agent {
-  unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
+  unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string; prefix?: string; startedAt?: number;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
-  meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress;
+  meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress; inactiveForMs?: number; role?: string; herdrState?: string;
 }
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
 export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
@@ -252,9 +252,11 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
         if (ended.reason) s.reason = ended.reason;
       }
     }
-    const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)),
+    const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)), prefix, startedAt: at,
       host: s.host as string | undefined, workspace: workspaceOfPrefix(prefix), pid, issue: basename(dirname(prefix)), label: basename(prefix), state: st,
       secs: Math.max(0, Math.round(((end ?? now) - at) / 1000)), age: Math.max(0, Math.round((now - (end ?? at)) / 1000)), cap: typeof s.cap === "number" ? s.cap : undefined };
+    if (typeof s.role === "string") a.role = s.role;
+    if (typeof s.herdrState === "string") a.herdrState = s.herdrState;
     if (s.rc !== undefined) a.rc = Number(s.rc);
     const mt = s.meter as Record<string, unknown> | undefined;
     if (mt && typeof mt.turns === "number") {
@@ -281,6 +283,11 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
   }
   const rank = { running: 0, idle: 1, died: 1, killed: 2, fail: 2, ok: 3 };
   return out.sort((x, y) => rank[x.state] - rank[y.state] || y.secs - x.secs);
+}
+
+/** Agent rows with the same CPU-idle reading the board uses. */
+export async function progressAgentRows(now = Date.now(), workspaces?: string[]): Promise<Agent[]> {
+  return agents(await processTableAsync(), now, workspaces);
 }
 
 const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
@@ -476,11 +483,16 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
   const blocks = loadBlocks();
-  const progress = collectProgress(wss, now), byUnit = new Map(progress.map((p) => [p.unit, p]));
+  const agentRows = agents(table, now), allProgress = collectProgress(undefined, agentRows as ProgressAgent[], now, retentionHours());
+  const progress = [...collectProgress(wss, [], now, retentionHours()), ...allProgress.filter((p) => p.workspace && wss.includes(p.workspace))];
+  const byUnit = new Map(allProgress.filter((p) => p.kind === "agent").map((p) => [p.unit, p]));
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
-    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
-      const display = agentDisplayName(configFor(a.workspace), a.agent); return { ...a, ...(display !== a.agent ? { display } : {}), ...(byUnit.has(a.unit) ? { progress: byUnit.get(a.unit) } : {}) };
+    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agentRows.map((a) => {
+      const { prefix: _prefix, startedAt: _startedAt, role: _role, herdrState: _herdrState, ...visible } = a;
+      const display = agentDisplayName(configFor(a.workspace), a.agent), p = byUnit.get(a.unit);
+      return { ...visible, ...(display !== a.agent ? { display } : {}), ...(p ? { progress: p } : {}),
+        ...(p && inactivityMs(now, p.activityAt) !== undefined ? { inactiveForMs: inactivityMs(now, p.activityAt) } : {}) };
     }),
     conductors: owners, plans, fronts, progress, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
     inbox: inboxSummary(wss),
@@ -589,8 +601,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
       const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${"for"} ${dur(a.secs)}${c.r}` : "";
       const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length);
-      const evidenceAt = a.progress?.activityAt ?? a.progress?.startedAt;
-      const quiet = evidenceAt && now - evidenceAt >= 300_000 ? ` · no activity ${dur(Math.floor((now - evidenceAt) / 1000))}` : "";
+      const quiet = a.inactiveForMs !== undefined ? ` · no activity ${dur(Math.floor(a.inactiveForMs / 1000))}` : "";
       const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : `${fit(a.activity ?? "", room).trimEnd()}${quiet}`;
       out.push(` ${mark}${c.r} ${n}  ${who} ${meter(pct, 4)} ${c.ink2}${gb(a.mem).padEnd(6)}${c.r} ${c.ink2}${mt}${c.r}${c.mut}${what}${c.r}${warn}`);
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);

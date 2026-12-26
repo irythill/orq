@@ -31,7 +31,8 @@ import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
 import { ackIssue, persistDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
-import { logActivity } from "../progress.js";
+import { createProgressRecorder, createTuiEvidence, logActivity, normalizeProgressScreen } from "../progress.js";
+export { normalizeProgressScreen } from "../progress.js";
 
 export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
 
@@ -885,10 +886,6 @@ const NO_HOOK_GRACE_S = 90;
 export interface Probe { screen: string | undefined; tree: string }
 
 /** Remove terminal clocks and spinner glyphs before deciding whether a TUI screen showed new work. */
-export function normalizeProgressScreen(screen: string): string {
-  return screen.split(/\r?\n/).map((line) => line.replace(/[0-9]/g, "").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏◐◓◑◒]/g, "").trimEnd()).join("\n").trim();
-}
-
 /** Is the agent visibly still working although herdr shows it idle: a busy marker (`busy`, agents.<name>.tui_busy) in
  *  the screen's last lines (a subagent, a background task), or the screen or the worktree changed since `prev`? */
 export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
@@ -1188,12 +1185,9 @@ async function runJob(file: string): Promise<number> {
   const state = (extra: Obj = {}) => { runnerState = { ...runnerState, ...extra }; try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at, role: j.role,
     ...(progressState ? { progress: progressState } : {}),
     ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...runnerState })); } catch { /* best effort */ } };
-  const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => {
-    const clean = activity.replace(/[\r\n\t]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 60);
-    if (!clean || (!changed && progressState?.activity === clean && progressState.activitySource === source)) return;
-    progressState = { activity: clean, activityAt: Date.now(), activitySource: source };
-    state();
-  };
+  const recorder = createProgressRecorder((record) => { progressState = record as Obj; state(); });
+  const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => recorder.record(activity, source, changed || source !== "log");
+  const tuiEvidence = createTuiEvidence((activity, source) => recordProgress(activity, source, true));
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();
@@ -1303,6 +1297,8 @@ async function runJob(file: string): Promise<number> {
           let currentProbe: Probe | undefined;
           const probe = () => currentProbe ??= readProbe();
           let lastHerdrState: string | undefined;
+          const fileStamp = (file: string) => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+          let doneStamp = fileStamp(`${O}.done`);
           const w = herdrPane ? hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
             status: () => { const value = paneStatus(herdrPane); if (value !== lastHerdrState) { lastHerdrState = value; if (value) state({ herdrState: value }); } return value; }, probe }) : undefined;
           let started = false, warned = false;
@@ -1310,19 +1306,10 @@ async function runJob(file: string): Promise<number> {
             const now = Date.now();
             currentProbe = undefined;
             const observed = probe();
-            if (observed.screen !== undefined && j.format !== "claude") {
-              const normalized = normalizeProgressScreen(observed.screen);
-              const prior = typeof progressState?.screen === "string" ? progressState.screen : undefined;
-              if (prior !== normalized) {
-                progressState = { ...progressState, screen: normalized };
-                if (prior !== undefined) recordProgress("screen changed", "screen", true); else state();
-              }
-            }
-            if (observed.tree && progressState?.tree !== observed.tree) {
-              const prior = progressState?.tree;
-              progressState = { ...progressState, tree: observed.tree };
-              if (prior !== undefined) recordProgress("worktree changed", "worktree", true); else state();
-            }
+            const nextDoneStamp = fileStamp(`${O}.done`);
+            if (doneStamp > 0 && nextDoneStamp === 0) state({ role: roleOf(basename(O), Boolean(j.ro), true) });
+            doneStamp = nextDoneStamp;
+            tuiEvidence(j.format === "claude" ? undefined : observed.screen, observed.tree);
             if (w?.tick(now)) noHook(j, herdrPane!);
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
@@ -1365,6 +1352,7 @@ async function runJob(file: string): Promise<number> {
       if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
+    recorder.flush();
     state({ status: st, rc, end: new Date().toISOString(), ...(reason ? { reason } : {}) });
     console.log(`\n[${j.agent} (TUI) ${"exited"}] ${"answer"}: ${O}.out.md`);
     if (!j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
@@ -1383,7 +1371,7 @@ async function runJob(file: string): Promise<number> {
     const onLine = (l: string, isOut: boolean) => {
       log.write(`${l}\n`); logText += `${l}\n`; lastLine = l; lastAt = Date.now();
       const safe = fmt.show(l);
-      if (isOut) recordProgress(logActivity(l) ?? "output", "log", true);
+      if (isOut) recordProgress(logActivity(l) ?? "output", "log");
       if (isOut && j.budget) feed(mt, l);
       if (j.format === "text") { if (isOut) { stdout += `${l}\n`; process.stdout.write(`${l}\n`); } return; }
       if (safe) process.stdout.write(safe);
@@ -1423,6 +1411,7 @@ async function runJob(file: string): Promise<number> {
     } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); }
     await Promise.race([streams, sleep(5000)]);
     run?.flush();
+    recorder.flush();
   }
   await new Promise((r) => log.end(r));
   const res = fmt.finish(logText, stdout);

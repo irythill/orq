@@ -301,7 +301,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
       top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
-      const evidenceAt=a.progress?.activityAt||a.progress?.startedAt,quiet=evidenceAt&&Date.now()-evidenceAt>=300000?' · no activity '+dur(Math.floor((Date.now()-evidenceAt)/1000)):'';
+      const quiet=a.state==='running'&&a.inactiveForMs!==undefined?' · no activity '+dur(Math.floor(a.inactiveForMs/1000)):'';
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')+quiet);
       const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);

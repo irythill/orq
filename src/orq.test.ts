@@ -113,8 +113,118 @@ test("progress: known stream activities are safe, partial logs are ignored, and 
   assert.equal(logActivity('{"type":"tool_use","part":{"tool":"Read"}}\n{"half'), "Read");
   assert.equal(logActivity("{half"), undefined);
   assert.equal(logActivity("private agent prose"), undefined);
+  assert.equal(logActivity('{"type":"tool_use","part":{"tool":"Read"}}\nprivate agent prose'), undefined);
+  assert.equal(logActivity('{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}'), "assistant");
+  assert.equal(logActivity('{"type":"tool_use","part":{"tool":"OpenCode.Edit"}}\r\n'), "OpenCode.Edit");
   assert.equal(normalizeProgressScreen("⠋ Working (6m 08s)  \n$ git status"), normalizeProgressScreen("⠙ Working (6m 09s)\n$ git status"));
+  assert.equal(normalizeProgressScreen("• Waiting  \n$ status"), normalizeProgressScreen("* Waiting\n$ status"));
   assert.notEqual(normalizeProgressScreen("$ git status\n"), normalizeProgressScreen("$ git diff\n"));
+});
+
+test("progress: scope, authoritative states, reused prefixes and live test queue", async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws"), other = join(root, "other"), state = join(root, "state", "orq", "agents");
+  const prefix = join(ws, ".orquestra", "GH-121", "impl-shared"), jobPrefix = join(ws, ".orquestra", "GH-121", "verify-api");
+  const oldPrefix = join(ws, ".orquestra", "GH-121", "review-old");
+  mkdirSync(state, { recursive: true }); mkdirSync(dirname(prefix), { recursive: true }); mkdirSync(dirname(jobPrefix), { recursive: true });
+  writeFileSync(oldPrefix + ".log", "do not open old run log");
+  writeFileSync(oldPrefix + ".job.json", JSON.stringify({ tui: true, format: "claude", session: "old-session" }));
+  const oldAndLive = [
+    { unit: "old", title: "Old run", agent: "codex", state: "ok" as const, pid: 5, prefix, issue: "GH-121", label: "impl-shared", workspace: ws, startedAt: 1 },
+    { unit: "live", title: "Live run", agent: "custom", state: "running" as const, pid: process.pid, prefix, issue: "GH-121", label: "impl-shared", workspace: ws, role: "fix", startedAt: 2 },
+    { unit: "idle", title: "Idle", agent: "claude", state: "idle" as const, pid: process.pid, prefix, issue: "GH-121", label: "review-api", workspace: ws, startedAt: 3 },
+    { unit: "blocked", title: "Blocked", agent: "claude", state: "running" as const, herdrState: "blocked", pid: process.pid, prefix, issue: "GH-121", label: "impl-api", workspace: ws, startedAt: 4 },
+    { unit: "dead", title: "Dead", agent: "custom", state: "died" as const, pid: 9, prefix, issue: "GH-121", label: "impl-api", workspace: ws, startedAt: 5 },
+    { unit: "old-claude", title: "Old Claude", agent: "claude", state: "ok" as const, pid: 9, prefix: oldPrefix, issue: "GH-121", label: "review-old", workspace: ws, startedAt: 1 },
+    { unit: "foreign", title: "Foreign", agent: "custom", state: "running" as const, pid: process.pid, prefix: join(other, ".orquestra", "GH-1", "impl-api"), issue: "GH-1", label: "impl-api", workspace: other, startedAt: 6 },
+  ];
+  writeFileSync(join(state, "live.json"), JSON.stringify({ prefix, pid: process.pid, progress: { activity: "output", activityAt: 10, activitySource: "log" } }));
+  writeFileSync(prefix + ".log", "safe custom output\r\n");
+  writeFileSync(jobPrefix + ".job.json", JSON.stringify({ cmd: "verify", out: jobPrefix, title: "GH-121 verify api", ws, repo: "api" }));
+  writeFileSync(jobPrefix + ".pid", String(process.pid));
+  const baselinePrefix = join(ws, ".orquestra", "baseline", "api-main.txt"); mkdirSync(dirname(baselinePrefix), { recursive: true });
+  writeFileSync(baselinePrefix + ".job.json", JSON.stringify({ cmd: "baseline", out: baselinePrefix, title: "baseline api main", ws, repo: "api" }));
+  writeFileSync(baselinePrefix + ".pid", String(process.pid));
+  const stalePrefix = join(ws, ".orquestra", "GH-121", "verify-old");
+  writeFileSync(stalePrefix + ".job.json", JSON.stringify({ cmd: "verify", out: stalePrefix, title: "old verify", ws, repo: "api" }));
+  writeFileSync(stalePrefix + ".done", "status=ok\n");
+  utimesSync(stalePrefix + ".done", new Date(1), new Date(1));
+  const endedTest = join(ws, ".orquestra", "GH-121", "verify-ended");
+  writeFileSync(endedTest + ".job.json", JSON.stringify({ cmd: "verify", out: endedTest, title: "ended verify", ws, repo: "api" }));
+  writeFileSync(endedTest + ".done", "status=fail\n"); writeFileSync(endedTest + ".log", "never open ended log");
+  const queue = join(root, "state", "orq", "locks", "verify"); mkdirSync(queue, { recursive: true });
+  const lock = join(queue, "queue.json"); writeFileSync(lock, JSON.stringify({ pid: process.pid, label: "verify GH-121 api", held: false }));
+  const now = Date.now();
+  const previous = { ...process.env };
+  try {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { collectProgress } = await import("./progress.js");
+    const opened: string[] = [];
+    let rows = collectProgress([ws], oldAndLive, now, 24, (file) => opened.push(file));
+    assert.deepEqual(rows.filter((r) => r.kind === "agent").map((r) => [r.unit, r.state]), [["old", "ended"], ["old-claude", "ended"], ["live", "running"], ["idle", "idle"], ["blocked", "blocked"], ["dead", "died"]]);
+    assert.equal(rows.find((r) => r.unit === "live")?.phase, "fix");
+    assert.equal(rows.some((r) => r.unit === "foreign"), false);
+    assert.equal(opened.some((file) => file.startsWith(oldPrefix)), false);
+    assert.equal(rows.filter((r) => r.kind === "verify").length, 1);
+    assert.deepEqual([rows.find((r) => r.label === "verify-ended")?.state, rows.find((r) => r.label === "verify-ended")?.status], ["ended", "fail"]);
+    assert.equal(opened.includes(endedTest + ".log"), false);
+    assert.equal(rows.find((r) => r.kind === "verify")?.state, "queued");
+    assert.equal(rows.filter((r) => r.kind === "baseline").length, 1);
+    assert.equal(rows.some((r) => r.label === "verify-old"), false);
+    writeFileSync(lock, JSON.stringify({ pid: process.pid, label: "verify GH-121 api", held: true }));
+    rows = collectProgress([ws], oldAndLive, now, 24, (file) => opened.push(file));
+    assert.equal(rows.find((r) => r.kind === "verify")?.state, "running");
+    writeFileSync(jobPrefix + ".done", "status=ok at=2026-12-26T00:00:00Z\n"); rmSync(jobPrefix + ".pid");
+    rows = collectProgress([ws], oldAndLive, now, 24, (file) => opened.push(file));
+    assert.deepEqual([rows.find((r) => r.kind === "verify")?.state, rows.find((r) => r.kind === "verify")?.status], ["ended", "ok"]);
+  } finally { for (const k of Object.keys(process.env)) if (!(k in previous)) delete process.env[k]; Object.assign(process.env, previous); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("progress recorder: repeated output is throttled and screen/worktree changes persist on each tick", async () => {
+  const { createProgressRecorder, createTuiEvidence, inactivityMs } = await import("./progress.js");
+  let now = 1_000; const writes: { activity: string; activityAt: number; activitySource: string }[] = [];
+  const recorder = createProgressRecorder((r) => writes.push({ ...r }), () => now);
+  recorder.record("output", "log"); now += 1_000; recorder.record("output", "log");
+  assert.equal(writes.length, 1);
+  now += 4_000; recorder.record("output", "log"); assert.equal(writes.length, 2);
+  for (const label of ["screen changed", "worktree changed", "screen changed"]) { now += 1_000; recorder.record(label, label.startsWith("screen") ? "screen" : "worktree", true); }
+  assert.deepEqual(writes.slice(-3).map((r) => r.activityAt), [7_000, 8_000, 9_000]);
+  assert.deepEqual(Object.keys(writes.at(-1)!).sort(), ["activity", "activityAt", "activitySource"]);
+  assert.equal(JSON.stringify(writes).includes("screen text"), false);
+  assert.equal(inactivityMs(30_000, undefined), undefined);
+  assert.equal(inactivityMs(400_000, 100_000), 300_000);
+  const screenWrites: { activity: string; activityAt: number; activitySource: string }[] = [];
+  const screenRecorder = createProgressRecorder((r) => screenWrites.push({ ...r }), () => now);
+  const evidence = createTuiEvidence((activity, source) => screenRecorder.record(activity, source, true));
+  evidence("⠋ Working (6m 08s)\n$ status", "tree-a"); now++;
+  evidence("⠙ Working (6m 09s)\n$ status", "tree-a"); assert.equal(screenWrites.length, 0);
+  evidence("⠙ Working (6m 10s)\n$ diff", "tree-a"); now++;
+  evidence("⠙ Working (6m 11s)\n$ diff", "tree-b"); now++;
+  evidence("⠙ Working (6m 12s)\n$ log", "tree-b");
+  assert.deepEqual(screenWrites.map((r) => r.activityAt), [now - 2, now - 1, now]);
+  assert.equal(JSON.stringify(screenWrites).includes("$ log"), false);
+});
+
+test("progress watch step emits changes once and one terminal reading", async () => {
+  const { progressWatchStep } = await import("./commands/progress.js");
+  const base = { unit: "u", kind: "agent" as const, phase: "impl" as const, state: "running" as const, observedAt: 1 };
+  const seen = new Map<string, string>();
+  assert.equal(progressWatchStep(seen, [base]).length, 1);
+  assert.equal(progressWatchStep(seen, [base]).length, 0);
+  assert.equal(progressWatchStep(seen, [{ ...base, activity: "Read", observedAt: 2 }]).length, 1);
+  const ended = progressWatchStep(seen, [{ ...base, state: "ended", status: "ok", observedAt: 3 }]);
+  assert.deepEqual(ended.map((p) => p.status), ["ok"]);
+  assert.equal(progressWatchStep(seen, [{ ...base, state: "ended", status: "ok", observedAt: 4 }]).length, 0);
+});
+
+test("progress rejects missing values and non-numeric watch intervals", async () => {
+  const { progress } = await import("./commands/progress.js"), errors: string[] = [], error = console.error;
+  console.error = (s: string) => errors.push(s);
+  try {
+    assert.equal(await progress(["-w"]), 2);
+    assert.equal(await progress(["--issue"]), 2);
+    assert.equal(await progress(["--watch", "--interval", "soon"]), 2);
+  } finally { console.error = error; }
+  assert.equal(errors.length, 3);
 });
 
 test("progress: idle alive and dead runs keep missing evidence absent", async () => {
@@ -125,7 +235,10 @@ test("progress: idle alive and dead runs keep missing evidence absent", async ()
   const previous = { ...process.env };
   try {
     process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
-    const { collectProgress } = await import("./progress.js"), rows = collectProgress([ws], 50_000);
+    const { collectProgress } = await import("./progress.js"), rows = collectProgress([ws], [
+      { unit: "alive-unit", title: "Build", agent: "codex", role: "impl", state: "running", pid: process.pid, prefix, issue: "GH-121", label: "impl-demo", workspace: ws, startedAt: 1000 },
+      { unit: "dead-unit", title: "Gone", agent: "custom", state: "died", pid: 999999999, prefix: `${prefix}-dead`, issue: "GH-121", label: "impl-demo-dead", workspace: ws, startedAt: 2000 },
+    ], 50_000);
     assert.equal(rows.find((p) => p.unit === "alive-unit")?.state, "running");
     assert.equal(rows.find((p) => p.unit === "dead-unit")?.state, "died");
     assert.equal(rows.find((p) => p.unit === "alive-unit")?.activityAt, undefined);
@@ -133,6 +246,28 @@ test("progress: idle alive and dead runs keep missing evidence absent", async ()
   } finally {
     for (const k of Object.keys(process.env)) if (!(k in previous)) delete process.env[k];
     Object.assign(process.env, previous); rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("progress: Claude transcript activity uses its event timestamp and config fallback", async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws"), cfg = join(root, "claude"), prefix = join(ws, ".orquestra", "GH-121", "impl-screen");
+  const stateDir = join(root, "state", "orq", "agents"); mkdirSync(stateDir, { recursive: true }); mkdirSync(dirname(prefix), { recursive: true });
+  const transcript = join(cfg, "projects", "workspace-slug", "session-progress.jsonl"); mkdirSync(dirname(transcript), { recursive: true });
+  writeFileSync(transcript, JSON.stringify({ type: "assistant", timestamp: "1970-01-01T00:01:40.000Z", message: { content: [{ type: "text", text: "private prose" }] } }) + "\r\n");
+  utimesSync(transcript, new Date(500_000), new Date(500_000));
+  writeFileSync(prefix + ".job.json", JSON.stringify({ tui: true, format: "claude", session: "session-progress", env: {} }));
+  writeFileSync(join(stateDir, "claude-unit.json"), JSON.stringify({ prefix, pid: process.pid, progress: { activity: "screen changed", activityAt: 50_000, activitySource: "screen" } }));
+  const oldState = process.env.XDG_STATE_HOME, oldClaude = process.env.CLAUDE_CONFIG_DIR;
+  process.env.XDG_STATE_HOME = env.XDG_STATE_HOME; process.env.CLAUDE_CONFIG_DIR = cfg;
+  try {
+    const { collectProgress } = await import("./progress.js");
+    const row = collectProgress(undefined, [{ unit: "claude-unit", title: "Screen", agent: "claude", state: "running", pid: process.pid,
+      prefix, issue: "GH-121", label: "impl-screen", workspace: ws, startedAt: 10_000 }], 600_000)[0];
+    assert.deepEqual([row.activity, row.activitySource, row.activityAt], ["assistant", "transcript", 100_000]);
+  } finally {
+    if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState;
+    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
+    rmSync(root, { recursive: true, force: true });
   }
 });
 
@@ -803,7 +938,7 @@ test("orq up parses workspace and conductor arguments and makes tmux-safe sessio
 });
 
 test("orq up --print emits a tmux session plan without invoking tmux", () => {
-  const { root, env } = sandbox();
+  const { root, env, run } = sandbox();
   writeFileSync(join(root, ".orquestra-conductor.md"), "instructions\n");
   const r = spawnSync(process.execPath, [CLI, "up", "--print"], { env: { ...env, PATH: "", TMUX: "" }, cwd: root, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
@@ -4195,7 +4330,7 @@ test("board: agents, queue, claims, quota and blocks from fake state files, plai
 test("board: snapshot resolves display names from config and the terminal renders them", async (t) => {
   const { snapshot, render } = await import("./commands/board.js");
   const { markCollected } = await import("./ci.js");
-  const { root, env } = sandbox();
+  const { root, env, run } = sandbox();
   const config = join(root, "config.toml"), primary = join(root, "primary"), secondary = join(root, "secondary");
   const registry = join(env.XDG_STATE_HOME, "orq", "agents"), quota = join(env.XDG_STATE_HOME, "orq", "board", "quota.txt");
   const saved = { XDG_STATE_HOME: process.env.XDG_STATE_HOME, ORQ_CONFIG: process.env.ORQ_CONFIG };
@@ -4207,6 +4342,7 @@ test("board: snapshot resolves display names from config and the terminal render
   });
   process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
   process.env.ORQ_CONFIG = config;
+  (env as Record<string, string | undefined>).ORQ_CONFIG = config;
   writeFileSync(config, '[agents.codex]\ndisplay_name = "Builder"\n');
   writeAtomic(join(secondary, ".orq", "workspace.toml"), '[agents.codex]\ndisplay_name = "Reviewer"\n');
   writeAtomic(quota, "\n");
@@ -4233,6 +4369,14 @@ test("board: snapshot resolves display names from config and the terminal render
   assert.deepEqual(agents.get("impl-live"), ["codex", "Builder"]);
   assert.deepEqual(agents.get("impl-default"), ["claude", undefined]);
   assert.deepEqual(agents.get("review-gone"), ["codex", "Reviewer"]);
+  for (const a of board.agents) {
+    const mapped = board.progress.find((p) => p.unit === a.unit);
+    assert.equal(a.progress?.state, mapped?.state);
+    assert.equal(a.progress?.status, mapped?.status);
+  }
+  const progressJson = JSON.parse(run("progress", "-w", primary, "--json").stdout) as { unit: string; state: string; status?: string }[];
+  const liveProgress = board.progress.filter((p) => p.workspace === primary && (p.state === "running" || p.state === "idle" || p.state === "blocked" || p.state === "queued"));
+  assert.deepEqual(progressJson.map((p) => [p.unit, p.state, p.status]), liveProgress.map((p) => [p.unit, p.state, p.status]));
 
   const output = render(board, "terminal", 100, "none").join("\n");
   assert.match(output, /impl-live\s+Builder\s+codex-model/);
@@ -4401,6 +4545,8 @@ test("board: render colors only when asked, activity from the log tail", async (
   assert.ok(render(s, "gunmetal", 80, "basic").join("\n").includes("\x1b[36m"));
   assert.equal(activity(`{"type":"text","part":{"text":"hello"}}\n{"partial`), "hello");
   assert.equal(activity("a\nlast words\n\n"), "last words");
+  assert.doesNotMatch(render({ ...s, agents: [{ unit: "u", title: "t", agent: "a", pid: 1, issue: "GH-1", label: "impl-a", state: "running", secs: 900, age: 0,
+    progress: { unit: "u", kind: "agent", phase: "impl", state: "running", startedAt: Date.now() - 900_000, observedAt: Date.now() } }] }, "gunmetal", 100, "none").join("\n"), /no activity/);
   assert.deepEqual([dur(5), dur(65), dur(3700), dur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
 });
 
