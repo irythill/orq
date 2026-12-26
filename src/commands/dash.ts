@@ -14,7 +14,7 @@ import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
 import { recordPick } from "./pick.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
-import { inboxSignature, listUnacked } from "../inbox.js";
+import { inboxSignature, listUnacked, type Listed } from "../inbox.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
 const DEFAULT_PORT = 4747;
@@ -323,14 +323,83 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
 
 let inboxMoreOpen=false;
-function renderInbox(payload){const c=box('inbox'),active=document.activeElement,focused=active?.dataset?.inboxToggle,focusedAnswer=active?.dataset?.inboxAnswer;c.replaceChildren();const events=payload.events||[],total=payload.total||0;
+let inboxDrawn;
+const inboxAges=new Map(),inboxAnswers=new Map();
+
+/** Keep the disclosure by event ID so its open state, text and in-flight load survive a redraw. */
+function inboxAnswer(e){
+  const previous=inboxAnswers.get(e.id);
+  if(previous&&previous.issue===e.issue&&previous.file===e.answer)return previous.details;
+  const details=el('details','issue-answer'),summary=el('summary','',e.answer),body=el('pre','muted','Open to load answer…');
+  summary.dataset.inboxAnswer=e.id;
+  details.append(summary,body);
+  let loading=false,loaded=false;
+  details.addEventListener('toggle',async()=>{
+    if(!details.open||loading||loaded)return;
+    loading=true;
+    body.textContent='Loading…';
+    try{
+      const r=await fetch('/api/issues/'+encodeURIComponent(e.issue)+'/answer?file='+encodeURIComponent(e.answer),{cache:'no-store'});
+      if(!r.ok)throw Error();
+      body.textContent=await r.text();
+      loaded=true;
+    }catch{body.textContent='Answer unavailable'}
+    finally{loading=false}
+  });
+  inboxAnswers.set(e.id,{issue:e.issue,file:e.answer,details,summary});
+  return details;
+}
+
+function inboxRow(e){
+  const row=el('div','row'+(e.loud?' text-err':'')),age=el('span','muted',dur(e.age)+' ago');
+  inboxAges.set(e.id,age);
+  const context=[e.issue,e.title,e.owner].filter(Boolean).join(' · ');
+  row.append(el('b','',e.kind),el('span',e.loud?'text-err':'muted',' · '+e.status),
+    el('span','muted',context?' · '+context+' · ':' · '),age,el('span','muted',' · '+e.state));
+  if(e.issue&&e.answer)row.append(inboxAnswer(e));
+  return row;
+}
+
+/** Redraw only when something other than age changes. */
+function renderInbox({events,total}){
+  const drawn=JSON.stringify([total,events.map(({age,...e})=>e)]);
+  if(drawn===inboxDrawn){
+    for(const e of events)inboxAges.get(e.id).textContent=dur(e.age)+' ago';
+    return;
+  }
+  inboxDrawn=drawn;
+  const c=box('inbox'),active=document.activeElement,focusedMore=active?.dataset?.inboxToggle,focusedAnswer=active?.dataset?.inboxAnswer;
+  const answers=new Set(events.filter(e=>e.issue&&e.answer).map(e=>e.id));
+  for(const id of inboxAnswers.keys())if(!answers.has(id))inboxAnswers.delete(id);
+  inboxAges.clear();
+  c.replaceChildren();
   if(!events.length){c.append(el('div','muted','Nothing waiting'));return}
-  const shown=events.slice(0,10),loud=shown.filter(e=>e.loud),normal=shown.filter(e=>!e.loud);
-  for(const e of [...loud,...normal]){const row=el('div','row'+(e.loud?' text-err':'')),kind=el('b','',e.kind),status=el('span',e.loud?'text-err':'muted',e.status),meta=el('span','muted',[e.issue,e.title,e.owner,dur(e.age)+' ago',e.state].filter(Boolean).join(' · '));row.append(kind,status,meta);
-    if(e.answer&&e.issue){const details=el('details','issue-answer'),summary=el('summary','',e.answer),body=el('pre','muted','Open to load answer…');summary.dataset.inboxAnswer=e.issue+'\n'+e.answer;details.append(summary,body);let loaded=false;details.addEventListener('toggle',async()=>{if(!details.open||loaded)return;loaded=true;try{const r=await fetch('/api/issues/'+encodeURIComponent(e.issue)+'/answer?file='+encodeURIComponent(e.answer),{cache:'no-store'});body.textContent=r.ok?await r.text():'Answer unavailable'}catch{body.textContent='Answer unavailable'}});row.append(details)}c.append(row)}
+  for(const e of events.slice(0,10))c.append(inboxRow(e));
   if(total>events.length)c.append(el('div','muted','Showing '+events.length+' of '+total+' events'));
-  if(events.length>10){const rest=el('details','ended');rest.open=inboxMoreOpen;rest.addEventListener('toggle',()=>{inboxMoreOpen=rest.open});const summary=el('summary','muted',rest.open?'Hide remaining':'Show '+(events.length-10)+' more');summary.dataset.inboxToggle='more';rest.append(summary);for(const e of events.slice(10)){const row=el('div','row'+(e.loud?' text-err':''));row.append(el('b','',e.kind),el('span','muted',[e.status,e.issue,e.title,e.owner,dur(e.age)+' ago',e.state].filter(Boolean).join(' · ')));rest.append(row)}c.append(rest)}
-  if(focused){const button=c.querySelector('[data-inbox-toggle]');if(button)button.focus()}else if(focusedAnswer){const button=[...c.querySelectorAll('[data-inbox-answer]')].find(n=>n.dataset.inboxAnswer===focusedAnswer);if(button)button.focus()}}
+  let more;
+  if(events.length>10){
+    const rest=el('details','ended');
+    more=el('summary','muted');
+    more.dataset.inboxToggle='more';
+    rest.open=inboxMoreOpen;
+    const label=()=>{more.textContent=rest.open?'Hide remaining':'Show '+(events.length-10)+' more'};
+    label();
+    rest.addEventListener('toggle',()=>{
+      if(!rest.isConnected)return;
+      inboxMoreOpen=rest.open;
+      label();
+    });
+    rest.append(more);
+    for(const e of events.slice(10))rest.append(inboxRow(e));
+    c.append(rest);
+  }
+  if(focusedMore)more?.focus();
+  else if(focusedAnswer){
+    const summary=inboxAnswers.get(focusedAnswer)?.summary;
+    summary?.focus();
+    if(document.activeElement!==summary)more?.focus();
+  }
+}
 
 function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
@@ -442,11 +511,13 @@ document.getElementById('gc').disabled=!actionToken;document.getElementById('gc'
 document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 
+type InboxEvent = Pick<Listed, "id" | "at" | "kind" | "state" | "owner" | "issue" | "title" | "status" | "loud" | "answer">;
+
 export interface DashServerOptions {
   getBoard: () => Promise<Snapshot>;
   getStats?: () => Promise<unknown>;
   getIssues?: () => Promise<unknown>;
-  getInbox?: () => Promise<{ events: unknown[]; total: number }>;
+  getInbox?: () => Promise<{ events: Listed[]; total: number }>;
   workspaces?: string[];
   token?: string;
   readOnly?: boolean;
@@ -915,7 +986,7 @@ function scrub(value: unknown): unknown {
 /** Creates the dashboard handler with token and same-origin authorization for its small action API. */
 export function createDashHandler(options: DashServerOptions) {
   let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
-  let inboxAt = 0, inboxSig = "", inboxValue: { events: Record<string, unknown>[]; total: number } | undefined;
+  let inboxAt = 0, inboxSig = "", inboxValue: { events: InboxEvent[]; total: number } | undefined;
   let conductorNames = new Map<string, string>();
   const workPreviews = new Map<string, WorkPreview>();
   const tails = new Map<string, { at: number; value: TailReply }>();
@@ -1014,19 +1085,22 @@ export function createDashHandler(options: DashServerOptions) {
         if (!issuesValue || Date.now() - issuesAt > 3000) { issuesValue = options.getIssues ? await options.getIssues() : []; issuesAt = Date.now(); }
         data = withWorkAvailability(issuesValue);
       } else if (path === "/api/inbox") {
-        const sig = `${inboxSignature()}|${(options.workspaces ?? []).join(",")}`;
+        const workspaces = options.workspaces ?? [], sig = `${inboxSignature()}|${workspaces.join(",")}`;
         if (!inboxValue || inboxSig !== sig || Date.now() - inboxAt >= 15_000) {
-          const all = options.getInbox ? undefined : listUnacked(options.workspaces ?? []);
-          const source = options.getInbox ? await options.getInbox() : { events: all!, total: all!.length };
-          const events = source.events.slice(0, 100).map((raw: any) => ({
-            kind: raw.kind, state: raw.state, owner: raw.owner,
-            issue: raw.issue, title: raw.title, status: raw.status, loud: raw.loud,
-            age: Math.max(0, Math.floor((Date.now() - raw.at) / 1000)),
-            ...(raw.answer && raw.issue && answerFile(options.workspaces ?? [], raw.issue, basename(raw.answer)) ? { answer: basename(raw.answer) } : {}),
-          }));
-          inboxValue = { events, total: source.total }; inboxAt = Date.now(); inboxSig = sig;
+          const all = options.getInbox ? await options.getInbox() : undefined;
+          const source = all?.events ?? listUnacked(workspaces);
+          const events = source.toSorted((a, b) => Number(b.loud) - Number(a.loud) || b.at - a.at).slice(0, 100)
+            .map(({ id, at, kind, state, owner, issue, title, status, loud, answer }) => {
+              const file = answer && basename(answer);
+              return { id, at, kind, state, owner, issue, title, status, loud,
+                answer: file && issue && answerFile(workspaces, issue, file) ? file : undefined };
+            });
+          inboxValue = { events, total: all?.total ?? source.length }; inboxAt = Date.now(); inboxSig = sig;
         }
-        data = { events: inboxValue.events.map((event) => ({ ...event, owner: conductorNames.get(String(event.owner)) ?? event.owner })), total: inboxValue.total };
+        const now = Date.now();
+        data = { events: inboxValue.events.map(({ at, ...event }) => ({
+          ...event, owner: conductorNames.get(event.owner) || event.owner, age: Math.max(0, Math.floor((now - at) / 1000)),
+        })), total: inboxValue.total };
       } else {
         if (!statsValue || Date.now() - statsAt > 5000) { statsValue = options.getStats ? await options.getStats() : (await options.getBoard()).scoreboard; statsAt = Date.now(); }
         data = statsValue;
