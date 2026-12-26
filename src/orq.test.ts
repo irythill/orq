@@ -3752,6 +3752,78 @@ test("hookWatch: no signal while a subagent runs or the screen/worktree moves; a
   assert.deepEqual(run([sub, sub, sub, sub, "● Done.\n> "]), [11]);
 });
 
+test("hookWatch: herdr's status lagging the hook does not start a new turn, but a real one still is", async () => {
+  const { hookWatch } = await import("./commands/agent.js");
+  const T = Date.now() - 600_000, s = 15_000, probe = () => ({ screen: "", tree: "" });
+  const run = (sts: string[], o: { step?: number; done?: boolean; removeAt?: number; rewriteAt?: number } = {}) => {
+    const d = join(mkdtempSync(join(tmpdir(), "orq-watch-lag-")), "x.done"), step = o.step ?? s;
+    const finish = (at: number) => { writeFileSync(d, "status=ok"); utimesSync(d, new Date(at), new Date(at)); };
+    if (o.done !== false) finish(T);
+    let i = 0;
+    const w = hookWatch({ done: d, graceMs: 90_000, status: () => sts[i], probe });
+    let fired = -1;
+    for (; i < sts.length; i++) {
+      const now = T + (i + 1) * step;
+      if (i === o.removeAt) rmSync(d);
+      if (i === o.rewriteAt) finish(now - 1_000);
+      if (w.tick(now)) { fired = i; break; }
+    }
+    return fired;
+  };
+  // The tick right after the hook wrote .done still reads "working" (herdr lags), then settles idle: no turn.
+  assert.equal(run(["working", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  // A real new turn: idle seen after .done, then busy, then quiet past the grace -> still signalled.
+  assert.notEqual(run(["working", "idle", "working", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  // Busy for 30s+ straight after .done with no idle tick in between (a follow-up typed at once) -> signalled too.
+  assert.notEqual(run(["working", "working", "working", "idle", "idle", "idle", "idle", "idle", "idle", "idle"]), -1);
+  const quiet = Array<string>(9).fill("idle");
+  // Ticks 5 s apart: a lag of several ticks under 30 s, or one shown as blocked, is still the turn that ended.
+  assert.equal(run([...Array<string>(5).fill("working"), ...Array<string>(30).fill("idle")], { step: 5_000 }), -1);
+  assert.equal(run(["blocked", ...quiet]), -1);
+  // No .done (first turn, or removed by -R): a busy reading starts the watch at once.
+  assert.notEqual(run(["working", ...quiet], { done: false }), -1);
+  assert.notEqual(run(["idle", "idle", "working", ...quiet], { removeAt: 2 }), -1);
+  // .done rewritten by a second turn: its own lag doesn't inherit the idle seen after the first one.
+  assert.equal(run(["idle", "idle", "working", "working", ...quiet], { rewriteAt: 3 }), -1);
+});
+
+test("noHook: a confirmed answer is preserved at .out.md.prev, a prior tentative one is not", async () => {
+  const { noHook } = await import("./commands/agent.js");
+  const baseJob = {
+    agent: "fake", title: "t", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
+    unset: [] as string[], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain" as const,
+    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+    owner: "", token: "", // no token: finishDone persists nothing to the inbox, keeping this test self-contained
+  };
+
+  // A confirmed turn ended (status=ok) with a real answer: it must survive at .out.md.prev.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.done`, "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
+    writeFileSync(`${O}.out.md`, "the real answer");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(readFileSync(`${O}.out.md.prev`, "utf8"), "the real answer");
+    assert.ok(readFileSync(`${O}.out.md`, "utf8").includes(`${O}.out.md.prev`));
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=unconfirmed rc=0 reason=no-hook/);
+  }
+
+  // A previous tick already left a tentative no-hook .done: nothing to preserve, no .prev written.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
+    writeFileSync(`${O}.out.md`, "an earlier tentative answer");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(existsSync(`${O}.out.md.prev`), false);
+  }
+
+  // No .done at all (the first turn): nothing to preserve either.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(existsSync(`${O}.out.md.prev`), false);
+  }
+});
+
 test("orq wait: a tentative no-hook .done is held while the agent is open, the late hook's .done is the answer", async () => {
   const { doneLine, tentative } = await import("./commands/wait.js");
   const { isLoud } = await import("./notice.js");
