@@ -57,13 +57,16 @@ export function strategy(c: Capabilities): Strategy {
 /** Timeout for `orq wait` inside one foreground call: leave a margin under the harness limit. */
 export const loopTimeout = (c: Capabilities) => Math.max(30, c.foregroundTimeout - 30);
 
-/** The "Waiting strategy" section embedded in the generated conductor instructions. */
+/** The "Waiting strategy" section embedded in the generated conductor instructions. The "on start or resume, run
+ *  `orq inbox`" catch-up sentence lives only in templates/conductor.instructions.md's own step 1, not here — that
+ *  template already embeds this text's output, so repeating it here would print it twice in the generated file. */
 export function strategyText(agent: string, c: Capabilities): string {
-  const herdr = "In herdr (`HERDR_ENV=1`) the done line is typed into your pane by herdr: that is your wake-up; dispatch, report in one line and end your turn.";
+  const herdr = "In herdr (`HERDR_ENV=1`) the done line is typed into your pane by herdr: that is your wake-up; dispatch, report in one line and end your turn. CI and review events arrive the same way; nothing else is needed.";
   if (strategy(c) === "background-task") return `## Waiting strategy: background task (${agent})
 ${herdr}
 Elsewhere: after dispatching, run \`orq wait --any <prefix>...\` as a **background task** of your harness and end your
-turn. Its exit starts your next turn; its output is the done line. Wait again for the prefixes still pending.`;
+turn. Its exit starts your next turn; its output is the done line. Wait again for the prefixes still pending. With no
+child pending but a PR's CI running, wait the same way on \`orq inbox --wait\` instead (exit 124 = nothing yet).`;
   if (strategy(c) === "manual") return `## Waiting strategy: manual (${agent})
 ${herdr}
 Elsewhere your harness can neither wake you when a child ends nor keep a foreground wait open, so you cannot continue
@@ -82,7 +85,8 @@ wake-up. After dispatching, report in one line, then loop:
 2. Exit 0/1 = a done line: act on it (verify, review, fix) and keep looping over what is still pending.
 3. Exit 124 = nothing finished yet: give the user a one-line status and go back to 1. A timeout is not a failure:
    never dispatch the same child again because of it (\`<prefix>.done\` missing = still running).
-The loop is the one allowed blocking wait. If the user writes in between, answer, then resume the loop. If you must end
-your turn with children still pending, say plainly that you will **not** continue by yourself and that the user has to
-message you (e.g. "status") to resume.`;
+The loop is the one allowed blocking wait. With no child pending but a PR's CI running, loop on
+\`orq inbox --wait --timeout ${t}\` the same way instead. If the user writes in between, answer, then resume the loop.
+If you must end your turn with children still pending, say plainly that you will **not** continue by yourself and that
+the user has to message you (e.g. "status") to resume.`;
 }
