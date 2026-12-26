@@ -7878,7 +7878,7 @@ test("inbox: a tentative unconfirmed event is superseded once its run's final ou
 
 test("inbox: concurrent writers of the same event produce one; of different events lose none", async () => {
   const st = mkdtempSync(join(tmpdir(), "orq-inbox-"));
-  const inboxJs = fileURLToPath(new URL("./inbox.js", import.meta.url));
+  const inboxJs = new URL("./inbox.js", import.meta.url).href; // a URL: Windows refuses to import a "D:\\..." path
   const script = join(st, "writer.mjs");
   writeFileSync(script, `import { writeEvent } from ${JSON.stringify(inboxJs)};
 const [, , prefix, token, status] = process.argv;
@@ -7886,8 +7886,11 @@ writeEvent({ kind: "done", owner: "me", title: "t", status, loud: false, line: "
 `);
   const prefix = join(st, "ws", ".orquestra", "GH-10", "impl");
   const childEnv = { ...process.env, XDG_STATE_HOME: st };
-  const runWriter = (token: string, status: string) => new Promise<void>((res) => {
-    spawn(process.execPath, [script, prefix, token, status], { env: childEnv }).on("close", () => res());
+  const runWriter = (token: string, status: string) => new Promise<void>((res, rej) => {
+    let err = "";
+    const child = spawn(process.execPath, [script, prefix, token, status], { env: childEnv });
+    child.stderr.on("data", (d) => { err += d; });
+    child.on("close", (code) => code === 0 ? res() : rej(new Error(`writer ${status} exited ${code}: ${err}`)));
   });
   // Five processes racing to write the exact same event (same token+status): exactly one survives.
   await Promise.all(Array.from({ length: 5 }, () => runWriter("tok-a", "ok")));
