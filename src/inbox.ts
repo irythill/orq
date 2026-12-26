@@ -116,13 +116,6 @@ export function ackIssue(ws: string, issue: string, me: string): number {
   return evs.length;
 }
 
-/** Acks every one of `me`'s CONSUMED events (`orq inbox ack --all`). Returns how many. */
-export function ackAll(me: string): number {
-  const evs = allEvents().filter((e) => effectiveOwner(e) === me && hasState(e.id, "consumed") && !hasState(e.id, "acked"));
-  for (const e of evs) setState(e.id, "acked");
-  return evs.length;
-}
-
 /** Persists one run's `done` outcome, addressed by its workspace and issue (both inferred from `prefix`, the same
  *  way `<ws>/.orquestra/<issue>/...` is built everywhere else). `line` is the harness-neutral `[ORQ AGENT DONE] ...`
  *  form (`formatDoneLine` in src/commands/wait.ts), not the herdr-specific notice text; `loud` is notice.ts's own

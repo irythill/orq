@@ -5,7 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DEFAULTS, merge, type Obj } from "./config.js";
@@ -7811,7 +7811,7 @@ test("agent: finishDone reads the current owner/token from job.json, not the liv
   await withInboxState(async () => {
     const { finishDone } = await import("./commands/agent.js");
     const { allEvents, effectiveOwner } = await import("./inbox.js");
-    const prefix = join(tmpdir(), "ws6", ".orquestra", "GH-40", "impl");
+    const prefix = join(process.env.XDG_STATE_HOME!, "ws", ".orquestra", "GH-40", "impl");
     mkdirSync(dirname(prefix), { recursive: true });
     const staleJob = {
       agent: "fake", title: "t", repo: "/r", dir: "/r", prefix, prompt: "/p", argv: [] as string[], env: {},
@@ -7837,7 +7837,7 @@ test("inbox: two owners never see each other's events; a claim takeover or orq h
   await withInboxState(async () => {
     const { writeEvent, effectiveOwner, eventsFor } = await import("./inbox.js");
     const { handoffFile } = await import("./paths.js");
-    const ws = join(tmpdir(), "ws2"), issue = "GH-9", prefix = join(ws, ".orquestra", issue, "impl");
+    const ws = join(process.env.XDG_STATE_HOME!, "ws"), issue = "GH-9", prefix = join(ws, ".orquestra", issue, "impl");
     const ev = writeEvent({ kind: "done", owner: "pane-a", title: "t", status: "ok", loud: false, line: "line", prefix, token: "tok-1", ws, issue });
     // No claim file yet: the recorded owner (pane-a) gets it; pane-b doesn't.
     assert.equal(effectiveOwner(ev), "pane-a");
@@ -8140,6 +8140,32 @@ test("orq wait: marks the real inbox event consumed even when the prefix is type
     assert.equal(hasState(events[0].id, "consumed"), true, "orq wait marked the real event consumed");
     const wrongId = eventId("done", relative, token, "ok"); // what the bug used to hash from the typed, relative form
     assert.equal(hasState(wrongId, "consumed"), false, "no stray marker for an id that was never actually written");
+  });
+});
+
+test("orq wait: a verify/baseline run typed as a relative prefix marks its event consumed, and a died one persists under the launch id", async () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const O = join(root, ".orquestra", "GH-61"), out = join(O, "verify-api"), dead = join(O, "verify-dead");
+  mkdirSync(O, { recursive: true });
+  const ended = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return writeEvent({ kind: "done", owner: "me", title: "v", status: "ok", loud: false, line: "l", prefix: out, token: "tok-v", ws: root, issue: "GH-61" });
+  });
+  writeFileSync(`${out}.job.json`, JSON.stringify({ cmd: "verify", title: "v", out, owner: "me", token: "tok-v" }));
+  writeFileSync(`${out}.done`, "status=ok\n");
+  writeFileSync(`${dead}.job.json`, JSON.stringify({ cmd: "verify", title: "d", out: dead, owner: "me", token: "tok-d" }));
+  writeFileSync(`${dead}.pid`, String(spawnSync(process.execPath, ["-e", ""]).pid));
+  const w = spawnSync(process.execPath, [CLI, "wait", "--timeout", "20", ...[out, dead].map((p) => relative(root, p))], { env, cwd: root, encoding: "utf8" });
+  assert.equal(w.status, 1, w.stdout + w.stderr);
+  await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { eventId, hasState, readEvent } = await import("./inbox.js");
+    assert.equal(hasState(ended.id, "consumed"), true);
+    const died = readEvent(eventId("done", dead, "tok-d", "died"));
+    assert.equal(died?.issue, "GH-61");
+    assert.equal(hasState(died!.id, "consumed"), true);
   });
 });
 
