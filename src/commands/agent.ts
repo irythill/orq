@@ -357,7 +357,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     ackInboxForPrefix(O);
-    for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
+    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes"]) rmSync(O + s, { force: true });
     if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
     // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
@@ -372,7 +372,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
@@ -876,6 +876,13 @@ export function missedTurn(done: string, busyAt: number, idleSince: number, grac
   try { return statSync(done).mtimeMs < busyAt; } catch { return true; }
 }
 
+/** A busy/blocked reading seen once a `.done` exists starts a new turn only if the pane was seen idle after that
+ *  `.done` was written (`idleSeenSinceDone`) or it has stayed busy for at least this long since its mtime without
+ *  an idle tick in between (a follow-up typed at once, no idle observed): herdr's own status lags the hook by up
+ *  to a poll interval, so a reading from right after `.done` is written would otherwise look like a fresh turn
+ *  that never got its own hook. */
+const NEW_TURN_BUSY_MS = 30_000;
+
 const NO_HOOK_GRACE_S = 90;
 
 /** What a -T screen looks like on one tick: its last lines (undefined when unreadable) and the worktree's state. */
@@ -890,15 +897,26 @@ export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
 }
 
 /** Watches a -T turn on herdr for its missing hook. Each `tick` reads herdr's status for the pane (`status`) and, once
- *  the turn looks over without .done being rewritten, the screen and worktree (`probe`); true = signal it now. */
+ *  the turn looks over without .done being rewritten, the screen and worktree (`probe`); true = signal it now.
+ *  With no `.done` yet (first turn, or `-R`, which removes it) a busy reading always starts a watch, as before. Once
+ *  a `.done` exists, a busy reading only counts as a new turn per `NEW_TURN_BUSY_MS`'s doc comment; otherwise it
+ *  belongs to the turn that just ended (herdr's status lagging the hook) and `busyAt` is left alone. A `.done`
+ *  rewritten later (a confirmed turn, or a later no-hook tick) resets this. */
 export function hookWatch(o: { done: string; graceMs: number; busy?: RegExp; status: () => string | undefined; probe: () => Probe }) {
-  let idleSince = 0, prev: Probe | undefined;
+  let idleSince = 0, prev: Probe | undefined, doneMtime = 0, idleSeenSinceDone = false;
   const w = {
     busyAt: 0,
     tick(now = Date.now()): boolean {
+      let m = 0;
+      try { m = statSync(o.done).mtimeMs; } catch { /* no .done yet */ }
+      if (m !== doneMtime) { doneMtime = m; idleSeenSinceDone = false; }
       const st = o.status();
-      if (st === "working" || st === "blocked") { w.busyAt = now; idleSince = 0; prev = undefined; }
-      else if (st === "idle" || st === "done") idleSince ||= now;
+      if (st === "working" || st === "blocked") {
+        if (!doneMtime || idleSeenSinceDone || now - doneMtime >= NEW_TURN_BUSY_MS) { w.busyAt = now; idleSince = 0; prev = undefined; }
+      } else if (st === "idle" || st === "done") {
+        idleSince ||= now;
+        if (doneMtime) idleSeenSinceDone = true;
+      }
       if (!idleSince || !missedTurn(o.done, w.busyAt, idleSince, 0, now)) return false;
       const cur = o.probe();
       if (stillWorking(cur, prev, o.busy)) idleSince = now;
@@ -944,10 +962,19 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
 
 /** Signals a -T turn whose end-of-turn hook never fired: .done (status=unconfirmed reason=no-hook) and the done line,
  *  with the screen's last lines as the answer, so the conductor isn't left waiting. Tentative: a late hook still
- *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. */
-function noHook(j: Job, pane: string): void {
+ *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. Never
+ *  destroys a real answer: a confirmed `.done` (not itself `unconfirmed`) with an `.out.md` has that answer saved
+ *  to `<prefix>.out.md.prev` first, named in the tentative text; a `-R` follow-up removes it with the others. */
+export function noHook(j: Job, pane: string): void {
   const O = j.prefix;
-  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
+  let prevNote = "";
+  try {
+    if (!/^status=unconfirmed\b/.test(readFileSync(`${O}.done`, "utf8")) && existsSync(`${O}.out.md`)) {
+      copyFileSync(`${O}.out.md`, `${O}.out.md.prev`);
+      prevNote = ` Its last confirmed answer is saved at ${O}.out.md.prev.`;
+    }
+  } catch { /* no earlier .done: nothing to preserve */ }
+  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
   const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
   const inboxId = finishDone(j, "unconfirmed", doneText);
   writeAtomic(`${O}.done`, doneText);

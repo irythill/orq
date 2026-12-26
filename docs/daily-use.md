@@ -184,7 +184,13 @@ commits when available, and the `unreviewed` flag. `--line` reports the count wh
 A `-T` agent on herdr whose end-of-turn hook never fires is signalled after its screen stays quiet (idle in herdr, no
 subagent or background task on its status line, screen and worktree unchanged) for `agents.<name>.no_hook_grace`
 seconds (default 90), as a tentative `status=unconfirmed reason=no-hook` with the screen's tail as the answer; a late
-hook still sends the final line, and `orq wait` holds the prefix until it arrives or the agent closes.
+hook still sends the final line, and `orq wait` holds the prefix until it arrives or the agent closes. herdr's own
+busy/idle status for the pane lags its hook by up to one poll, so a reading taken right after a turn's `.done` is
+written does not by itself start a new watch; it only does once the pane was seen idle after that `.done` and then
+busy again, or it has stayed busy for 30 s or more since that `.done` with no idle tick in between (a follow-up typed
+at once). If the turn that just ended already had a confirmed answer, that answer is kept at
+`<prefix>.out.md.prev` before the tentative one overwrites `.out.md`, and the tentative text says so; a `-R`
+follow-up removes it along with the others.
 A failure (tests red, agent `status=fail`, CI red) is also **loud**: besides the line typed into the conductor's pane
 (delivered by orq with retries and a log, `orq notice`), you get a `✗` title on the conductor's pane (herdr) and, on
 Linux, a desktop notification (`[ui] desktop_notify = false` turns that one off; needs `notify-send`). Successes are

@@ -22,6 +22,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   and the issue playbook now run `orq inbox` on start/resume and wait on `orq inbox --wait` for CI with no child
   pending. (#120)
 
+### Fixed
+- The missing-hook watch for a `-T` agent on herdr no longer mistakes herdr's own busy/idle status lagging the
+  end-of-turn hook for a new turn: a busy reading right after `.done` is written only starts a watch once the pane
+  was seen idle after that `.done` and then busy again, or it has stayed busy 30 s or more since that `.done` with
+  no idle tick in between. It also never destroys a confirmed answer: if the turn that just ended had one, it is
+  saved to `<prefix>.out.md.prev` before the tentative `no-hook` answer overwrites `.out.md`. (#393)
+
 ## [0.36.0] — 2026-12-26
 
 ### Added
