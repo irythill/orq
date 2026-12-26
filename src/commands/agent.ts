@@ -1207,24 +1207,26 @@ async function runJob(file: string): Promise<number> {
   let progressSeq = 0;
   const emitProgress = (liveState: ProgressState, now = Date.now()): void => {
     if (!j.progress || (j.progress.quietMin <= 0 && j.progress.everyMin <= 0)) return;
-    const candidates: EvidenceCandidate[] = [];
-    if (recorder.current) candidates.push({ activity: recorder.current.activity, at: recorder.current.activityAt, source: recorder.current.activitySource as EvidenceCandidate["source"] });
-    if (j.tui && j.format === "claude" && j.session) {
-      const config = typeof j.env.CLAUDE_CONFIG_DIR === "string" ? j.env.CLAUDE_CONFIG_DIR : process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
-      const path = transcriptPath(config, j.session), evidence = path ? transcriptEvidence(path, now) : undefined;
-      if (evidence) candidates.push({ ...evidence, source: "transcript" });
-    }
-    const latest = latestActivity(candidates);
-    const sig = progressStep(progressWatch, now,
-      { state: liveState, activity: latest?.activity, activityAt: latest?.at, turnStartedAt: fileTime(`${O}.run.sh`) },
-      j.progress);
-    if (!sig) return;
-    const line = `[ORQ AGENT WARN] ${formatProgressWarn(j.title, sig)}`;
-    const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
-    // Another process (the end-of-turn hook, racing this tick) may have already ended the run and superseded its
-    // progress events before this one existed to be covered: check again and don't leave it — or notify on it.
-    if (existsSync(`${O}.done`)) { supersedeProgress(O); return; }
-    if (j.parent) notify(j.parent, line, undefined, inboxId);
+    try {
+      const candidates: EvidenceCandidate[] = [];
+      if (recorder.current) candidates.push({ activity: recorder.current.activity, at: recorder.current.activityAt, source: recorder.current.activitySource as EvidenceCandidate["source"] });
+      if (j.tui && j.format === "claude" && j.session) {
+        const config = typeof j.env.CLAUDE_CONFIG_DIR === "string" ? j.env.CLAUDE_CONFIG_DIR : process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+        const path = transcriptPath(config, j.session), evidence = path ? transcriptEvidence(path, now) : undefined;
+        if (evidence) candidates.push({ ...evidence, source: "transcript" });
+      }
+      const latest = latestActivity(candidates);
+      const sig = progressStep(progressWatch, now,
+        { state: liveState, activity: latest?.activity, activityAt: latest?.at, turnStartedAt: fileTime(`${O}.run.sh`) },
+        j.progress);
+      if (!sig) return;
+      const line = `[ORQ AGENT WARN] ${formatProgressWarn(j.title, sig)}`;
+      const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
+      // Another process (the end-of-turn hook, racing this tick) may have already ended the run and superseded its
+      // progress events before this one existed to be covered: check again and don't leave it — or notify on it.
+      if (existsSync(`${O}.done`)) { supersedeProgress(O); return; }
+      if (j.parent) notify(j.parent, line, undefined, inboxId);
+    } catch { /* a failed notice never affects the run */ }
   };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });

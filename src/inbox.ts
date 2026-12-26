@@ -28,6 +28,8 @@ export interface Event {
   loud: boolean; line: string; prefix?: string; answer?: string;
   /** CI/review only (src/ci.ts): the worktree's repo, branch, open PR number and head SHA. */
   repo?: string; branch?: string; pr?: number; sha?: string;
+  /** Progress only: the run's notice counter, which orders notices written in the same millisecond. */
+  seq?: number;
 }
 
 const dir = () => join(stateDir(), "inbox");
@@ -217,7 +219,7 @@ export function persistProgress(job: { prefix: string; owner?: string; token?: s
   try {
     const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
     const id = progressEventId(job.prefix, job.token, seq);
-    return persistEvent(id, { kind: "progress", owner: job.owner ?? "", ws, issue, title: job.title, status: "progress", loud: false, line, prefix: job.prefix }).id;
+    return persistEvent(id, { kind: "progress", owner: job.owner ?? "", ws, issue, title: job.title, status: "progress", loud: false, line, prefix: job.prefix, seq }).id;
   } catch (e) { console.error(`orq: could not persist the progress event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
 }
 
@@ -229,7 +231,7 @@ export function pendingProgressEventsByPrefix(prefixes: Iterable<string>): Map<s
     if (e.kind !== "progress" || !e.prefix || !want.has(e.prefix) || isSuperseded(e) || hasState(e.id, "consumed") || hasState(e.id, "acked")) continue;
     const list = out.get(e.prefix); if (list) list.push(e); else out.set(e.prefix, [e]);
   }
-  for (const list of out.values()) list.sort((a, b) => a.at - b.at);
+  for (const list of out.values()) list.sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0));
   return out;
 }
 

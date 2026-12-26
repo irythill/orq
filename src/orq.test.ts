@@ -8904,7 +8904,7 @@ test("inbox: persistProgress is idempotent per seq, pendingProgressEvents exclud
     assert.equal(persistProgress({ prefix, title: "t" }, "line", 0), undefined);
     // The run ends (or starts a new turn): every still-pending progress event for this prefix is superseded, same
     // way a tentative `unconfirmed` done event is, and none is left in pendingProgressEvents.
-    assert.equal(supersedeProgress(prefix), 1); // only `b` was still unconsumed/unacked/not-yet-superseded
+    assert.equal(supersedeProgress(prefix), 2); // the consumed one too: the listing still shows it otherwise
     assert.equal(isSuperseded(readEvent(b!)!), true);
     assert.deepEqual(pendingProgressEvents(prefix), []);
     // A later, unrelated prefix is untouched.
