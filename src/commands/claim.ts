@@ -185,9 +185,12 @@ export async function claim(argv: string[]): Promise<number> {
     const owner = field(cur, "pane");
     if (mode === "release") {
       if (cur && !anyOwner && owner !== me) { console.log(`${id} belongs to ${owner}; not releasing it`); return 1; }
+      // Ack while the owner file still resolves events to this conductor (effectiveOwner reads it): a normal
+      // release acks the caller's own already-consumed events. `-r --any` releases someone else's claim — the
+      // caller never acted on its events, so it acks none (and has no real identity to ack as: me is "").
+      if (!anyOwner) ackIssue(ws, id, me);
       if (cur) writeAtomic(join(O, id, "last-owner"), `${cur}\n`);
       rmSync(F, { force: true });
-      ackIssue(ws, id, me); // releasing: this conductor's already-read inbox events for the issue are acked
       console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {

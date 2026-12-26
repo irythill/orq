@@ -40,7 +40,7 @@ export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const PF = ".herdr-agent-prompt.md"; // prompt_in_dir file name (kept from herdr-agent)
 
-interface Job {
+export interface Job {
   agent: string; title: string; repo: string; dir: string; prefix: string; prompt: string; argv: string[];
   env: Record<string, string>; unset: string[]; stdin: boolean; format: string; answer: string;
   session?: string; fromLog?: string; parent: string; host: Host; unit: string; cap?: number; swap?: number;
@@ -707,13 +707,19 @@ export function herdrDoneLine(title: string, fields: string, answer: string): st
   return `[HERDR-AGENT DONE] ${title} ${readableDeniedField(summary)} answer: ${answer}`;
 }
 
-/** Persists this run's outcome in the durable inbox (src/inbox.ts), addressed to `j.owner` — before `.done` is
- *  written and before any transport, so `orq wait`/`orq inbox` see it even with no herdr. The one helper every
- *  final `.done` write goes through; never throws. Returns the event id, for the matching `notify()` call to mark
- *  it delivered on a real success. */
-function finishDone(j: Job, status: string, doneText: string, answer = `${j.prefix}.out.md`): string | undefined {
+/** Persists this run's outcome in the durable inbox (src/inbox.ts) — before `.done` is written and before any
+ *  transport, so `orq wait`/`orq inbox` see it even with no herdr. The one helper every final `.done` write goes
+ *  through; never throws. Returns the event id, for the matching `notify()` call to mark it delivered on a real
+ *  success. */
+export function finishDone(j: Job, status: string, doneText: string, answer = `${j.prefix}.out.md`): string | undefined {
+  // The live TUI runner's own `j` may be stale: a `-R` typed into an open screen (see the `typed` branch below)
+  // rewrites owner/token in `<prefix>.job.json` for its own follow-up turn without restarting this process. Read
+  // the current values from disk so the event is addressed to the right owner and supersedes the right tentative
+  // one; fall back to `j`'s own when the file can't be read (e.g. a relaunch that already removed it).
+  let owner = j.owner, token = j.token;
+  try { ({ owner, token } = JSON.parse(readFileSync(`${j.prefix}.job.json`, "utf8")) as Job); } catch { /* use j's own */ }
   const line = formatDoneLine(j.title, doneText, answer);
-  return persistDone(j, status, line, isLoud(line), answer);
+  return persistDone({ ...j, owner, token }, status, line, isLoud(line), answer);
 }
 
 /** End of a turn on the agent's screen: answer, session and .done from the agent's own hook payload. Never fails the agent. */

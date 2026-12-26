@@ -6,7 +6,7 @@
 // Claude Code: run it as a background task; it wakes the conductor when it exits.
 import { existsSync, readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { eventId, persistDone, setState } from "../inbox.js";
+import { eventId, persistDone, readEvent, setState } from "../inbox.js";
 import { alive } from "../lock.js";
 import { ackPrefix, isLoud } from "../notice.js";
 import { doneStatus, readableDeniedField } from "../process.js";
@@ -34,11 +34,14 @@ export function formatDoneLine(title: string, done: string, answer: string): str
 export const answerPath = (prefix: string): string => [`${prefix}.out.md`, `${prefix}.txt`].find(existsSync) ?? prefix;
 
 /** A runner that died without writing `.done` persists no event itself: `orq wait`, the first to notice, persists
- *  the synthesized "status=died" line with the same deterministic id a normal end would have used. */
+ *  the synthesized "status=died" line with the same deterministic id a normal end would have used. Hashed from
+ *  `job.json`'s own (absolute) `prefix` field, not the prefix as typed on this `orq wait` command line — those can
+ *  differ (a relative path, a trailing slash) and would otherwise hash a different id and infer the wrong
+ *  workspace/issue. */
 function persistDied(prefix: string, title: string, line: string, answer: string): void {
-  let job: { owner?: string; token?: string } = {};
+  let job: { owner?: string; token?: string; prefix?: string } = {};
   try { job = JSON.parse(read(`${prefix}.job.json`) ?? "{}"); } catch { /* no job.json: nothing deterministic to persist */ }
-  persistDone({ prefix, owner: job.owner, token: job.token, title }, "died", line, isLoud(line), answer);
+  persistDone({ prefix: job.prefix || prefix, owner: job.owner, token: job.token, title }, "died", line, isLoud(line), answer);
 }
 
 /** Finished? → its summary line and whether it went well. */
@@ -59,11 +62,16 @@ export function doneLine(prefix: string): { line: string; ok: boolean; done: str
 }
 
 /** Marks the inbox event of a just-printed run as consumed (not acked — `ackPrefix` still covers the board's own
- *  separate failure log). A run with no `.job.json` token (not launched through orq) has no event to mark. */
+ *  separate failure log). A run with no `.job.json` token (not launched through orq) has no event to mark. The id
+ *  is hashed from `job.json`'s own (absolute) `prefix`, same reasoning as `persistDied` above; and only if that
+ *  event actually exists — a mismatched id must never create a stray marker file for an event that was never
+ *  written. */
 function markConsumed(prefix: string, done: string): void {
   try {
-    const job = JSON.parse(read(`${prefix}.job.json`) ?? "{}") as { token?: string };
-    if (job.token) setState(eventId("done", prefix, job.token, doneStatus(done) ?? ""), "consumed");
+    const job = JSON.parse(read(`${prefix}.job.json`) ?? "{}") as { token?: string; prefix?: string };
+    if (!job.token) return;
+    const id = eventId("done", job.prefix || prefix, job.token, doneStatus(done) ?? "");
+    if (readEvent(id)) setState(id, "consumed");
   } catch { /* best effort */ }
 }
 

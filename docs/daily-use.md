@@ -59,12 +59,15 @@ write) is a no-op; delivery is at-least-once, so two readers racing may both pri
 expected to deduplicate by its `id`.
 
 - `orq inbox` lists the caller's events not yet acked, oldest first, and marks them consumed — the replay after a
-  restart: whatever is still unacked comes back. `--peek` lists without marking. `--issue <ID>` narrows to one issue.
+  restart: whatever is still unacked comes back. `--peek` lists without marking. `--issue <ID>` narrows to one issue
+  across every workspace; add `-w <workspace>` to pin one, for the rare case where two workspaces share an issue ID.
 - `orq inbox --wait [--timeout <s>]` returns at once if there is a never-consumed event, else blocks (polling about
   once a second) until one arrives; exit 124 on timeout, like `orq wait`.
-- `orq inbox ack <id>...` (or `--issue <ID>` / `--all`, touching only CONSUMED events — something never read stays
-  unacked) marks events acted on. Starting `orq agent`/`orq verify` on an issue again, and `orq claim -r`, do this
-  implicitly for that issue's already-consumed events (never its unconsumed ones).
+- `orq inbox ack <id>...` (or `--issue <ID> [-w <workspace>]` / `--all`, touching only CONSUMED events — something
+  never read stays unacked) marks events acted on; an id acks the caller's own event even if it's not yet consumed.
+  Starting `orq agent`/`orq verify` on an issue again, and `orq claim -r`, do this implicitly for that issue's
+  already-consumed events in their own workspace (never its unconsumed ones). `orq claim -r --any` (releasing
+  someone else's claim) acks none of them — the caller never read those events.
 - `--json` prints the event objects (`id`, `at`, `kind`, `owner`, `ws`, `issue`, `title`, `status`, `loud`, `line`,
   `prefix`, `answer`, plus the computed `state`) as one array, nothing else on stdout.
 
