@@ -80,10 +80,10 @@ async function run(j: TestJob): Promise<number> {
         return true;
       }
       const result = await redGreenCheck(j, c, tc, changedFiles, changedTests, cap, timeoutMin, normal);
-      if (result.fields.includes("reason=timeout")) reason = "timeout";
+      if (result.timedOut) { split = false; reason = "timeout"; }
       redGreenFields = result.fields;
       writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\n${result.text}\n`);
-      if (result.fields.includes("reason=timeout")) return false;
+      if (result.timedOut) return false;
       if (result.failed.length) {
         reason = "test-does-not-catch-bug";
         redGreenFields = ` not-catch=${result.failed.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`;
@@ -186,7 +186,7 @@ export function isBugFix(wt: string, base: string, branchPrefix = ""): boolean {
 }
 
 async function redGreenCheck(j: TestJob, c: Ctx, tc: TestCmd, changedFiles: string[], changedTests: string[],
-  cap: ReturnType<typeof testCap>, timeoutMin: number, normal?: Awaited<ReturnType<typeof runSuite>>): Promise<{ fields: string; text: string; failed: string[] }> {
+  cap: ReturnType<typeof testCap>, timeoutMin: number, normal?: Awaited<ReturnType<typeof runSuite>>): Promise<{ fields: string; text: string; failed: string[]; timedOut: boolean }> {
   const repo = join(j.ws, j.repo), temp = join(j.ws, ".worktrees", `verify-red-green-${j.repo}-${process.pid}`);
   mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
   const head = git(j.wt, "rev-parse", "HEAD");
@@ -208,20 +208,20 @@ async function redGreenCheck(j: TestJob, c: Ctx, tc: TestCmd, changedFiles: stri
       } else rmSync(join(temp, file), { force: true, recursive: true });
     }
     const red = await runSuite(temp, tc, "files", changedTests, cap, c, timeoutMin);
-    if (red.timedOut) return { fields: " red-green=fail reason=timeout", text: `RED: timed out after ${timeoutMin} min`, failed: [] };
-    if (!red.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
-    if (!red.perFile) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner report has no per-file data.", failed: [] };
+    if (red.timedOut) return { fields: " red-green=fail", text: [`RED: timed out after ${timeoutMin} min`, "", "## Last output", ...(red.output.length ? red.output : ["(no output)"])].join("\n"), failed: [], timedOut: true };
+    if (!red.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [], timedOut: false };
+    if (!red.perFile) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner report has no per-file data.", failed: [], timedOut: false };
     const redFailures = red.loadErrors?.length ? red.loadErrors : red.failed ?? [];
     const reusable = normal && !normal.loadErrors?.length && !(normal.failed?.length) ? normal : undefined;
     const green = reusable ?? await runSuite(j.wt, tc, "files", changedTests, cap, c, timeoutMin);
-    if (green.timedOut) return { fields: " red-green=fail reason=timeout", text: `GREEN: timed out after ${timeoutMin} min`, failed: [] };
-    if (!green.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
+    if (green.timedOut) return { fields: " red-green=fail", text: [`GREEN: timed out after ${timeoutMin} min`, "", "## Last output", ...(green.output.length ? green.output : ["(no output)"])].join("\n"), failed: [], timedOut: true };
+    if (!green.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [], timedOut: false };
     const greenFailures = green.loadErrors?.length ? green.loadErrors : green.failed ?? [];
     if (!redFailures.length) return { fields: ` not-catch=${changedTests.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`,
       text: `RED: passed (${red.total} tests)\nGREEN: ${greenFailures.length ? `failed (${greenFailures.join(", ")})` : "passed"}`,
-      failed: changedTests };
-    if (greenFailures.length) return { fields: "", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: failed (${greenFailures.join(", ")})`, failed: [] };
-    return { fields: " red-green=ok", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: passed`, failed: [] };
+      failed: changedTests, timedOut: false };
+    if (greenFailures.length) return { fields: "", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: failed (${greenFailures.join(", ")})`, failed: [], timedOut: false };
+    return { fields: " red-green=ok", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: passed`, failed: [], timedOut: false };
   } finally {
     c.cleanup.splice(c.cleanup.indexOf(drop), 1);
     drop();

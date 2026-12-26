@@ -2843,7 +2843,7 @@ test("suggestRoles: the maintainer's setup comes out of plain answers", async ()
   assert.deepEqual(p.roles.opinion, { pick: "auto", pool: ["copilot"] });
   assert.equal(p.agents.claude.shared, true);
   assert.deepEqual(p.agents.antigravity.roles, ["review"]);
-  assert.deepEqual(p.machine, { agent_mem_max: "4G", test_mem_max: "5G", test_timeout_min: 20 });
+  assert.deepEqual(p.machine, { agent_mem_max: "4G", test_mem_max: "5G" });
   assert.equal(p.weights.tokens, 0.45);
 });
 
@@ -3105,12 +3105,29 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
   assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300 }), 137);
   assert.equal(await runCapped(process.execPath, ["-e", "process.exit(3)"], { cap: 2 ** 30, mode: "watchdog" }), 3);
   assert.equal(await runCapped(process.execPath, ["-e", "0"], { mode: "auto" }), 0); // no cap
-  let timedOut = false;
-  const start = Date.now();
-  const tree = "const{spawn}=require('child_process');spawn(process.execPath,['-e','setInterval(()=>{},30000)'],{stdio:['ignore','inherit','ignore']});setInterval(()=>{},30000)";
-  assert.equal(await runCapped(process.execPath, ["-e", tree], { mode: "off", timeoutMs: 1000, onTimeout: () => { timedOut = true; } }), 124);
-  assert.equal(timedOut, true);
-  assert.ok(Date.now() - start < 4000, "timeout must resolve within the grace period");
+  const childScript = "setInterval(()=>{},30000)";
+  const runTree = async (parent: string, timeoutMs: number) => {
+    let out = "", timedOut = false;
+    const start = Date.now();
+    const code = await runCapped(process.execPath, ["-e", parent], { mode: "off", timeoutMs, stdio: ["ignore", "pipe", "ignore"],
+      onTimeout: () => { timedOut = true; }, onSpawn: (p) => p.stdout?.setEncoding("utf8").on("data", (d: string) => { out += d; }) });
+    return { code, timedOut, pid: Number(out.trim()), ms: Date.now() - start };
+  };
+  const parentExit = `const{spawn}=require('child_process');const c=spawn(process.execPath,['-e',${JSON.stringify(childScript)}],{stdio:['ignore','inherit','ignore']});process.stdout.write(String(c.pid)+'\\n',()=>process.exit(0))`;
+  let a = await runTree(parentExit, 1000);
+  try {
+    assert.equal(a.code, 0); assert.equal(a.timedOut, false); assert.ok(a.ms < 500, "parent exit must beat the limit");
+    assert.ok(a.pid > 0, "grandchild pid is reported");
+  } finally { if (a.pid > 0) try { process.kill(a.pid); } catch { /* already gone */ } }
+
+  const parentHang = `const{spawn}=require('child_process');const c=spawn(process.execPath,['-e',${JSON.stringify(childScript)}],{stdio:['ignore','inherit','ignore']});process.stdout.write(String(c.pid)+'\\n');setInterval(()=>{},30000)`;
+  a = await runTree(parentHang, 1000);
+  try {
+    assert.equal(a.code, 124); assert.equal(a.timedOut, true); assert.ok(a.ms < 4000, "timeout includes only the two-second grace");
+    assert.ok(a.pid > 0, "grandchild pid is reported");
+    let alive = true; try { process.kill(a.pid, 0); } catch { alive = false; }
+    assert.equal(alive, false, "grandchild process must be gone");
+  } finally { if (a.pid > 0) try { process.kill(a.pid); } catch { /* already gone */ } }
 });
 
 test("testrun: test timeout defaults, validates and accepts fractions and off", async () => {
@@ -4490,6 +4507,115 @@ fs.writeFileSync(out, '<testsuites><testsuite>' + cases.join("") + '</testsuite>
   assert.equal(isBugFix(repo, "main"), true);
   git("checkout", "-qb", "me/fix/320", "origin/main");
   assert.equal(isBugFix(repo, "main", "me/"), true);
+});
+
+test("verify and baseline timeouts fail, release the queue, warn on base timeout, and never pass red-green", async () => {
+  const { root, env } = sandbox();
+  Object.assign(env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" });
+  for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete (env as Record<string, string | undefined>)[k];
+  const pidfiles: string[] = [];
+  const setup = (name: string, baseSource: string, branchSource: string) => {
+    const ws = join(root, name), repo = join(ws, "api"), origin = join(root, `${name}.git`);
+    mkdirSync(join(ws, ".orq"), { recursive: true }); mkdirSync(repo, { recursive: true });
+    const git = (...a: string[]) => {
+      const r = spawnSync("git", ["-C", repo, ...a], { env, encoding: "utf8", timeout: 5000 });
+      assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+    };
+    writeFileSync(join(repo, "runner.cjs"), `const fs=require('fs'),a=process.argv.slice(2),out=a.find(x=>x.startsWith('--junit=')).slice(8),files=a.filter(x=>x.endsWith('.test.js'));
+const src=fs.readFileSync('src.js','utf8').trim(),mode=process.env.ORQ_TIMEOUT_MODE,pidfile=process.env.ORQ_TIMEOUT_PIDFILE;
+console.log('runner output tail');
+function hang(){fs.writeFileSync(pidfile,String(process.pid));setInterval(()=>{},30000)}
+if(mode==='once'&&fs.existsSync(process.env.ORQ_TIMEOUT_ONCE)){fs.unlinkSync(process.env.ORQ_TIMEOUT_ONCE);hang()}
+if(mode==='base'&&files.length&&src==='BASE_HANG')hang();
+if(mode==='red'&&files.length&&src==='RED_HANG')hang();
+if(mode==='green'&&files.length&&src==='GREEN_HANG')hang();
+if(mode==='baseline'&&!files.length&&src==='BASELINE_HANG')hang();
+const fail=mode==='base'&&src==='BRANCH_FAIL'||mode==='green'&&(src==='GREEN_BASE'||src==='GREEN_HANG'&&!files.length);
+fs.writeFileSync(out,'<testsuites><testsuite><testcase name="case" file="case.test.js">'+(fail?'<failure/>':'')+'</testcase></testsuite></testsuites>');process.exit(fail?1:0);
+`);
+    writeFileSync(join(repo, "src.js"), `${baseSource}\n`); writeFileSync(join(repo, "case.test.js"), "base\n");
+    writeFileSync(join(ws, ".orq", "workspace.toml"), `[machine]\ntest_timeout_min = 0.02\n\n[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n`);
+    git("init", "-q", "-b", "main"); git("add", "."); git("commit", "-qm", "base");
+    const bare = spawnSync("git", ["init", "-q", "--bare", origin], { env, timeout: 5000 });
+    assert.equal(bare.status, 0, String(bare.stderr));
+    git("remote", "add", "origin", origin); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin"); git("checkout", "-qb", "fix/401");
+    writeFileSync(join(repo, "src.js"), `${branchSource}\n`); writeFileSync(join(repo, "case.test.js"), "changed\n");
+    git("add", "."); git("commit", "-qm", "fix: change behavior");
+    const out = join(ws, ".orquestra", "GH-401", "verify-api");
+    mkdirSync(dirname(out), { recursive: true });
+    const pidfile = join(ws, "runner.pid"); pidfiles.push(pidfile);
+    const run = (args: string[], extra: Record<string, string> = {}) => spawnSync(process.execPath, [CLI, ...args], {
+      env: { ...env, ...extra }, cwd: root, encoding: "utf8", timeout: 12000,
+    });
+    const verify = (extra: Record<string, string> = {}, ...flags: string[]) => run(["verify", "-x", ...flags, "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", out], extra);
+    const config = (redGreen: boolean) => writeFileSync(join(ws, ".orq", "workspace.toml"),
+      `[machine]\ntest_timeout_min = 0.02\n\n[repos.api]\ntest = "node runner.cjs {files} --junit={report}"\n${redGreen ? `\n[policy.verify]\nred_green = "fix"\n` : ""}`);
+    return { ws, repo, out, verify, run, config };
+  };
+  const verifyOut = (r: ReturnType<typeof spawnSync>, file: string) => {
+    assert.equal(r.status, 1, String(r.stdout) + String(r.stderr));
+    const done = readFileSync(`${file}.done`, "utf8");
+    assert.match(done, /^status=fail split=none reason=timeout(?: red-green=fail)? at=/);
+    assert.match(readFileSync(`${file}.txt`, "utf8"), /timed out|did not finish within 0\.02 min/);
+    return done;
+  };
+  const recordImpl = (ws: string) => {
+    const dir = join(ws, ".orquestra", "GH-401");
+    writeFileSync(join(dir, "impl-api.run.sh"), "codex\n");
+    writeFileSync(join(dir, "impl-api.job.json"), JSON.stringify({ agent: "codex", argv: ["codex"] }));
+    writeFileSync(join(dir, "impl-api.out.md"), "The tests pass.\n");
+    writeFileSync(join(dir, "impl-api.done"), "status=ok\n");
+  };
+  const assertStatsFailure = (fixture: ReturnType<typeof setup>) => {
+    const s = fixture.run(["stats", "-w", fixture.ws, "--json"]);
+    assert.equal(s.status, 0, s.stderr);
+    assert.equal(JSON.parse(s.stdout)[0]?.halluc, 100);
+  };
+  try {
+    const queue = setup("queue", "BASE", "BRANCH");
+    const once = join(queue.ws, "hang-once"), pid = pidfiles.at(-1)!; writeFileSync(once, "1"); recordImpl(queue.ws);
+    const first = queue.verify({ ORQ_TIMEOUT_MODE: "once", ORQ_TIMEOUT_ONCE: once, ORQ_TIMEOUT_PIDFILE: pid });
+    verifyOut(first, queue.out);
+    const text = readFileSync(`${queue.out}.txt`, "utf8"); assert.match(text, /0\.02 min/); assert.match(text, /runner output tail/);
+    const { collectRuns } = await import("./stats.js");
+    assert.equal(collectRuns(queue.ws, 1).find((r) => r.name === "impl-api")?.halluc, true, "stats must count the timeout as a verify failure");
+    const second = queue.verify({ ORQ_TIMEOUT_MODE: "once", ORQ_TIMEOUT_ONCE: once, ORQ_TIMEOUT_PIDFILE: pid });
+    assert.equal(second.status, 0, second.stdout + second.stderr);
+    assert.match(readFileSync(`${queue.out}.done`, "utf8"), /^status=ok new=0/);
+
+    const base = setup("base-timeout", "BASE_HANG", "BRANCH_FAIL");
+    const baseRun = base.verify({ ORQ_TIMEOUT_MODE: "base", ORQ_TIMEOUT_PIDFILE: join(base.ws, "runner.pid") });
+    assert.equal(baseRun.status, 1, baseRun.stdout + baseRun.stderr);
+    assert.match(readFileSync(`${base.out}.txt`, "utf8"), /WARNING: the base run timed out after 0\.06 min; every failure counts as new/);
+    assert.match(readFileSync(`${base.out}.done`, "utf8"), /^status=fail new=1 at=/);
+
+    const red = setup("red-timeout", "RED_HANG", "BRANCH"); red.config(true); recordImpl(red.ws);
+    const redDone = verifyOut(red.verify({ ORQ_TIMEOUT_MODE: "red", ORQ_TIMEOUT_PIDFILE: join(red.ws, "runner.pid") }, "--red-green"), red.out);
+    assert.match(redDone, /^status=fail split=none reason=timeout red-green=fail at=/);
+    assert.match(readFileSync(`${red.out}.txt`, "utf8"), /RED: timed out after 0\.02 min[\s\S]*runner output tail/);
+    assert.doesNotMatch(readFileSync(`${red.out}.txt`, "utf8"), /RED: failed as expected/);
+    assertStatsFailure(red);
+
+    const green = setup("green-timeout", "GREEN_BASE", "GREEN_HANG"); green.config(true); recordImpl(green.ws);
+    const greenDone = verifyOut(green.verify({ ORQ_TIMEOUT_MODE: "green", ORQ_TIMEOUT_PIDFILE: join(green.ws, "runner.pid") }, "--red-green"), green.out);
+    assert.match(greenDone, /^status=fail split=none reason=timeout red-green=fail at=/);
+    assert.match(readFileSync(`${green.out}.txt`, "utf8"), /GREEN: timed out after 0\.02 min[\s\S]*runner output tail/);
+    assert.doesNotMatch(readFileSync(`${green.out}.txt`, "utf8"), /RED: failed as expected/);
+    assertStatsFailure(green);
+
+    const baseline = setup("baseline-timeout", "BASELINE_HANG", "BRANCH");
+    const started = Date.now();
+    const baselineRun = baseline.run(["baseline", "-x", "-w", baseline.ws, "-r", "api", "-b", "main"],
+      { ORQ_TIMEOUT_MODE: "baseline", ORQ_TIMEOUT_PIDFILE: pidfiles.at(-1)! });
+    assert.equal(baselineRun.status, 1, baselineRun.stdout + baselineRun.stderr);
+    assert.match(readFileSync(join(baseline.ws, ".orquestra", "baseline", "api-main.txt.done"), "utf8"), /^status=fail sha=/);
+    assert.match(baselineRun.stdout + baselineRun.stderr, /timed out after 0\.06 minutes/);
+    assert.ok(Date.now() - started >= 3000 && Date.now() - started < 8000, "baseline gets three times the configured limit");
+    assert.equal(existsSync(join(baseline.ws, ".orquestra", "baseline", "api-main.txt")), false);
+  } finally {
+    for (const pidfile of pidfiles) try { const pid = Number(readFileSync(pidfile, "utf8")); if (pid > 0) try { process.kill(pid); } catch { /* gone */ } } catch { /* no child was started */ }
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("testrun: the repo's test command from config or package.json, templates, JUnit reports of each runner", async () => {

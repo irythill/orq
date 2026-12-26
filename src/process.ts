@@ -249,33 +249,39 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   });
 }
 
-const wait = (c: ChildProcess, o: RunOpts = {}, closeOnPipes = false) => new Promise<number>((res) => {
+const wait = (c: ChildProcess, o: RunOpts = {}) => new Promise<number>((res) => {
   c.on("error", (e) => { startFailed(e, o).then(res); });
-  c.on(closeOnPipes ? "close" : "exit", (code, sig) => res(code ?? (sig ? 128 + 9 : 1)));
+  c.on("exit", (code, sig) => res(code ?? (sig ? 128 + 9 : 1)));
 });
 
 /** Resolve on the timeout even when a descendant keeps the child's output pipes open. */
 function timedWait(c: ChildProcess, o: RunOpts): Promise<number> {
   if (!o.timeoutMs || o.timeoutMs <= 0) return wait(c, o);
-  const done = wait(c, o, true);
+  const timeoutMs = Math.min(o.timeoutMs, 2 ** 31 - 1);
   return new Promise<number>((resolve) => {
-    let expired = false;
+    let expired = false, settled = false, grace: NodeJS.Timeout | undefined;
     const timer = setTimeout(() => {
       expired = true;
       o.onTimeout?.();
       if (c.pid) {
+        // Kill descendants first; kernel-cap children may not have their own process group.
         killTree(c.pid, false);
         if (!o.tty) killTree(c.pid, true);
       }
-      const grace = setTimeout(() => {
-        c.stdout?.destroy(); c.stderr?.destroy();
-        resolve(124);
-      }, 2000);
-      done.then(() => { clearTimeout(grace); resolve(124); });
-    }, o.timeoutMs);
-    done.then((code) => {
+      grace = setTimeout(() => finish(124), 2000);
+    }, timeoutMs);
+    const finish = (code: number) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      if (grace) clearTimeout(grace);
+      if (expired) { c.stdout?.destroy(); c.stderr?.destroy(); }
+      c.off("exit", onExit); c.off("error", onError);
       resolve(expired ? 124 : code);
-    });
+    };
+    const onExit = (code: number | null, sig: NodeJS.Signals | null) => finish(code ?? (sig ? 128 + 9 : 1));
+    const onError = (e: NodeJS.ErrnoException) => { startFailed(e, o).then(finish); };
+    c.once("exit", onExit);
+    c.once("error", onError);
   });
 }
