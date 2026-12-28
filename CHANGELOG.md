@@ -5,15 +5,10 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.37.0] — 2026-12-28
+
 ### Added
 - `orq progress` shows normalized activity and inactivity age for live agent, verify and baseline runs; the board and dashboard share those readings. (#121)
-
-### Fixed
-- `orq verify` and `orq baseline` stop test commands at the configured `machine.test_timeout_min` limit (20 minutes by default; baseline gets three times as long), report timed-out runs, and release the test queue slot. (#401)
-
-## [0.37.0] — 2026-12-26
-
-### Added
 - `orq dash` adds a read-only Inbox section for unacked events across its workspaces, with failures first and on-demand
   answer links. `orq inbox --any` lists the same events across conductors without consuming them. (#237)
 - A durable conductor inbox: every terminal outcome of `orq agent`/`orq verify`/`orq baseline` is persisted under
@@ -33,6 +28,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   pending. (#120)
 
 ### Fixed
+- `orq verify` and `orq baseline` stop test commands at the configured `machine.test_timeout_min` limit (20 minutes by default; baseline gets three times as long), report timed-out runs, and release the test queue slot. (#401)
 - The missing-hook watch for a `-T` agent on herdr no longer mistakes herdr's own busy/idle status lagging the
   end-of-turn hook for a new turn: a busy reading right after `.done` is written only starts a watch once the pane
   was seen idle after that `.done` and then busy again, or it has stayed busy 30 s or more since that `.done` with
