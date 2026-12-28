@@ -7642,14 +7642,25 @@ test("process table: parses pid/ppid/mem/cpu for Linux, macOS and Windows text",
   assert.equal(parseWindowsTicks("200000"), 2);
 });
 
-test("cpu.treeCpuTicks: sums the table's own CPU reading on macOS/Windows; a missing or unreadable root means no reading, never 0", async () => {
+test("cpu.treeCpuTicks: sums the table's own CPU reading on macOS/Windows when every process in the tree is readable; a missing or unreadable root, or an unreadable descendant still in the table, means no reading, never an understated sum", async () => {
   const { treeCpuTicks } = await import("./cpu.js");
-  const table = new Map<number, [number, number, number | undefined]>([
-    [1, [0, 1024, 100]], [2, [1, 1024, 50]], [3, [1, 1024, undefined]],
+  const allReadable = new Map<number, [number, number, number | undefined]>([
+    [1, [0, 1024, 100]], [2, [1, 1024, 50]],
   ]);
-  assert.equal(treeCpuTicks(1, table, "darwin"), 150); // unreadable descendant just doesn't count
-  assert.equal(treeCpuTicks(1, table, "win32"), 150);
-  assert.equal(treeCpuTicks(9, table, "darwin"), undefined); // root missing from the table entirely
+  assert.equal(treeCpuTicks(1, allReadable, "darwin"), 150);
+  assert.equal(treeCpuTicks(1, allReadable, "win32"), 150);
+  // A child still in the table, but its own CPU unreadable (a protected process on Windows): if it is the one
+  // doing the work, treating it as 0 would understate the tree and read as a false idle — so the whole reading
+  // is undefined, not just that child's share.
+  const unreadableChild = new Map<number, [number, number, number | undefined]>([
+    [1, [0, 1024, 100]], [2, [1, 1024, undefined]],
+  ]);
+  assert.equal(treeCpuTicks(1, unreadableChild, "darwin"), undefined);
+  assert.equal(treeCpuTicks(1, unreadableChild, "win32"), undefined);
+  // A child no longer in the table at all (it already ended) contributes nothing more, same as for memory.
+  const childEnded = new Map<number, [number, number, number | undefined]>([[1, [0, 1024, 100]]]);
+  assert.equal(treeCpuTicks(1, childEnded, "darwin"), 100);
+  assert.equal(treeCpuTicks(9, allReadable, "darwin"), undefined); // root missing from the table entirely
   const protectedRoot = new Map<number, [number, number, number | undefined]>([[1, [0, 1024, undefined]]]);
   assert.equal(treeCpuTicks(1, protectedRoot, "win32"), undefined); // root itself unreadable
 });
@@ -7670,6 +7681,24 @@ test("board idle: the runner's own CPU baseline reports idle on the very first b
     assert.equal(a.state, "idle");
     assert.ok(a.idleSecs >= 30 * 60, `idleSecs=${a.idleSecs}`);
   } finally { child.kill("SIGKILL"); }
+});
+
+test("board idle: an agent that worked for a while and then went idle past the limit reads idle on the first board run, counted from the runner's baseline, not from launch", async () => {
+  const { treeCpuTicks } = await import("./cpu.js");
+  const { processTableAsync } = await import("./process.js");
+  const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
+  const pre = join(ws, ".orquestra", "A-1", "impl");
+  mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true });
+  const ticks = treeCpuTicks(process.pid, await processTableAsync()) ?? 0; // this test process: real, well-above-zero CPU
+  // Launched 90 min ago, last did real work (the runner's baseline) 35 min ago: idle must be counted from the
+  // baseline (~35 min), not from launch (~90 min) and not 0 (no cpu.json yet, no earlier board).
+  writeFileSync(join(st, "worked-then-idle.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
+    at: new Date(now - 90 * 60_000).toISOString(), childPid: process.pid, cpuBase: { pid: process.pid, ticks, at: now - 35 * 60_000 } }));
+  const r = run("board", "--json", "-w", ws);
+  assert.equal(r.status, 0, r.stderr);
+  const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "worked-then-idle");
+  assert.equal(a.state, "idle");
+  assert.ok(a.idleSecs >= 35 * 60 && a.idleSecs < 89 * 60, `idleSecs=${a.idleSecs}`);
 });
 
 test("board idle: the later baseline wins — a fresher cpu.json entry is kept, a fresher runner baseline replaces a stale one", async () => {
@@ -7738,15 +7767,21 @@ test("cpu.treeCpuTicks: a root missing from the table (a failed/empty process ta
   assert.equal(treeCpuTicks(process.pid, new Map(), "win32"), undefined);
 });
 
-test("agent: a headless run records its child's pid, and a CPU baseline tied to it, in its state file (#46)", () => {
+test("agent: a headless run records its child's pid, and a CPU baseline tied to it, in its state file (#46)", async () => {
   const { root, env, run } = sandbox();
   for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
   (env as Record<string, string>).ORQ_TERMINAL = "plain";
-  const fake = join(root, "fake.mjs");
-  // A brief delay before exiting: long enough for the runner's own (unref'd, async) first CPU sample to land
-  // before the child ends, on any OS (a Windows CIM query is the slowest of the three).
-  writeFileSync(fake, `let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => {
-  setTimeout(() => { console.log("ANSWER " + s.trim()); process.exit(0); }, 3000); });\n`);
+  const fake = join(root, "fake.mjs"), stop = join(root, "stop");
+  // Stays alive, polling for a stop file, instead of a fixed sleep: the runner's own (unref'd, async) first CPU
+  // sample has no fixed deadline either (a Windows CIM query can take longer under load), so the test waits for
+  // it rather than racing it. Exits by itself after 60s regardless, so a bug here can't hang the run forever.
+  writeFileSync(fake, `import { existsSync } from "node:fs";
+let s = ""; process.stdin.on("data", (d) => s += d).on("end", () => {
+  const start = Date.now();
+  const check = setInterval(() => {
+    if (existsSync(${JSON.stringify(stop)}) || Date.now() - start > 60000) { clearInterval(check); console.log("ANSWER " + s.trim()); process.exit(0); }
+  }, 200);
+});\n`);
   mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
   writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
     run: `'${process.execPath}' '${fake}'`, write: false, stdin: true, mem_max: "off" } } }));
@@ -7755,13 +7790,20 @@ test("agent: a headless run records its child's pid, and a CPU baseline tied to 
   const O = join(root, "out", "x");
   const r = run("agent", "-a", "fake", "-t", "T", "-d", join(root, "w"), "-o", O, "-r", "--", join(root, "p.md"));
   assert.equal(r.status, 0, r.stderr);
+  const unit = JSON.parse(readFileSync(`${O}.job.json`, "utf8")).unit;
+  const stateFile = join(env.XDG_STATE_HOME!, "orq", "agents", `${unit}.json`);
+  let state: { childPid?: number; cpuBase?: { pid: number; ticks: number } } = {};
+  for (let i = 0; i < 150 && !state.cpuBase; i++) { // up to 45s, polling the state file for the sample to land
+    try { state = JSON.parse(readFileSync(stateFile, "utf8")); } catch { /* not written yet */ }
+    if (!state.cpuBase) await new Promise((res) => setTimeout(res, 300));
+  }
+  writeFileSync(stop, "x");
   const w = run("wait", "--timeout", "60", O);
   assert.equal(w.status, 0, w.stdout + w.stderr);
-  const unit = JSON.parse(readFileSync(`${O}.job.json`, "utf8")).unit;
-  const state = JSON.parse(readFileSync(join(env.XDG_STATE_HOME!, "orq", "agents", `${unit}.json`), "utf8"));
-  assert.ok(Number.isInteger(state.childPid) && state.childPid > 0, `childPid=${state.childPid}`);
-  assert.equal(state.cpuBase.pid, state.childPid);
-  assert.ok(Number.isInteger(state.cpuBase.ticks) && state.cpuBase.ticks >= 0, `cpuBase.ticks=${state.cpuBase.ticks}`);
+  assert.ok(Number.isInteger(state.childPid) && state.childPid! > 0, `childPid=${state.childPid}`);
+  assert.ok(state.cpuBase, `cpuBase never appeared in the state file within 45s`);
+  assert.equal(state.cpuBase!.pid, state.childPid);
+  assert.ok(Number.isInteger(state.cpuBase!.ticks) && state.cpuBase!.ticks >= 0, `cpuBase.ticks=${state.cpuBase!.ticks}`);
 });
 
 test("killed: 128+signal is never ok (done status, wait, board state, stats)", async () => {

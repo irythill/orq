@@ -27,15 +27,22 @@ export function cpuTicks(pids: number[]): number | undefined {
 }
 
 /** Total CPU ticks of `root` and its descendants: /proc on Linux, the process table's own reading on macOS/Windows
- *  (src/process.ts). undefined when it can't be read at all — `root` missing from the table, or its own reading
- *  empty (a protected process on Windows) — never 0: a 0 would read as real idle instead of "unknown". */
+ *  (src/process.ts). undefined when it can't be read at all — `root` missing from the table, or any process still
+ *  present in the table with its own reading unreadable (a protected process on Windows) — never 0: treating an
+ *  unreadable, still-working descendant as 0 would understate the tree and read as a false idle. A pid that is no
+ *  longer in the table at all has simply ended and does contribute 0, same as for memory. */
 export function treeCpuTicks(root: number, table: ProcTable, platform: NodeJS.Platform = process.platform): number | undefined {
   const r = table.get(root);
   if (!r) return undefined; // a failed/empty table: treePids would still answer [root] alone, understating the tree
   if (platform === "linux") return cpuTicks(treePids(root, table));
   if (r[2] === undefined) return undefined;
   let sum = 0;
-  for (const p of treePids(root, table)) sum += table.get(p)?.[2] ?? 0;
+  for (const p of treePids(root, table)) {
+    const entry = table.get(p);
+    if (!entry) continue; // the process has already ended: nothing more to add
+    if (entry[2] === undefined) return undefined; // still in the table, but its own CPU is unreadable
+    sum += entry[2];
+  }
   return sum;
 }
 
