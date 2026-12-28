@@ -2,7 +2,7 @@
 import { agentSwitch } from "../enabled.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
@@ -363,7 +363,10 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     ackInboxForPrefix(O);
-    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting", ".turn.lock"]) rmSync(O + s, { force: true });
+    // Never removes the lock itself (it isn't the runner): waits a little for a Stop hook still writing .waiting/
+    // .done, then goes on regardless, releasing again before typing into the screen.
+    const typedLocked = acquireTurnLock(O, 5_000);
+    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
     if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
     // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
@@ -372,13 +375,15 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
       writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, owner: runOwner(), token: randomUUID() }, null, 1));
     } catch { /* best effort: the next turn is then addressed to the previous owner/token */ }
+    if (typedLocked) releaseTurnLock(O);
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting", ".turn.lock"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
+  if (staleTurnLock(O)) rmSync(`${O}.turn.lock`, { force: true }); // a live one belongs to a run still finishing up
   if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
@@ -1009,28 +1014,59 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
   }
 }
 
-/** Per-run lock against `turn()` (another process) racing the runner's own subagent-wait and no-hook signals over
- *  the same `.done`/`.waiting`/`job.json` state: exclusive create, the pid inside; a lock whose pid is dead is
- *  stale and taken over. */
+/**
+ * Per-run lock (`<prefix>.turn.lock`) against `turn()` (another process) racing the runner's own subagent-wait and
+ * no-hook signals over the same `.done`/`.waiting`/`job.json` state.
+ *
+ * - Create: the pid is written to a unique temporary file first, then linked to the lock path (`linkSync`, atomic,
+ *   fails with EEXIST) — the lock never exists without its full content. A filesystem that can't hard-link (any
+ *   `linkSync` error but EEXIST) falls back to an exclusive create (`wx`) directly on the lock path.
+ * - A hook (`turn()`, or a typed `-R`'s launcher) never removes a lock it doesn't own, stale or not: it polls up
+ *   to a timeout and goes on without the lock rather than lose a final result or block a follow-up.
+ * - Only the runner's own attempt may remove a stale lock, and only within that same attempt (create, and on
+ *   EEXIST, check-then-remove-then-create-again) — there is one runner per run, so no one else can be racing it
+ *   to remove the very same stale lock. A valid, dead pid is stale at once; empty or invalid content (possible
+ *   only through the fallback create, briefly, before its write lands) is stale only once the file is 10 s old.
+ * - Release: only by the owner (its pid still in the file) — a later holder may already own it by then.
+ */
 const turnLockFile = (O: string): string => `${O}.turn.lock`;
 
-/** A single, non-blocking attempt. */
-function tryTurnLock(O: string): boolean {
-  const f = turnLockFile(O);
-  try { writeFileSync(f, String(process.pid), { flag: "wx" }); return true; }
-  catch (e) { if ((e as NodeJS.ErrnoException).code !== "EEXIST") return false; }
-  let text: string;
-  try { text = readFileSync(f, "utf8"); } catch { return false; } // released meanwhile
-  if (alive(Number(text))) return false;
-  try { if (readFileSync(f, "utf8") !== text) return false; rmSync(f, { force: true }); } catch { return false; } // gone, or raced
-  try { writeFileSync(f, String(process.pid), { flag: "wx" }); return true; } catch { return false; }
+function createTurnLock(O: string): boolean {
+  const f = turnLockFile(O), tmp = `${f}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, String(process.pid));
+    try { linkSync(tmp, f); return true; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+      try { writeFileSync(f, String(process.pid), { flag: "wx" }); return true; }
+      catch (e2) { if ((e2 as NodeJS.ErrnoException).code === "EEXIST") return false; throw e2; }
+    }
+  } finally { rmSync(tmp, { force: true }); }
 }
 
-/** `turn()`'s own acquire: polls up to `timeoutMs`, then goes on without it — a final result is never lost to a lock. */
+function staleTurnLock(O: string): boolean {
+  const f = turnLockFile(O);
+  let text: string;
+  try { text = readFileSync(f, "utf8"); } catch { return false; } // gone already
+  const pid = Number(text);
+  if (text && Number.isInteger(pid) && pid > 0) return !alive(pid);
+  try { return Date.now() - statSync(f).mtimeMs >= 10_000; } catch { return false; }
+}
+
+/** A single attempt; `removeStale` only for the runner's own calls (see the lock's rules above). */
+function tryTurnLock(O: string, removeStale: boolean): boolean {
+  if (createTurnLock(O)) return true;
+  if (!removeStale || !staleTurnLock(O)) return false;
+  rmSync(turnLockFile(O), { force: true });
+  return createTurnLock(O);
+}
+
+/** A hook's or a launcher's own acquire: polls up to `timeoutMs`, never removes a stale lock, then goes on without
+ *  it — a final result, or a follow-up, is never lost to a lock. */
 export function acquireTurnLock(O: string, timeoutMs: number): boolean {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    if (tryTurnLock(O)) return true;
+    if (tryTurnLock(O, false)) return true;
     if (Date.now() >= deadline) return false;
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
@@ -1049,13 +1085,12 @@ const mtimeOrZero = (file: string): number => { try { return statSync(file).mtim
  *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. Never
  *  destroys a real answer: a confirmed `.done` (not itself `unconfirmed`) with an `.out.md` has that answer saved
  *  to `<prefix>.out.md.prev` first, named in the tentative text; a `-R` follow-up removes it with the others.
- *  A single, non-blocking attempt at the per-run lock, skipped (returns false) if `turn()` holds it or the state no
- *  longer matches what made the caller decide to fire — no `.waiting` and `.done`'s mtime unchanged from
- *  `expectedDoneMtime` (0 = absent) — so a turn landing in between is never overwritten; always releases before
- *  returning. */
+ *  Takes the per-run lock (its own attempt, see above); returns false without touching anything if it can't, or if
+ *  the state no longer matches what made the caller decide to fire — no `.waiting` and `.done`'s mtime unchanged
+ *  from `expectedDoneMtime` (0 = absent). */
 export function noHook(j: Job, pane: string, expectedDoneMtime = 0): boolean {
   const O = j.prefix;
-  if (!tryTurnLock(O)) return false;
+  if (!tryTurnLock(O, true)) return false;
   try {
     if (existsSync(`${O}.waiting`) || mtimeOrZero(`${O}.done`) !== expectedDoneMtime) return false;
     let prevNote = "";
@@ -1089,14 +1124,13 @@ export function subagentWaitExpired(since: string, boundMin: number, now = Date.
 
 /** A turn stuck waiting on background subagents past agents.<name>.subagent_wait_min signals tentatively
  *  (status=unconfirmed reason=subagents), through the same helpers `noHook` uses, with the saved turn's own answer
- *  as the body. `orq wait` returns on this one (unlike reason=no-hook): its wait was already bounded. A single,
- *  non-blocking attempt at the per-run lock, skipped (returns false) if `turn()` holds it or `<prefix>.waiting` no
- *  longer has the same `since` the caller decided to fire on (gone, or a new wait episode) — re-read fresh under
- *  the lock, not the caller's own copy. Removes `<prefix>.waiting` so a later turn isn't overwritten by a stale
- *  signal; always releases before returning. */
+ *  as the body. `orq wait` returns on this one (unlike reason=no-hook): its wait was already bounded. Takes the
+ *  per-run lock (its own attempt, see above); returns false without touching anything if it can't, or if
+ *  `<prefix>.waiting` — re-read fresh under the lock, not the caller's own copy — no longer has the same `since`
+ *  the caller decided to fire on (gone, or a new wait episode). */
 export function signalSubagentWait(j: Job, expectedSince: string): boolean {
   const O = j.prefix;
-  if (!tryTurnLock(O)) return false;
+  if (!tryTurnLock(O, true)) return false;
   try {
     let waiting: { since: string; count: number; answer: string } | undefined;
     try { waiting = JSON.parse(readFileSync(`${O}.waiting`, "utf8")); } catch { /* a final turn arrived */ }
@@ -1391,8 +1425,8 @@ async function runJob(file: string): Promise<number> {
     const end = (code: number, killed = false): string => {
       if (ended) return "fail";
       ended = true;
-      // The runner is ending: no turn is left pending on a subagent, and the lock no longer has anyone to hold it.
-      rmSync(`${O}.waiting`, { force: true }); rmSync(`${O}.turn.lock`, { force: true });
+      // The runner is ending: no turn is left pending on a subagent; its own lock, if it's still holding it, too.
+      rmSync(`${O}.waiting`, { force: true }); releaseTurnLock(O);
       post();
       if (stopped) { guardStopped(j, stopped, mt); rmSync(`${O}.pid`, { force: true }); return "fail"; }
       // Closed before any turn ended (or mid follow-up): a failure, so `orq wait` doesn't hang.
@@ -1478,10 +1512,7 @@ async function runJob(file: string): Promise<number> {
             emitProgress(doneStamp > 0 ? "idle" : lastHerdrState === "blocked" ? "blocked" : "running", now);
             // A claude turn pending on background subagents (`<prefix>.waiting`, written by `turn()`) is still
             // working, not a missing hook — herdr may show it idle while a subagent runs, so the no-hook watch's
-            // own signal is skipped for it, though its bookkeeping (busyAt, herdr status) still ticks. Both this
-            // and the subagent-wait bound below take `<prefix>.turn.lock` before writing, a single non-blocking
-            // attempt (skip this tick, try again next) racing `turn()`'s own hold of it; each re-reads the state
-            // under the lock and only acts if it still matches what made this tick decide to fire.
+            // own signal is skipped for it, though its bookkeeping (busyAt, herdr status) still ticks.
             const waitingAt = fileStamp(`${O}.waiting`), waitingNow = Boolean(waitingAt);
             if (w?.tick(now) && !waitingNow) noHook(j, herdrPane!, doneStamp);
             if (waitingNow) {

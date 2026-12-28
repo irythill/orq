@@ -4485,10 +4485,10 @@ test("noHook: a confirmed answer is preserved at .out.md.prev, a prior tentative
   // The lock is held by another, live process: skipped without touching anything, for `turn()` to win the race.
   {
     const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
-    writeFileSync(`${O}.turn.lock`, String(process.pid)); // this test process: very much alive
+    writeFileSync(`${O}.turn.lock`, String(process.ppid)); // not this process, but still alive
     assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), false);
     assert.equal(existsSync(`${O}.done`), false);
-    assert.equal(readFileSync(`${O}.turn.lock`, "utf8"), String(process.pid), "left for its own owner to release");
+    assert.equal(readFileSync(`${O}.turn.lock`, "utf8"), String(process.ppid), "left for its own owner to release");
   }
 
   // A stale lock (a dead pid) is taken over rather than blocking the signal forever.
@@ -4559,24 +4559,71 @@ test("signalSubagentWait: writes .out.md, .done and one inbox event and removes 
 
 test("turn lock: a live pid blocks a single attempt, a dead one is taken over, and the lock is released after an error", async () => {
   const { acquireTurnLock, releaseTurnLock, noHook } = await import("./commands/agent.js");
-  const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
-  // acquireTurnLock: gives up after its timeout rather than waiting forever on a live holder.
-  writeFileSync(`${O}.turn.lock`, String(process.pid));
-  const start = Date.now();
-  assert.equal(acquireTurnLock(O, 150), false);
-  assert.ok(Date.now() - start >= 100, "actually waited, not an instant give-up");
-  releaseTurnLock(O);
-  assert.equal(existsSync(`${O}.turn.lock`), true, "still this process's own: released by releaseTurnLock only");
-  assert.equal(acquireTurnLock(O, 0), true, "released, so the next attempt succeeds at once");
-  releaseTurnLock(O);
-  // An error inside the protected section (here: .done is a directory, so writeFileSync throws) still releases
-  // the lock — never left stuck for the next tick or turn.
-  mkdirSync(`${O}.done`);
   const baseJob = { agent: "fake", title: "t", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
     unset: [] as string[], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain" as const,
-    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false, owner: "", token: "", prefix: O };
-  assert.throws(() => noHook(baseJob, "", 0));
-  assert.equal(existsSync(`${O}.turn.lock`), false);
+    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false, owner: "", token: "" };
+
+  // acquireTurnLock (a hook's or a launcher's own acquire): held by another, live process (process.ppid, not this
+  // one), it gives up after its timeout rather than waiting forever, and never removes it — a failed attempt must
+  // never reach a release.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    writeFileSync(`${O}.turn.lock`, String(process.ppid));
+    const start = Date.now();
+    assert.equal(acquireTurnLock(O, 150), false);
+    assert.ok(Date.now() - start >= 100, "actually waited, not an instant give-up");
+    releaseTurnLock(O);
+    assert.equal(existsSync(`${O}.turn.lock`), true, "not ours: releaseTurnLock leaves it for its real owner");
+    rmSync(`${O}.turn.lock`, { force: true }); // simulate the real owner releasing it
+    assert.equal(acquireTurnLock(O, 0), true, "free now, so the next attempt succeeds at once");
+    releaseTurnLock(O);
+    assert.equal(existsSync(`${O}.turn.lock`), false);
+  }
+
+  // acquireTurnLock on a stale (dead pid) lock: still gives up and leaves the file — only the runner's own
+  // attempt (not a hook's, nor a launcher's) may take over a stale lock.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    writeFileSync(`${O}.turn.lock`, "999999999");
+    assert.equal(acquireTurnLock(O, 50), false);
+    assert.equal(existsSync(`${O}.turn.lock`), true, "left for the runner's own attempt, not taken over here");
+  }
+
+  // The runner's own attempt (here, via noHook) takes over a stale lock and signals.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    writeFileSync(`${O}.turn.lock`, "999999999");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), true);
+    assert.equal(existsSync(`${O}.turn.lock`), false, "released again after firing");
+  }
+
+  // Empty content (only possible, briefly, through the exclusive-create fallback) is not stale while fresh.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    writeFileSync(`${O}.turn.lock`, "");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), false, "fresh empty content: not taken over yet");
+    assert.equal(existsSync(`${O}.turn.lock`), true);
+  }
+
+  // No leftover temporary file from the create, win or lose the race for the lock itself.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    assert.equal(acquireTurnLock(O, 0), true);
+    for (const f of readdirSync(dirname(O))) assert.ok(!f.endsWith(".tmp"), f);
+    writeFileSync(`${O}2.turn.lock`, String(process.ppid)); // a losing attempt, on a lock already held
+    assert.equal(acquireTurnLock(`${O}2`, 0), false);
+    for (const f of readdirSync(dirname(O))) assert.ok(!f.endsWith(".tmp"), f);
+    releaseTurnLock(O);
+  }
+
+  // An error inside the protected section (here: .done is a directory, so writeFileSync throws) still releases
+  // the lock — never left stuck for the next tick or turn.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+    mkdirSync(`${O}.done`);
+    assert.throws(() => noHook({ ...baseJob, prefix: O }, "", 0));
+    assert.equal(existsSync(`${O}.turn.lock`), false);
+  }
 });
 
 test("agent --turn claude: waiting again after a tentative signal supersedes it and rotates the token; the final result is a fresh, pending event (#405)", async () => {
