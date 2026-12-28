@@ -30,9 +30,10 @@ export function cpuTicks(pids: number[]): number | undefined {
  *  (src/process.ts). undefined when it can't be read at all — `root` missing from the table, or its own reading
  *  empty (a protected process on Windows) — never 0: a 0 would read as real idle instead of "unknown". */
 export function treeCpuTicks(root: number, table: ProcTable, platform: NodeJS.Platform = process.platform): number | undefined {
-  if (platform === "linux") return cpuTicks(treePids(root, table));
   const r = table.get(root);
-  if (!r || r[2] === undefined) return undefined;
+  if (!r) return undefined; // a failed/empty table: treePids would still answer [root] alone, understating the tree
+  if (platform === "linux") return cpuTicks(treePids(root, table));
+  if (r[2] === undefined) return undefined;
   let sum = 0;
   for (const p of treePids(root, table)) sum += table.get(p)?.[2] ?? 0;
   return sum;

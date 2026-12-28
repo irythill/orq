@@ -17,7 +17,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   whenever a process table read failed or a board call was scoped to a subset of workspaces; pruning now only
   drops a unit once its run has actually ended or its state file is gone. A small drop in an agent's CPU reading
   (a short-lived subprocess ending) no longer resets its idle baseline by itself — only a change of 2s of CPU or
-  more, same as a rise, does. (#46)
+  more, same as a rise, does. A failed or empty process table could also read as a real (and wrong) idle reset on
+  Linux, since the per-pid `/proc` read doesn't need the table at all; a missing root pid is now "no reading" on
+  every platform, matching macOS/Windows. (#46)
 - A `-T` Claude turn that ends to wait for a background subagent (the Stop hook's own `background_tasks`) is no
   longer signalled as a finished run: `orq agent` keeps the prefix open, with no `.done`, inbox event or notice,
   while the subagent runs, and the missing-hook watch stays quiet for it. If it is still pending past

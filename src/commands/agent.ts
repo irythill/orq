@@ -1348,13 +1348,15 @@ function retryReview(j: Job, done: string): string | undefined {
  *  failed sample is just skipped — it never affects the run. `pid` ties the baseline to this child specifically. */
 function watchCpuBase(childPid: number, state: (extra: Obj) => void): { clear: () => void } {
   const base: CpuBase = {}, UNIT = "self";
-  let sampling = false;
+  let sampling = false, cleared = false;
   const sample = async () => {
     if (sampling) return;
     sampling = true;
     try {
       const ticks = treeCpuTicks(childPid, await processTableAsync());
-      if (ticks !== undefined) {
+      // A sample still in flight when clear() runs (the child just ended) must not write a state file the
+      // run is done with.
+      if (ticks !== undefined && !cleared) {
         idleFor(base, UNIT, ticks, Date.now());
         const b = base[UNIT];
         state({ cpuBase: { pid: childPid, ticks: b.ticks, at: b.at } });
@@ -1364,7 +1366,7 @@ function watchCpuBase(childPid: number, state: (extra: Obj) => void): { clear: (
   void sample();
   const timer = setInterval(() => { void sample(); }, 5 * 60_000);
   timer.unref();
-  return { clear: () => clearInterval(timer) };
+  return { clear: () => { cleared = true; clearInterval(timer); } };
 }
 
 async function runJob(file: string): Promise<number> {
