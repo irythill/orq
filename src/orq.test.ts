@@ -4616,11 +4616,11 @@ test("turn lock: a live pid blocks a single attempt, a dead one is taken over, a
     releaseTurnLock(O);
   }
 
-  // An error inside the protected section (here: .done is a directory, so writeFileSync throws) still releases
+  // An error inside the protected section (here: .out.md is a directory, so writeFileSync throws) still releases
   // the lock — never left stuck for the next tick or turn.
   {
     const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
-    mkdirSync(`${O}.done`);
+    mkdirSync(`${O}.out.md`);
     assert.throws(() => noHook({ ...baseJob, prefix: O }, "", 0));
     assert.equal(existsSync(`${O}.turn.lock`), false);
   }
