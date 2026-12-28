@@ -3907,6 +3907,82 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
   assert.match(c.stderr, /no screen mode/);
 });
 
+test("agent --turn claude: a pending background subagent signals nothing; the final turn signals once (GH-405)", () => {
+  const { root, env } = sandbox();
+  delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
+  const O = join(root, "t"), job = `${O}.job.json`;
+  writeFileSync(job, JSON.stringify({ prefix: O, agent: "claude", title: "T", parent: "" }));
+  const turn = (e: object) => spawnSync(process.execPath, [CLI, "agent", "--turn", job, "claude"], { env, input: JSON.stringify(e), encoding: "utf8" });
+  // A subagent still running (explicit status, or a missing one): no completion signal, just <prefix>.waiting.
+  assert.equal(turn({ session_id: "s1", last_assistant_message: "working on it",
+    background_tasks: [{ id: "sub1", type: "subagent", status: "running" }] }).status, 0);
+  for (const f of [".done", ".out.md", ".turns"]) assert.equal(existsSync(`${O}${f}`), false, f);
+  assert.equal(readFileSync(`${O}.id`, "utf8").trim(), "s1");
+  let waiting = JSON.parse(readFileSync(`${O}.waiting`, "utf8"));
+  assert.equal(waiting.count, 1);
+  assert.equal(waiting.answer, "working on it");
+  assert.ok(typeof waiting.since === "string" && Number.isFinite(Date.parse(waiting.since)));
+  // A second pending turn (missing status = still running): still no signal, .waiting's `since` moves on.
+  const firstSince = waiting.since;
+  turn({ session_id: "s1", last_assistant_message: "still working",
+    background_tasks: [{ id: "sub1", type: "subagent" }] });
+  waiting = JSON.parse(readFileSync(`${O}.waiting`, "utf8"));
+  assert.ok(Date.parse(waiting.since) >= Date.parse(firstSince));
+  assert.equal(existsSync(`${O}.done`), false);
+  // A shell or monitor task never counts, whatever its status: treated as the subagent having finished.
+  turn({ session_id: "s1", last_assistant_message: "about to finish",
+    background_tasks: [{ id: "sub1", type: "subagent", status: "completed" }, { id: "sh1", type: "shell", status: "running" }] });
+  assert.equal(existsSync(`${O}.waiting`), false);
+  assert.equal(readFileSync(`${O}.out.md`, "utf8"), "about to finish");
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/);
+  const stamp = readFileSync(`${O}.done`, "utf8");
+  // A normal turn with no background_tasks field (older Claude Code, or none in flight): unchanged behavior.
+  rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+  turn({ session_id: "s1", last_assistant_message: "plain turn" });
+  assert.equal(readFileSync(`${O}.out.md`, "utf8"), "plain turn");
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/);
+  assert.notEqual(readFileSync(`${O}.done`, "utf8"), stamp);
+});
+
+test("subagentWaitExpired: the GH-405 bound, decided from `now`", async () => {
+  const { subagentWaitExpired } = await import("./commands/agent.js");
+  const since = new Date(Date.now() - 31 * 60_000).toISOString();
+  assert.equal(subagentWaitExpired(since, 30), true);
+  assert.equal(subagentWaitExpired(new Date(Date.now() - 29 * 60_000).toISOString(), 30), false);
+  assert.equal(subagentWaitExpired(since, 0), false, "0 = no limit");
+  assert.equal(subagentWaitExpired("not a date", 30), false, "malformed since: never expires");
+});
+
+test("tuiWatchDelay: a pending GH-405 .waiting keeps ticking on tmux with every other watch off", async () => {
+  const { tuiWatchDelay } = await import("./commands/agent.js");
+  const base = { hookWatch: false, idleMs: 0, startTimeoutMs: 0, started: true };
+  assert.equal(tuiWatchDelay(base), 0, "nothing pending: no tick");
+  assert.equal(tuiWatchDelay({ ...base, waitingActive: true }), 30_000);
+});
+
+test("tuiStarted: a GH-405 .waiting file counts as evidence the prompt started", async () => {
+  const { tuiStarted } = await import("./commands/agent.js");
+  const before = { screen: "same", tree: "t" }, current = { screen: "same", tree: "t" };
+  assert.equal(tuiStarted({ launchAt: 1000, before, current }), false);
+  assert.equal(tuiStarted({ launchAt: 1000, waitingAt: 1001, before, current }), true);
+  assert.equal(tuiStarted({ launchAt: 1000, waitingAt: 999, before, current }), false, "a stale .waiting predates the launch");
+});
+
+test("orq wait: reason=subagents is reported (exit 1) while the runner is alive; reason=no-hook stays held", () => {
+  const { root, env, run } = sandbox();
+  const O = join(root, "t");
+  writeFileSync(`${O}.pid`, String(process.pid)); // alive
+  writeFileSync(`${O}.out.md`, "tentative");
+  writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=subagents at=2024-01-01T00:00:00.000Z agent=claude mode=tui\n");
+  const subagents = run("wait", "--timeout", "2", O);
+  assert.equal(subagents.status, 1, subagents.stdout + subagents.stderr);
+  assert.match(subagents.stdout, /reason=subagents/);
+  writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook at=2024-01-01T00:00:00.000Z agent=claude mode=tui\n");
+  const noHook = run("wait", "--timeout", "1", O);
+  assert.equal(noHook.status, 124, noHook.stdout + noHook.stderr);
+  assert.match(noHook.stdout, /still running/);
+});
+
 const hasTmux = process.platform !== "win32" && spawnSync("tmux", ["-V"], { stdio: "ignore" }).status === 0;
 test("agent -T -R refuses a session held by another prefix and releases the new prefix claim", { skip: !hasTmux && "no tmux" }, () => {
   const { root, env, run } = sandbox();
