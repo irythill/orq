@@ -123,6 +123,9 @@ export async function inbox(argv: string[]): Promise<number> {
     maybeCollectCi();
     const evs = mine(true);
     if (evs.length) {
+      // A `progress` event (src/progress.ts: quiet/blocked/every) is a heads-up, not a completion, but a
+      // one-shot `--wait` still returns once it has shown something: a caller waiting on this call's exit is
+      // only ever woken when it returns.
       show(evs, json);
       if (!peek) for (const e of evs) setState(e.id, "consumed");
       return 0;

@@ -27,6 +27,10 @@ export const DEFAULTS: Obj = {
   agents: {}, // only agents declared here are available; run templates: built in for 5 (src/agents.ts), or `run = ...`
   policy: {
     verify: { red_green: "off" },
+    // A run's own report to its conductor that it looks wrong (src/progress.ts): quiet_min = minutes with no
+    // activity before it warns once per silence (0 = off, which also turns off the "blocked" signal); every_min =
+    // a repeating status line at that interval while a turn is active (0 = off). Read once at launch.
+    progress: { quiet_min: 15, every_min: 0 },
     child_mcp: [], // MCP server names children may use; all others are disabled for built-in agents
     quota_limit: 90, // also caps the 5h pick limit; marks ! in `orq quota --line`
     quota_week: 95, // weekly % from which an agent/account is skipped

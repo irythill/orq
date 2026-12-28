@@ -6,7 +6,7 @@
 // Claude Code: run it as a background task; it wakes the conductor when it exits.
 import { existsSync, readFileSync } from "node:fs";
 import { basename, resolve } from "node:path";
-import { eventId, persistDone, readEvent, setState } from "../inbox.js";
+import { eventId, pendingProgressEventsByPrefix, persistDone, readEvent, setState } from "../inbox.js";
 import { alive } from "../lock.js";
 import { ackPrefix, isLoud } from "../notice.js";
 import { doneStatus, readableDeniedField } from "../process.js";
@@ -76,6 +76,24 @@ function markConsumed(prefix: string, done: string): void {
   } catch { /* best effort */ }
 }
 
+function resolvedPrefix(p: string): string {
+  let job: JobRecord = {};
+  try { job = JSON.parse(read(`${p}.job.json`) ?? "{}"); } catch { /* no job.json */ }
+  return launchPrefix(job, p);
+}
+
+/** Prints and consumes `pending`'s progress (quiet/blocked/every) events, one inbox read for the whole pass —
+ *  never a completion, just a heads-up printed inline while `orq wait` keeps waiting. Returns whether anything
+ *  was printed, so `--any` knows to stop waiting and let its caller see the notice (it only wakes on exit). */
+function printProgress(pending: readonly string[]): boolean {
+  const byPrefix = pendingProgressEventsByPrefix(pending.map(resolvedPrefix));
+  let printed = false;
+  for (const p of pending) for (const e of byPrefix.get(resolvedPrefix(p)) ?? []) {
+    console.log(e.line); setState(e.id, "consumed"); printed = true;
+  }
+  return printed;
+}
+
 export async function wait(argv: string[]): Promise<number> {
   let any = false, timeout = 0, answer = false;
   const pending: string[] = [];
@@ -90,6 +108,7 @@ export async function wait(argv: string[]): Promise<number> {
   const end = timeout > 0 ? Date.now() + timeout * 1000 : Infinity;
   let failed = false;
   for (;;) {
+    const printedProgress = printProgress(pending);
     for (const p of [...pending]) {
       const d = doneLine(p);
       if (!d) continue;
@@ -102,7 +121,9 @@ export async function wait(argv: string[]): Promise<number> {
       if (any) return d.ok ? 0 : 1;
     }
     if (!pending.length) return failed ? 1 : 0;
-    if (Date.now() > end) {
+    // `--any` printed a notice this pass with nothing finishing: a caller waiting in the background is only woken
+    // when this process exits, so surface it now instead of going quiet again for up to another full poll.
+    if (Date.now() > end || (any && printedProgress)) {
       const t = pending.filter(tentative), note = t.length
         ? ` (no end-of-turn hook yet, screen quiet; tentative answer in <prefix>.out.md: ${t.join(" ")})`
         : "";

@@ -49,11 +49,20 @@ that missed it (restarted, was busy elsewhere), can still read it with `orq inbo
 ### The durable inbox
 
 Every terminal outcome of `orq agent`/`orq verify`/`orq baseline` (ok, fail, killed, a guard stop, not-started, a
-tentative `unconfirmed`, or a runner that died without writing `.done`; kind `done`), and every CI transition
+tentative `unconfirmed`, or a runner that died without writing `.done`; kind `done`), every CI transition
 (`passed`/`failed`) and new bot review on a claimed issue's PR that `orq ci`/the board's collector treats as news
-(kinds `ci`/`review`), is persisted under `<state>/inbox/` as an immutable event addressed to the identity recorded
-when the run was launched or, for CI/review, the issue's recorded owner, even if not alive right now
+(kinds `ci`/`review`), and every "this run looks wrong" signal from `[policy.progress]` (quiet, blocked or a
+repeating status line while a turn is active; kind `progress` — see [configuration](configuration.md)), is
+persisted under `<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched
+or, for CI/review, the issue's recorded owner, even if not alive right now
 (`ORQ_CONDUCTOR_ID`, a herdr pane id, or `<user>@<host>`) — independent of herdr, and still there after a restart.
+A `progress` event is never a completion, but it still ends a one-shot wait that is only ever woken by returning:
+`orq wait` prints it inline for the prefixes it waits on (marking it consumed) and, without `--any`, keeps
+waiting for a real completion; with `--any`, it returns exit 124 right after printing one if nothing else
+finished in the same pass. `orq inbox --wait` shows it the same way and returns at once, exit 0, same as for any
+other shown event. It is never loud (no popup, no red pane title) either. A run's unacked `progress` events
+are superseded — hidden the same way a tentative `unconfirmed` `done` is — once the run ends or its next turn
+starts, so none is left pending.
 Events move through three states, each its own marker file next to the event, never rewriting it: `delivered` (the
 transport, herdr, accepted the line), `consumed` (a reader printed it — `orq wait` or `orq inbox`), `acked` (the
 conductor acted on it). A failed delivery never blocks the others, and writing the same event twice (a retried

@@ -39,7 +39,10 @@ conductor outside herdr.
   needed, just weigh it at the end (on `-T`, "failed by itself ... resuming its session" means orq already typed a
   "continue" into the child's screen: keep waiting). `refs-missing=N` on a done line (files the answer names that don't exist) and
   `claimed-pass=<prefix>` on a verify's (that answer said the tests pass on this failing commit): don't trust that
-  answer's claims, check them.
+  answer's claims, check them. A `[ORQ AGENT WARN] <title> no activity seen for ...` / `... waiting for an answer on
+  its screen for ...` / `... running ..., last activity ... ago` line (`policy.progress`) is the run itself flagging
+  that it looks wrong, not a failure: look at the child's screen or `orq progress` before acting. A long test or
+  model call is normal; never re-dispatch or stop it because of this line alone.
 - **Waiting strategy** (your conductor instructions name it; `orq instructions strategy` shows it). It depends on what
   your harness can do, not on whether it can start a background process:
   - *background task* — only when a finished background task starts a new turn by itself (Claude Code: Bash with
