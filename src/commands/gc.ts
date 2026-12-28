@@ -1,7 +1,7 @@
 // orq gc — find issue worktrees whose branch is already safe to remove, and issue folders idle long enough to archive.
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { getPath, loadConfig } from "../config.js";
 import { gcCandidates, removeEvent } from "../inbox.js";
 import { issueFromName, issuePattern, issuesWithLiveAgent } from "../issue.js";

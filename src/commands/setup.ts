@@ -8,11 +8,11 @@
 //   orq setup --workspace <dir> [--conductor <agent>]   .orquestra, ORQ.md map and conductor entry points
 //   orq setup --check [-w <dir>]            read-only diagnostics: writes nothing, starts no agent
 //   --preset economy|quality|single-agent
-import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
+import { spawnSync } from "../spawn.js";
 import { agentDef, agentDisplayName, missingBinary, onPath } from "../agents.js";
 import { writeAtomic } from "../fsutil.js";
 import { banner, infoLines } from "../banner.js";

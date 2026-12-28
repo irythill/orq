@@ -5,13 +5,13 @@
  * A command with no {report} is judged by its exit code only. Also holds the background job both
  * share: launch on a TerminalHost, queue, .pid/.done, notify.
  */
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "./spawn.js";
 import { conductorIdentity } from "./commands/claim.js";
 import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { type Obj } from "./config.js";

@@ -1,9 +1,9 @@
 /** Opens a conductor workspace in a tmux session, leaving tmux as an optional terminal backend. */
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { ALIASES, onPath } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";

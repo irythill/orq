@@ -1,7 +1,7 @@
 /** Collects review findings and follow-up rounds from `.orquestra/<ID>/` for the rounds command and its limit gate. */
-import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join } from "node:path";
+import { spawnSync } from "./spawn.js";
 import { gh } from "./ci.js";
 
 export type Level = "ok" | "warn" | "stop";

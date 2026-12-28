@@ -5,8 +5,8 @@
  * and kills the whole tree above the cap; "off" applies no cap. "auto" = kernel when available, else
  * watchdog.
  */
-import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "node:child_process";
 import { getPriority, setPriority } from "node:os";
+import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "./spawn.js";
 
 export type MemMode = "auto" | "kernel" | "watchdog" | "off";
 
@@ -91,7 +91,7 @@ export function processTable(): Map<number, [number, number]> {
 
 /** Same, without blocking: PowerShell takes seconds on Windows and the watchdog must keep running meanwhile. */
 export function processTableAsync(): Promise<Map<number, [number, number]>> {
-  return new Promise((res) => execFile(LIST[0], LIST[1], { encoding: "utf8", timeout: 15_000, windowsHide: true },
+  return new Promise((res) => execFile(LIST[0], LIST[1], { encoding: "utf8", timeout: 15_000 },
     (_e, out) => res(parseTable(out ?? ""))));
 }
 
@@ -222,7 +222,7 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   let child: ChildProcess;
   try {
     child = spawn(q ? winQuote(cmd) : cmd, q ? args.map(winQuote) : args,
-      { stdio: o.stdio ?? "inherit", cwd: o.cwd, env: o.env, detached: !win && !o.tty, shell, windowsHide: true });
+      { stdio: o.stdio ?? "inherit", cwd: o.cwd, env: o.env, detached: !win && !o.tty, shell });
   } catch (e) { return startFailed(e, o); }
   applyPriority(child.pid, o.priority);
   o.onSpawn?.(child);

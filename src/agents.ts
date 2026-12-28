@@ -33,11 +33,11 @@
 // The hook (`orq agent --turn <job> <turn_hook>`) reads the turn in the agent's own shape: claude (Stop hook JSON on
 // stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
 // (the answer on stdin, the session id as an argument).
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
+import { spawnSync } from "./spawn.js";
 import type { Obj } from "./config.js";
 import { configDir, stateDir } from "./paths.js";
 

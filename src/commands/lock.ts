@@ -3,7 +3,7 @@
 //   orq lock release verify --pid $$                         (also freed by itself when that process dies)
 //   orq lock run verify [--label t] -- <cmd> [args]          runs a command holding a slot
 //   orq lock status [verify] [--json]                        holders and waiters, in order
-import { spawnSync } from "node:child_process";
+import { spawnSync } from "../spawn.js";
 import { getPath, loadConfig } from "../config.js";
 import { acquire, release, status } from "../lock.js";
 

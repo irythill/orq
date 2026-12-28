@@ -7,9 +7,9 @@
 //   move         new space → herdr-conductor, wait for idle, owners rewritten, children's notices redirected (notify in
 //                src/testrun.ts), then the new conductor resumes from .orquestra/ and the old one is told to stop.
 // The old space stays open: it may hold context, and the user closes it. Waits on a trust dialog = no move, notifies.
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { seedClaudeTrust } from "../claude-trust.js";
 import { getPath, loadConfig, type Obj } from "../config.js";

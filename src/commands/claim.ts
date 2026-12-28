@@ -5,10 +5,10 @@
 //   last field and may hold spaces. `--from <name>` finds a conductor's issues by any part of that name (or its pane).
 //   conductor id: HERDR_PANE_ID (alive = `herdr agent get` answers) or ORQ_CONDUCTOR_ID (alive = claimed or refreshed
 //   in the last ORQ_CLAIM_TTL_H hours, default 24 — any conductor, any terminal); neither → <user>@<host>.
-import { execFile, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { execFile, spawnSync } from "../spawn.js";
 import { writeAtomic } from "../fsutil.js";
 import { ackIssue } from "../inbox.js";
 import { acquire, release } from "../lock.js";
@@ -63,7 +63,7 @@ export function herdrName(pane: string): string {
 }
 
 const herdrListAsync = (args: string[]) => new Promise<any>((res) =>
-  execFile("herdr", args, { timeout: 5_000, windowsHide: true }, (_e, stdout) => {
+  execFile("herdr", args, { timeout: 5_000 }, (_e, stdout) => {
     try { res(JSON.parse(stdout).result); } catch { res(undefined); }
   }));
 
