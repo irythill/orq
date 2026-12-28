@@ -16,6 +16,7 @@ import { spawnSync } from "../spawn.js";
 import { agentDef, agentDisplayName, missingBinary, onPath } from "../agents.js";
 import { writeAtomic } from "../fsutil.js";
 import { banner, infoLines } from "../banner.js";
+import { resolveConductor } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { capabilities, strategy, strategyText } from "../harness.js";
 import { configuredHarnesses, environment, installSkills, prepareWorkspace, skillRoots } from "../install.js";
@@ -211,6 +212,7 @@ function check(ws: string): string[] {
   out.push(`Identity/event transport: ${host}`);
   out.push(`  HERDR_PANE_ID=${process.env.HERDR_PANE_ID ?? "-"} TMUX=${process.env.TMUX ? "set" : "-"} ` +
     `HERDR_ENV=${process.env.HERDR_ENV ?? "-"} ORQ_CONDUCTOR_ID=${process.env.ORQ_CONDUCTOR_ID ?? "-"}`);
+  out.push(`  conductor id: ${resolveConductor().id || "none here (`orq conductor` gives its session one, or set ORQ_CONDUCTOR_ID)"}`);
 
   out.push("Support levels — worker / conductor launch / unattended continuation (per configured harness)");
   for (const agent of configuredHarnesses(cfg)) {

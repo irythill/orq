@@ -3,6 +3,7 @@
 //   orq conductor [agent] [account|-] [model] [-r <session>]
 // Workspace: the current folder if it has .orquestra-conductor.md, else $CONDUCTOR_WS. $CONDUCTOR_FILE overrides the
 // instructions file. The session is named conductor-<workspace folder>:<herdr label or ORQ_CONDUCTOR_ID> (see sessionName).
+// Outside herdr and without ORQ_CONDUCTOR_ID, the session gets an id of its own (conductorEnv in src/conductor-id.ts).
 import { existsSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -10,10 +11,11 @@ import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { seedClaudeTrust } from "../claude-trust.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
+import { conductorEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
-import { claim, herdrName, sessionName } from "./claim.js";
+import { conductorIdentity, registerConductor, sessionName } from "./claim.js";
 import { instructions } from "./instructions.js";
 
 export const USAGE = `orq conductor [agent] [account|-] [model] [-r <session>]   open the configured conductor here
@@ -165,11 +167,11 @@ export async function conductor(argv: string[]): Promise<number> {
   const file = instructionsFile(ws, process.env);
   if (!existsSync(file)) { console.error(`${"conductor instructions not found"}: ${file}`); return 2; }
 
-  const name = (process.env.HERDR_PANE_ID ? herdrName(process.env.HERDR_PANE_ID) : "") || process.env.ORQ_CONDUCTOR_ID || "";
+  const { name } = conductorIdentity();
   let command;
   try { command = launch(cfg, a, ws, file, name); }
   catch (e) { console.error((e as Error).message); return 1; }
-  const { env } = command;
+  const env = conductorEnv(command.env);
   if (command.agent === "claude") seedClaudeTrust(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), [ws]);
   if (!command.argv.length || !onPath(command.argv[0])) { console.error(`orq conductor: executable not found: ${command.argv[0] ?? "(empty template)"}`); return 1; }
   await instructions([command.agent === "claude" ? "claude" : "agents", "-w", ws, "--conductor", command.agent]);
@@ -178,14 +180,7 @@ export async function conductor(argv: string[]): Promise<number> {
     spawnSync("herdr", ["pane", "rename", process.env.HERDR_PANE_ID, "conductor"], { stdio: "ignore", timeout: 5_000 });
 
   process.chdir(ws);
-  // Registration (.orquestra/.conductors) is a herdr thing (keyed by pane id; `claim --register` does nothing elsewhere),
-  // so only inside herdr. claim reads the account from this process's env (best effort, silent).
-  const keys = ["CLAUDE_CONFIG_DIR", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT"];
-  const saved = keys.map((k) => process.env[k]);
-  try {
-    for (const k of keys) { if (env[k] === undefined) delete process.env[k]; else process.env[k] = env[k]; }
-    if (process.env.HERDR_PANE_ID) await claim(["-w", ws, "--register"]);
-  } catch { /* best effort */ }
-  finally { keys.forEach((k, i) => { if (saved[i] === undefined) delete process.env[k]; else process.env[k] = saved[i]; }); }
+  // The agent's session exists only once it starts, except a resumed one.
+  try { registerConductor(ws, env, a.resume); } catch { /* best effort */ }
   return runCapped(command.argv[0], command.argv.slice(1), { mode: "off", env, cwd: ws, quote: true, tty: true });
 }

@@ -5,7 +5,7 @@ import childProcess, { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { syncBuiltinESMExports } from "node:module";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -14,6 +14,8 @@ import { runInNewContext } from "node:vm";
 import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
+import { accountLabel, claudeAccountOf, conductorEnv, conductorMeta, conductorRecord, registrationFile, resolveConductor } from "./conductor-id.js";
+import { nameOf } from "./commands/claim.js";
 import { handoffPrompt, owners, plan, tighter, trimHandoffContext } from "./commands/handoff.js";
 import { setTomlString } from "./toml-set.js";
 import { roster, setEnabledToml } from "./enabled.js";
@@ -95,12 +97,16 @@ test("agent child title keeps the task title by default and sanitizes a configur
   assert.equal(childTerminalTitle(cfg, "reviewer", longTitle).length, 80);
 });
 
+/** What identifies a conductor: the tests may themselves run inside one. */
+const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_ALLOCATED_ID", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
+  "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "TMUX_PANE"];
+
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
   // A fake home too: nothing a test runs may reach the real ~/.claude, ~/.config/orq or ~/.local/state/orq.
   const env = { ...process.env, XDG_CONFIG_HOME: join(root, "cfg"), XDG_STATE_HOME: join(root, "state"),
     HOME: join(root, "home"), USERPROFILE: join(root, "home"), APPDATA: join(root, "appdata"), LOCALAPPDATA: join(root, "localappdata") };
-  for (const k of ["ORQ_CONFIG", "CLAUDE_CONFIG_DIR", "CLAUDE_ACCOUNTS_FILE"]) delete (env as Record<string, string | undefined>)[k];
+  for (const k of ["ORQ_CONFIG", "CLAUDE_CONFIG_DIR", "CLAUDE_ACCOUNTS_FILE", ...IDENTITY_VARS]) delete (env as Record<string, string | undefined>)[k];
   for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
   return { root, env, run };
@@ -853,7 +859,8 @@ test("dash actions switch agents, block accounts and release another conductor's
     await succeeds({ action: "unblock", name: "builder-account" });
     assert.deepEqual(JSON.parse(readFileSync(blocks, "utf8")), {});
 
-    assert.equal(run("claim", "-w", workspace, "-r", issue).status, 1);
+    assert.equal(spawnSync(process.execPath, [CLI, "claim", "-w", workspace, "-r", issue],
+      { env: { ...env, ORQ_CONDUCTOR_ID: "dash-conductor" }, cwd: root, encoding: "utf8" }).status, 1);
     assert.equal(run("claim", "-w", workspace, "-f", issue, "--any").status, 2);
     assert.equal((await getIssues()).issues.find((entry) => entry.workspace === workspace)?.owner, "Other Conductor");
     await succeeds({ action: "claim.release", id: issue, workspace });
@@ -3310,6 +3317,126 @@ esac
   const from = spawnSync(process.execPath, [CLI, "claim", "-w", root, "--from", "orq-cms"], { env: testEnv, encoding: "utf8" });
   assert.equal(from.status, 0, from.stdout + from.stderr);
   assert.match(from.stdout, /X-1 "emp: orq-cms" \(alive\)/);
+});
+
+test("conductor identity: precedence, whitespace and nested harnesses; never user@host", () => {
+  const id = (env: NodeJS.ProcessEnv) => { const r = resolveConductor(env); return [r.id, r.kind, r.chosen]; };
+  assert.deepEqual(id({ HERDR_PANE_ID: "w1:p1", ORQ_CONDUCTOR_ID: "me", CLAUDE_CODE_SESSION_ID: "s" }), ["w1:p1", "herdr", "me"]);
+  assert.deepEqual(id({ ORQ_CONDUCTOR_ID: "my team", CLAUDE_CODE_SESSION_ID: "s" }), ["my_team", "id", "my team"]);
+  assert.deepEqual(id({ CLAUDE_CODE_SESSION_ID: "s1" }), ["claude-s1", "id", ""]);
+  assert.deepEqual(id({ CODEX_THREAD_ID: "t1" }), ["codex-t1", "id", ""]);
+  assert.deepEqual(id({}), ["", "id", ""]);
+  assert.equal(id({ CLAUDE_CODE_SESSION_ID: "s1", CODEX_THREAD_ID: "t1" })[0], "", "either could be the outer one");
+  assert.equal(id({ ORQ_CONDUCTOR_AGENT: "codex", CLAUDE_CODE_SESSION_ID: "s1", CODEX_THREAD_ID: "t1" })[0], "codex-t1");
+  assert.equal(id({ ORQ_CONDUCTOR_AGENT: "opencode", CLAUDE_CODE_SESSION_ID: "s1" })[0], "", "another harness's session is not its own");
+});
+
+test("conductor identity: orq conductor allocates a unique id, replaces an inherited one and keeps a chosen one", () => {
+  const a = conductorEnv({ CLAUDE_CODE_SESSION_ID: "outer" }), b = conductorEnv({});
+  assert.notEqual(a.ORQ_CONDUCTOR_ID, b.ORQ_CONDUCTOR_ID);
+  assert.equal(a.CLAUDE_CODE_SESSION_ID, undefined);
+  assert.equal(resolveConductor(a).id, a.ORQ_CONDUCTOR_ID);
+  assert.equal(resolveConductor(a).chosen, "");
+  assert.notEqual(conductorEnv(a).ORQ_CONDUCTOR_ID, a.ORQ_CONDUCTOR_ID, "a nested launch is another conductor");
+  assert.equal(conductorEnv({ ORQ_CONDUCTOR_ID: "team" }).ORQ_CONDUCTOR_ID, "team");
+  assert.equal(resolveConductor({ ...a, ORQ_CONDUCTOR_ID: "team" }).chosen, "team");
+  assert.equal(conductorEnv({ ...a, HERDR_PANE_ID: "w1:p1" }).ORQ_CONDUCTOR_ID, undefined);
+});
+
+test("conductor metadata: provider-aware, unknown when it cannot be told", () => {
+  const work = join("accounts", "work");
+  assert.deepEqual(conductorMeta({ CLAUDE_CODE_SESSION_ID: "s1", CLAUDE_CONFIG_DIR: work }),
+    { agent: "claude", account: "work", sid: "s1", transport: "plain" });
+  assert.deepEqual(conductorMeta({ ORQ_CONDUCTOR_AGENT: "codex", ORQ_CONDUCTOR_ACCOUNT: "team", CLAUDE_CONFIG_DIR: work, CLAUDE_CODE_SESSION_ID: "s1",
+    TMUX: "x", TMUX_PANE: "%3" }), { agent: "codex", account: "team", sid: "unknown", transport: "tmux:%3" });
+  assert.deepEqual(conductorMeta({ CODEX_THREAD_ID: "t1", CLAUDE_CONFIG_DIR: work }),
+    { agent: "codex", account: "unknown", sid: "t1", transport: "plain" });
+  assert.deepEqual(conductorMeta({ ORQ_CONDUCTOR_AGENT: "custom" }), { agent: "custom", account: "unknown", sid: "unknown", transport: "plain" });
+  assert.deepEqual(conductorMeta({ ORQ_CONDUCTOR_ID: "me", CLAUDE_CONFIG_DIR: work }),
+    { agent: "unknown", account: "unknown", sid: "unknown", transport: "plain" });
+  assert.deepEqual(conductorMeta({ HERDR_PANE_ID: "w1:p1", CLAUDE_CONFIG_DIR: work }, () => "claude"),
+    { agent: "claude", account: "work", sid: "unknown", transport: "herdr:w1:p1" });
+});
+
+test("conductor records: name stays last, legacy ones stay readable, and only Claude accounts reach handoff", () => {
+  const line = conductorRecord("a", "id", { agent: "codex", account: "my work", sid: "t1", transport: "plain" }, "emp: Theme UI");
+  assert.match(line, /^pane=a kind=id account=my_work at=\S+ agent=codex sid=t1 transport=plain name=emp: Theme UI\n$/);
+  assert.equal(nameOf(line), "emp: Theme UI");
+  assert.equal(claudeAccountOf(line), "");
+  assert.equal(accountLabel(line), "codex:my_work");
+  const legacy = "pane=w1:p1 kind=herdr account=work at=2026-01-01T00:00:00Z name=emp: x";
+  assert.equal(claudeAccountOf(legacy), "work"); assert.equal(accountLabel(legacy), "work");
+  assert.equal(registrationFile("w1:p1", "herdr"), "w1_p1");
+  assert.notEqual(registrationFile("a.b", "id"), registrationFile("a_b", "id"));
+});
+
+test("claim: without an identity it refuses, changes nothing and says how to get one; reads and -r --any work", () => {
+  const { root, run } = sandbox(), O = join(root, ".orquestra");
+  for (const args of [["X-1"], ["-f", "X-1"], ["-r", "X-1"], ["--register"]]) {
+    const r = run("claim", "-w", root, ...args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.match(r.stderr, /orq conductor/); assert.match(r.stderr, /export ORQ_CONDUCTOR_ID=/); assert.match(r.stderr, /\$env:ORQ_CONDUCTOR_ID = /);
+    assert.equal(existsSync(O), false, args.join(" "));
+  }
+  const owner = join(O, "X-1", "owner"), text = `pane=alice kind=id account=x at=${new Date().toISOString()} name=alice\n`;
+  mkdirSync(dirname(owner), { recursive: true }); writeFileSync(owner, text);
+  assert.equal(run("claim", "-w", root, "--from", "alice", "-f").status, 2);
+  assert.equal(run("claim", "-w", root, "-r", "X-1").status, 2);
+  assert.equal(readFileSync(owner, "utf8"), text);
+  assert.match(run("claim", "-w", root, "-l").stdout, /X-1 "alice" pane=alice/);
+  assert.match(run("claim", "-w", root, "--from", "alice").stdout, /X-1 "alice" \(alive\)/);
+  assert.equal(run("claim", "-w", root, "-r", "X-1", "--any").status, 0);
+  assert.equal(existsSync(owner), false);
+});
+
+test("claim: two Codex sessions on one host differ, and a live legacy user@host owner is refused until -f", () => {
+  const { root, env } = sandbox();
+  const as = (thread: string, ...a: string[]) => spawnSync(process.execPath, [CLI, "claim", "-w", root, ...a],
+    { env: { ...env, CODEX_THREAD_ID: thread }, encoding: "utf8" });
+  assert.match(as("t1", "X-1").stdout, /X-1 is yours \(codex-t1\)/);
+  assert.match(as("t1", "X-1").stdout, /already yours/);
+  const other = as("t2", "X-1");
+  assert.equal(other.status, 1); assert.match(other.stdout, /owned by another conductor/);
+  const legacy = join(root, ".orquestra", "X-2", "owner");
+  mkdirSync(dirname(legacy), { recursive: true });
+  writeFileSync(legacy, `pane=${userInfo().username}@${hostname()} kind=id account=.claude at=${new Date().toISOString()}\n`);
+  assert.equal(as("t1", "X-2").status, 1);
+  assert.equal(as("t1", "-f", "X-2").status, 0);
+  assert.match(readFileSync(legacy, "utf8"), /^pane=codex-t1 kind=id account=unknown at=\S+ agent=codex sid=t1 transport=/);
+});
+
+test("claim --register outside herdr: agrees with the claim and is no pane for handoff", () => {
+  const { root, env, run } = sandbox();
+  Object.assign(env, { ORQ_CONDUCTOR_ID: "team.a", CLAUDE_CODE_SESSION_ID: "s1", CLAUDE_CONFIG_DIR: join(root, "work") });
+  assert.equal(run("claim", "-w", root, "--register").status, 0);
+  assert.equal(run("claim", "-w", root, "X-1").status, 0);
+  const regs = join(root, ".orquestra", ".conductors"), files = readdirSync(regs);
+  assert.equal(files.length, 1);
+  const noTime = (f: string) => readFileSync(f, "utf8").replace(/ at=\S+/, "");
+  assert.equal(noTime(join(regs, files[0])), noTime(join(root, ".orquestra", "X-1", "owner")));
+  assert.match(noTime(join(regs, files[0])), /^pane=team\.a kind=id account=work agent=claude sid=s1 transport=\S+ name=team\.a\n$/);
+  assert.match(run("claim", "-w", root, "-l").stdout, /X-1 "team\.a" pane=team\.a .*\(alive\) session=/);
+  assert.deepEqual(owners(root), []);
+});
+
+test("inbox without an identity: refuses, consumes nothing, and an unaddressed event is acked only by id", async () => {
+  const { root, env, run } = sandbox();
+  const ev = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { ackIssue, eventsFor, setState, writeEvent } = await import("./inbox.js");
+    const e = writeEvent({ kind: "done", owner: "", title: "t", status: "ok", loud: false, line: "l", ws: root, issue: "GH-1", token: "tok" });
+    setState(e.id, "delivered");
+    assert.deepEqual(eventsFor(""), []);
+    assert.equal(ackIssue(root, "GH-1", ""), 0);
+    return e;
+  });
+  for (const args of [[], ["--wait", "--timeout", "1"], ["ack", "--all"]]) {
+    const r = run("inbox", ...args);
+    assert.equal(r.status, 2, args.join(" ")); assert.match(r.stderr, /no conductor identity/);
+  }
+  assert.match(run("inbox", "--any", "-w", root).stdout, new RegExp(`${ev.id} delivered issue=GH-1 owner=\\(nobody\\)`));
+  assert.equal(run("inbox", "ack", ev.id).status, 0);
+  assert.equal(run("inbox", "--any", "-w", root).stdout.trim(), "no events");
 });
 
 test("orq issue: new, show, comment, state, list and relate with no tracker", () => {
@@ -6339,6 +6466,7 @@ test("conductor registration makes an idle pane visible to handoff and ignores d
   const fake = join(bin, "herdr"); writeFileSync(fake, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   const testEnv = env as Record<string, string | undefined>;
   testEnv.PATH = `${bin}:${testEnv.PATH}`; testEnv.HERDR_PANE_ID = "idle@pane"; testEnv.CLAUDE_CONFIG_DIR = join(root, "accounts", "work");
+  testEnv.ORQ_CONDUCTOR_AGENT = "claude";
   assert.equal(run("claim", "-w", ws, "--register").status, 0);
   const reg = join(ws, ".orquestra", ".conductors", "idle_pane");
   assert.match(readFileSync(reg, "utf8"), /^pane=idle@pane kind=herdr account=work at=.* name=/);
@@ -7335,7 +7463,36 @@ test("claim: a non-Claude conductor is not registered as an inherited Claude acc
   const r = spawnSync(process.execPath, [CLI, "claim", "-w", root, "TEST-67"], { cwd: root, encoding: "utf8",
     env: { ...env, ORQ_CONDUCTOR_ID: "test", ORQ_CONDUCTOR_AGENT: "codex", ORQ_CONDUCTOR_ACCOUNT: "work", CLAUDE_CONFIG_DIR: "/claude/old" } });
   assert.equal(r.status, 0, r.stderr);
-  assert.match(readFileSync(join(root, ".orquestra", "TEST-67", "owner"), "utf8"), /account=codex:work /);
+  assert.match(readFileSync(join(root, ".orquestra", "TEST-67", "owner"), "utf8"), / account=work .* agent=codex sid=unknown /);
+});
+
+test("orq conductor outside herdr: each launch registers its own id, which its commands resolve to and no name shows", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), fake = join(root, "fake.mjs");
+  writeFileSync(fake, `import { spawnSync } from "node:child_process";
+const r = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "claim", ...process.argv.slice(3)], { encoding: "utf8" });
+console.log(JSON.stringify({ id: process.env.ORQ_CONDUCTOR_ID, name: process.argv[2], status: r.status, out: r.stdout }));`);
+  assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
+  const config = join(root, "conductor.json");
+  writeFileSync(config, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}" {name} X-1` } } } }));
+  const start = (extra: NodeJS.ProcessEnv = {}) => {
+    const r = spawnSync(process.execPath, [CLI, "conductor"], { env: { ...env, ORQ_CONFIG: config, CLAUDE_CONFIG_DIR: join(root, "work"),
+      CLAUDE_CODE_SESSION_ID: "outer", ...extra }, cwd: ws, encoding: "utf8" });
+    assert.equal(r.status, 0, r.stderr);
+    return JSON.parse(r.stdout.trim().split(/\r?\n/).at(-1)!) as { id: string; name: string; status: number; out: string };
+  };
+  const a = start(), b = start();
+  assert.notEqual(a.id, b.id);
+  assert.equal(a.status, 0); assert.match(a.out, new RegExp(`X-1 is yours \\(${a.id}\\)`));
+  assert.equal(b.status, 1); assert.match(b.out, /owned by another conductor/);
+  assert.equal(a.name, "conductor-ws");
+  const regs = join(ws, ".orquestra", ".conductors"), texts = readdirSync(regs).map((f) => readFileSync(join(regs, f), "utf8"));
+  assert.equal(texts.length, 2);
+  for (const t of texts) {
+    assert.match(t, /^pane=orq-\S+ kind=id account=default at=\S+ agent=custom sid=unknown transport=/);
+    assert.doesNotMatch(t, / name=/);
+  }
+  const named = start({ ORQ_CONDUCTOR_ID: "team" });
+  assert.equal(named.id, "team"); assert.equal(named.name, "conductor-ws:team");
 });
 
 test("conductor: model aliases map to the exact ids, anything else passes through", async () => {

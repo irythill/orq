@@ -85,8 +85,8 @@ function inheritedRetry(): { tried: string[]; left: number } | undefined {
 
 /** This run's owner (src/inbox.ts): the conductor launching it, except an automatic review retry (retryReview,
  *  below), a detached relaunch whose own conductorIdentity() would be meaningless — it keeps ORQ_REVIEW_RETRY_OWNER,
- *  the identity of the run it replaces. */
-const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER || conductorIdentity().me;
+ *  the identity of the run it replaces. "" (no identity) leaves the run's events unaddressed (src/inbox.ts). */
+const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER ?? conductorIdentity().me;
 
 /** Starting work on prefix `O` again: ack this conductor's already-consumed inbox events for its issue (never
  *  unconsumed ones — an unread failure from another front must stay). A no-op outside the issue flow. */
