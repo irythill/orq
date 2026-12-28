@@ -98,6 +98,18 @@ auto_pr = "ask"                          # ask: PR only when the user asks | dra
 # [conductor] headroom = 25             # points kept for the active conductor: children stop at limit − 25; scoped to
                                          # the conductor's own account when orq conductor set one (ORQ_CONDUCTOR_ACCOUNT),
                                          # else (today's behavior) every account of the conductor's agent
+
+[policy.progress]
+quiet_min = 15                          # minutes with no activity before a run warns its conductor once (0 disables this and `blocked`, below)
+every_min = 0                           # a repeating "still running" status line at this interval while a turn is active (0 = off)
+
+A run that stops showing anything, or sits waiting for an answer on its screen, tells its conductor once: a
+`[ORQ AGENT WARN]` line (not loud — no popup, no red pane title) and a `progress` inbox event, so a conductor
+without herdr still sees it (`orq wait`, `orq inbox --wait`). Besides `quiet_min`/`every_min`, a run reported
+blocked (a dialog/question on its screen) for 2 minutes always warns once per block, unless `quiet_min = 0` turns
+it off too. Fractions are allowed for both settings; an invalid or negative value warns and uses the default.
+Read once when the run starts: a config change does not affect a run already going.
+
 [policy.review]
 rule = "other-vendor"                    # cross-vendor rule; old `policy.review = "any"` configs still work
 second = "never"                         # never | auto | always; `orq pick review --count auto` opts into this policy

@@ -13,12 +13,12 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { createExclusive } from "./fsutil.js";
+import { createExclusive, writeAtomic } from "./fsutil.js";
 // From paths.ts, a leaf module, not notice.ts (which re-exports the same two): notice.ts's own notify()/noticeCmd
 // need to mark an inbox event delivered, so inbox.ts must not import anything back from notice.ts.
 import { handoffFile, issueOf, stateDir, workspaceOfPrefix } from "./paths.js";
 
-export type Kind = "done" | "ci" | "review";
+export type Kind = "done" | "ci" | "review" | "progress";
 export type State = "delivered" | "consumed" | "acked";
 export type ListingState = "pending" | "delivered" | "consumed" | "acked";
 export type Listed = Event & { state: ListingState };
@@ -28,6 +28,8 @@ export interface Event {
   loud: boolean; line: string; prefix?: string; answer?: string;
   /** CI/review only (src/ci.ts): the worktree's repo, branch, open PR number and head SHA. */
   repo?: string; branch?: string; pr?: number; sha?: string;
+  /** Progress only: the run's notice counter, which orders notices written in the same millisecond. */
+  seq?: number;
 }
 
 const dir = () => join(stateDir(), "inbox");
@@ -48,6 +50,13 @@ export function eventId(kind: Kind, prefix: string, token: string, status: strin
  *  occurrence, while a retried or concurrent collection of the very same transition reuses it. */
 export function ciEventId(kind: "ci" | "review", ws: string, issue: string, repo: string, branch: string, status: string, sha: string, seq: number): string {
   return createHash("sha256").update(`${kind}\n${ws}\n${issue}\n${repo}\n${branch}\n${status}\n${sha}\n${seq}`).digest("hex").slice(0, 24);
+}
+
+/** Deterministic id for one progress (quiet/blocked/every — src/progress.ts) signal: unlike a run's single `done`,
+ *  several of these can happen within the same run/token, so `seq` (a per-run counter the caller keeps) tells them
+ *  apart; a retried persist of the same signal reuses the same seq and gets the event already on disk. */
+export function progressEventId(prefix: string, token: string, seq: number): string {
+  return createHash("sha256").update(`progress\n${prefix}\n${token}\n${seq}`).digest("hex").slice(0, 24);
 }
 
 function persistEvent(id: string, rest: Omit<Event, "id" | "at">): Event {
@@ -93,12 +102,28 @@ export function readEvent(id: string): Event | undefined {
   try { return JSON.parse(readFileSync(eventFile(id), "utf8")) as Event; } catch { return undefined; }
 }
 
-/** Every persisted event, whatever its state; a file still being written by a racing writer is skipped this round. */
+// An event file is created exclusively and never rewritten (see the header comment), so once parsed its content
+// can be cached forever — a caller polling the inbox once a second (`orq wait`, `orq inbox --wait`) re-reads and
+// re-parses only files it hasn't successfully read yet, not the whole, ever-growing, directory every time.
+const eventCache = new Map<string, Event>();
+
+/** Every persisted event, whatever its state; a file still being written by a racing writer is skipped this round
+ *  (and retried on the next call, uncached). */
 export function allEvents(): Event[] {
   let files: string[];
   try { files = readdirSync(dir()).filter((f) => f.endsWith(".json")); } catch { return []; }
   const out: Event[] = [];
-  for (const f of files) { try { out.push(JSON.parse(readFileSync(join(dir(), f), "utf8")) as Event); } catch { /* racing writer */ } }
+  for (const f of files) {
+    const path = join(dir(), f); // the full path, not just the filename: different state dirs (tests) can reuse the same id
+    const cached = eventCache.get(path);
+    if (cached) { out.push(cached); continue; }
+    try { const e = JSON.parse(readFileSync(path, "utf8")) as Event; eventCache.set(path, e); out.push(e); }
+    catch { /* racing writer */ }
+  }
+  if (eventCache.size > files.length) { // events removed by `orq gc`
+    const here = new Set(files.map((f) => join(dir(), f)));
+    for (const path of eventCache.keys()) if (!here.has(path)) eventCache.delete(path);
+  }
   return out;
 }
 
@@ -113,8 +138,10 @@ export function stateOf(id: string): ListingState {
 /** Marks `id` as being in state `s`; a repeat (the same reader twice, or two readers racing) is a harmless no-op. */
 export const setState = (id: string, s: State): boolean => createExclusive(markerFile(id, s), "");
 
-/** A tentative `unconfirmed` event superseded by its run's final outcome: hidden from listing and waiting. */
-export const isSuperseded = (e: Event): boolean => e.status === "unconfirmed" && hasState(e.id, "superseded");
+/** An event superseded by a later one of the same run (a tentative `unconfirmed` `done`, by its run's final
+ *  outcome; a `progress` signal, by the run ending or starting its next turn — `supersedeProgress`, below):
+ *  hidden from listing and waiting. */
+export const isSuperseded = (e: Event): boolean => hasState(e.id, "superseded");
 
 /** Follows `orq handoff` redirects from `pane` to the furthest hop recorded (handoffFile chain), without side
  *  effects: no liveness check, no herdr call — reading the inbox must never need herdr or mutate a redirect file
@@ -186,6 +213,51 @@ export function persistDone(job: { prefix: string; owner?: string; token?: strin
     const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
     return writeEvent({ kind: "done", owner: job.owner ?? "", ws, issue, title: job.title, status, loud, line, prefix: job.prefix, answer, token: job.token }).id;
   } catch (e) { console.error(`orq: could not persist the inbox event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
+}
+
+/** Persists one progress (quiet/blocked/every) signal, addressed the same way `persistDone` is — `line` is the
+ *  complete `[ORQ AGENT WARN] ...` text. Never loud (no popup, no red pane title) and never counted as a
+ *  completion by `orq wait`/`orq inbox --wait`. `seq`: see `progressEventId`. */
+export function persistProgress(job: { prefix: string; owner?: string; token?: string; title: string }, line: string, seq: number): string | undefined {
+  if (!job.token) return undefined;
+  try {
+    const ws = workspaceOfPrefix(job.prefix), issue = ws ? issueOf(job.prefix.replace(/\\/g, "/")) : undefined;
+    const id = progressEventId(job.prefix, job.token, seq);
+    return persistEvent(id, { kind: "progress", owner: job.owner ?? "", ws, issue, title: job.title, status: "progress", loud: false, line, prefix: job.prefix, seq }).id;
+  } catch (e) { console.error(`orq: could not persist the progress event for ${job.prefix}: ${(e as Error).message}`); return undefined; }
+}
+
+/** Each of `prefixes`' progress events still unconsumed and unacked, oldest first — one directory read for every
+ *  prefix `orq wait` watches, not one per prefix per poll (src/commands/wait.ts). */
+export function pendingProgressEventsByPrefix(prefixes: Iterable<string>): Map<string, Event[]> {
+  const want = new Set(prefixes), out = new Map<string, Event[]>();
+  for (const e of allEvents()) {
+    if (e.kind !== "progress" || !e.prefix || !want.has(e.prefix) || isSuperseded(e) || hasState(e.id, "consumed") || hasState(e.id, "acked")) continue;
+    const list = out.get(e.prefix); if (list) list.push(e); else out.set(e.prefix, [e]);
+  }
+  for (const list of out.values()) list.sort((a, b) => a.at - b.at || (a.seq ?? 0) - (b.seq ?? 0));
+  return out;
+}
+
+/** `prefix`'s progress events still unconsumed and unacked, oldest first — what `orq inbox --wait`'s single
+ *  prefix needs (src/commands/wait.ts batches this across several with `pendingProgressEventsByPrefix` instead). */
+export function pendingProgressEvents(prefix: string): Event[] {
+  return pendingProgressEventsByPrefix([prefix]).get(prefix) ?? [];
+}
+
+/** Marks `prefix`'s progress events superseded: the run ended, or its next turn started, so none is left pending
+ *  in the inbox, the board or the dashboard. Never throws; returns how many. */
+export function supersedeProgress(prefix: string): number {
+  const evs = allEvents().filter((e) => e.kind === "progress" && e.prefix === prefix && !isSuperseded(e));
+  for (const e of evs) try { createExclusive(markerFile(e.id, "superseded"), ""); } catch { /* best effort */ }
+  return evs.length;
+}
+
+/** Writes a run's final `.done`, then supersedes its progress events. The order matters: a runner that persists a
+ *  notice at the same moment looks for `.done` right after, so one of the two always sees the other. */
+export function writeDone(prefix: string, text: string): void {
+  writeAtomic(`${prefix}.done`, text);
+  supersedeProgress(prefix);
 }
 
 // --- gc (orq gc) ------------------------------------------------------------------------------------------------

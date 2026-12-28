@@ -5,6 +5,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- A run tells its conductor once when it looks wrong: no activity for `[policy.progress] quiet_min` minutes (default 15, 0 = off) or
+  waiting for an answer on its screen for 2 minutes; `every_min` adds a regular status line (off by default). Covers any agent,
+  screen or headless, and `orq verify`. Without herdr, `orq wait` (exit 124 with `--any`) and `orq inbox --wait` show it. It never
+  counts as a completion. (#121)
+
 ## [0.37.0] — 2026-12-28
 
 ### Added

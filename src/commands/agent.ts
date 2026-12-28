@@ -29,9 +29,11 @@ import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
-import { ackIssue, persistDone } from "../inbox.js";
+import { ackIssue, persistDone, persistProgress, supersedeProgress, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
-import { createProgressRecorder, createTuiEvidence, logActivity, normalizeProgressScreen } from "../progress.js";
+import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
+  normalizeProgressScreen, progressPolicy, progressStep, transcriptEvidence, transcriptPath,
+  type ProgressPolicy, type ProgressState, type ProgressWatchState } from "../progress.js";
 export { normalizeProgressScreen } from "../progress.js";
 
 export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
@@ -51,6 +53,7 @@ export interface Job {
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
+  progress?: ProgressPolicy; // policy.progress, read once at launch (src/progress.ts)
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
   fresh?: string;
@@ -90,6 +93,7 @@ const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER || conductorId
 function ackInboxForPrefix(O: string): void {
   const ws = workspaceOfPrefix(O), issue = ws ? issueOf(O.replace(/\\/g, "/")) : undefined;
   if (ws && issue) ackIssue(ws, issue, conductorIdentity().me);
+  supersedeProgress(O); // a new turn starts: this prefix's old progress (quiet/blocked/every) events are stale
 }
 
 const git = (dir: string, ...a: string[]) => {
@@ -476,6 +480,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
+    progress: progressPolicy(cfg),
     ...levelJobFields(level, classification),
     account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(),
   };
@@ -760,7 +765,7 @@ function turn(file: string, kind: string, rest: string[]): number {
     const flags = guardFlags(j, writeRefs(j, answer));
     const doneText = `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
     const inboxId = finishDone(j, st, doneText);
-    writeAtomic(`${O}.done`, doneText);
+    writeDone(O, doneText);
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`, undefined, inboxId);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
@@ -859,11 +864,15 @@ export function tuiStartDecision(o: { launchAt: number; now: number; timeoutMs: 
   return "wait";
 }
 
-/** Poll active TUI watches at a bounded rate; 0 means no hook, idle close or unconfirmed start needs another tick. */
-export function tuiWatchDelay(o: { hookWatch: boolean; idleMs: number; startTimeoutMs: number; started: boolean }): number {
+/** Poll active TUI watches at a bounded rate; 0 means no hook, idle close, unconfirmed start or policy.progress
+ *  needs another tick. `progressActive`: policy.progress is on for this run, so the tick must keep going on tmux
+ *  (no hookWatch) even once the other two watches have nothing left to check — otherwise it would never fire
+ *  again for the rest of a long session. */
+export function tuiWatchDelay(o: { hookWatch: boolean; idleMs: number; startTimeoutMs: number; started: boolean; progressActive?: boolean }): number {
   if (o.hookWatch) return 15_000;
   const timeouts = [o.idleMs, o.started ? 0 : o.startTimeoutMs].filter((ms) => ms > 0);
-  return timeouts.length ? Math.min(30_000, Math.max(1_000, Math.min(...timeouts) / 2)) : 0;
+  if (timeouts.length) return Math.min(30_000, Math.max(1_000, Math.min(...timeouts) / 2));
+  return o.progressActive ? 30_000 : 0;
 }
 
 /** A -T turn ended without its hook: the screen was seen busy (`busyAt`) after the last .done (if any), and has been
@@ -975,7 +984,7 @@ export function noHook(j: Job, pane: string): void {
   writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
   const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
   const inboxId = finishDone(j, "unconfirmed", doneText);
-  writeAtomic(`${O}.done`, doneText);
+  writeDone(O, doneText);
   if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`, undefined, inboxId);
 }
 
@@ -1053,7 +1062,7 @@ export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
   const doneText = `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`;
   const inboxId = finishDone(j, "fail", doneText);
-  writeAtomic(`${O}.done`, doneText);
+  writeDone(O, doneText);
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`), undefined, inboxId);
 }
 
@@ -1188,6 +1197,36 @@ async function runJob(file: string): Promise<number> {
   const recorder = createProgressRecorder((record) => { progressState = record as Obj; state(); });
   const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => recorder.record(activity, source, changed || source !== "log");
   const tuiEvidence = createTuiEvidence((activity, source) => recordProgress(activity, source, true));
+  // This run's own report to its conductor that it looks wrong (GH-121 part 2, policy.progress): fed from the
+  // freshest of the same evidence `agentProgress` (src/progress.ts) would read from disk — the live `recorder`
+  // plus, for a Claude screen session, its transcript (a Claude TUI's screen is never fed to `recorder`: its real
+  // evidence is the transcript, read here the same way a cold read of this run would). Ticked from whatever tick
+  // the runner already has: the TUI tick below, and a dedicated timer for a headless run (see onSpawn).
+  const progressWatch: ProgressWatchState = {};
+  let progressSeq = 0;
+  const emitProgress = (liveState: ProgressState, now = Date.now()): void => {
+    if (!j.progress || (j.progress.quietMin <= 0 && j.progress.everyMin <= 0)) return;
+    try {
+      const candidates: EvidenceCandidate[] = [];
+      if (recorder.current) candidates.push({ activity: recorder.current.activity, at: recorder.current.activityAt, source: recorder.current.activitySource as EvidenceCandidate["source"] });
+      if (j.tui && j.format === "claude" && j.session) {
+        const config = typeof j.env.CLAUDE_CONFIG_DIR === "string" ? j.env.CLAUDE_CONFIG_DIR : process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
+        const path = transcriptPath(config, j.session), evidence = path ? transcriptEvidence(path, now) : undefined;
+        if (evidence) candidates.push({ ...evidence, source: "transcript" });
+      }
+      const latest = latestActivity(candidates);
+      const sig = progressStep(progressWatch, now,
+        { state: liveState, activity: latest?.activity, activityAt: latest?.at, turnStartedAt: fileTime(`${O}.run.sh`) },
+        j.progress);
+      if (!sig) return;
+      const line = `[ORQ AGENT WARN] ${formatProgressWarn(j.title, sig)}`;
+      const inboxId = persistProgress({ prefix: O, owner: j.owner, token: j.token, title: j.title }, line, progressSeq++);
+      // Another process (the end-of-turn hook, racing this tick) may have already ended the run and superseded its
+      // progress events before this one existed to be covered: check again and don't leave it — or notify on it.
+      if (existsSync(`${O}.done`)) { supersedeProgress(O); return; }
+      if (j.parent) notify(j.parent, line, undefined, inboxId);
+    } catch { /* a failed notice never affects the run */ }
+  };
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();
@@ -1236,13 +1275,13 @@ async function runJob(file: string): Promise<number> {
         // SIGKILL & co: whatever an earlier turn wrote, the screen did not end normally.
         const doneText = `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "killed", doneText);
-        writeAtomic(`${O}.done`, doneText);
+        writeDone(O, doneText);
         if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`, undefined, inboxId);
       } else if (!existsSync(`${O}.done`)) {
         const why = tuiErr ? ` reason=spawn:${tuiErr.code ?? "error"}` : "";
         const doneText = `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "fail", doneText);
-        writeAtomic(`${O}.done`, doneText);
+        writeDone(O, doneText);
         if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=${code}${why} answer: ${O}.out.md`, undefined, inboxId);
       }
       rmSync(`${O}.pid`, { force: true });
@@ -1310,6 +1349,7 @@ async function runJob(file: string): Promise<number> {
             if (doneStamp > 0 && nextDoneStamp === 0) state({ role: roleOf(basename(O), Boolean(j.ro), true) });
             doneStamp = nextDoneStamp;
             tuiEvidence(j.format === "claude" ? undefined : observed.screen, observed.tree);
+            emitProgress(doneStamp > 0 ? "idle" : lastHerdrState === "blocked" ? "blocked" : "running", now);
             if (w?.tick(now)) noHook(j, herdrPane!);
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
@@ -1327,7 +1367,7 @@ async function runJob(file: string): Promise<number> {
                 writeFileSync(`${O}.out.md`, "The prompt did not start before the configured TUI idle timeout.");
                 const doneText = `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`;
                 const inboxId = finishDone(j, "fail", doneText);
-                writeAtomic(`${O}.done`, doneText);
+                writeDone(O, doneText);
                 if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`, undefined, inboxId);
                 console.log("[orq agent] prompt did not start before the TUI idle timeout; stopping it");
                 if (child) killTree(child, false);
@@ -1342,8 +1382,9 @@ async function runJob(file: string): Promise<number> {
             }
             schedule();
           };
+          const progressActive = Boolean(j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0));
           const schedule = () => {
-            const delay = tuiWatchDelay({ hookWatch: Boolean(w), idleMs, startTimeoutMs, started });
+            const delay = tuiWatchDelay({ hookWatch: Boolean(w), idleMs, startTimeoutMs, started, progressActive });
             if (delay) { idleT = setTimeout(tick, delay); idleT.unref(); }
           };
           schedule();
@@ -1366,7 +1407,8 @@ async function runJob(file: string): Promise<number> {
     const env: NodeJS.ProcessEnv = { ...process.env, ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, heapMB(j.cap)) };
     for (const k of j.unset) delete env[k];
     const kmode = resolveMode(j.mode, j.cap);
-    let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve();
+    let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined,
+      progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve();
     let run: ReturnType<typeof watchRun> | undefined;
     const onLine = (l: string, isOut: boolean) => {
       log.write(`${l}\n`); logText += `${l}\n`; lastLine = l; lastAt = Date.now();
@@ -1391,6 +1433,12 @@ async function runJob(file: string): Promise<number> {
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
             kill();
           }, () => recordProgress("worktree changed", "worktree", true));
+          // A headless run's own tick for policy.progress: independent of the budget/meter guard above (every
+          // agent, any format, is covered, not only the ones a readable stream lets watchRun tick for).
+          if (j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0)) {
+            progressTimer = setInterval(() => emitProgress("running"), TICK_MS());
+            progressTimer.unref();
+          }
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             log.write(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent\n`);
@@ -1408,7 +1456,7 @@ async function runJob(file: string): Promise<number> {
           }, 10_000);
         },
       });
-    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); }
+    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); clearInterval(progressTimer); }
     await Promise.race([streams, sleep(5000)]);
     run?.flush();
     recorder.flush();
@@ -1483,7 +1531,7 @@ async function runJob(file: string): Promise<number> {
     return 0;
   }
   const inboxId = finishDone(j, st, `${done}\n`);
-  writeAtomic(`${O}.done`, `${done}\n`);
+  writeDone(O, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`), undefined, inboxId);
