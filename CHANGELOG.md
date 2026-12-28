@@ -5,7 +5,19 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- `orq board`'s idle detection works on macOS and Windows too (CPU reading, not only Linux's `/proc`); where CPU
+  can't be read for a running agent (e.g. a protected process on Windows) the row shows a muted "idle n/a" instead
+  of a wrong idle/not-idle guess, exposed as `idleUnknown` in `--json`. The agent runner now keeps its own CPU
+  baseline from the moment it spawns the agent, so a board that wasn't running yet still reports idle correctly on
+  its first run — whether the agent has been idle since launch, or went idle after working for a while. (#46)
+
 ### Fixed
+- `orq board`'s CPU-idle baselines (`<state>/board/cpu.json`) could be deleted for agents that were still running,
+  whenever a process table read failed or a board call was scoped to a subset of workspaces; pruning now only
+  drops a unit once its run has actually ended or its state file is gone. A small drop in an agent's CPU reading
+  (a short-lived subprocess ending) no longer resets its idle baseline by itself — only a change of 2s of CPU or
+  more, same as a rise, does. (#46)
 - A `-T` Claude turn that ends to wait for a background subagent (the Stop hook's own `background_tasks`) is no
   longer signalled as a finished run: `orq agent` keeps the prefix open, with no `.done`, inbox event or notice,
   while the subagent runs, and the missing-hook watch stays quiet for it. If it is still pending past

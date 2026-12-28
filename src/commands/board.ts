@@ -13,7 +13,8 @@ import { agentDisplayName, argvModel } from "../agents.js";
 import { inboxSignature, type OwnerSummary, summarizeByOwner } from "../inbox.js";
 import { alive, status as lockStatus } from "../lock.js";
 import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
-import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
+import { killedRc, processTableAsync, treeMem, type ProcTable } from "../process.js";
+import { cpuTicks, IDLE_MIN, idleFor, treeCpuTicks, type CpuBase, type RunnerCpuBase } from "../cpu.js";
 import { collect, type Source } from "../quota.js";
 import { collectRounds, mark, roundsSig, type Metrics } from "../rounds.js";
 import { collectReviews, type ReviewHeads } from "../reviewed.js";
@@ -35,12 +36,15 @@ export const QTTL = 300_000;
 // (QTTL, the board's redraw-friendly window) would answer too late. The board's own TTL above is unchanged.
 export const WAIT_CI_TTL = 60_000;
 const HIDE_H = 6, RETENTION_H = 24;
-type Table = Map<number, [number, number]>;
+type Table = ProcTable;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
 export interface Agent {
   unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string; prefix?: string; startedAt?: number;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
+  /** A process table was sampled, but this running agent's CPU tree couldn't be read (e.g. a protected process on
+   *  Windows): idle can't be told either way, shown as "idle n/a" rather than silently assumed not idle. */
+  idleUnknown?: boolean;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
   meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress; inactiveForMs?: number; role?: string; herdrState?: string;
 }
@@ -178,31 +182,12 @@ function tail(file: string, bytes = 16_384): string {
 }
 
 // --- idle detection -----------------------------------------------------------------------------------------------
-// An interactive (-T) agent that finished keeps its screen, and its pid, open: "running" for hours. Its tree's CPU time
-// (/proc/<pid>/stat, utime+stime) barely moves while it only waits. Samples persist in <state>/board/cpu.json so a
-// one-shot board and a restarted one see the same history: per unit, the CPU reading when it last did real work.
-const IDLE_MIN = 30, ACTIVE_TICKS = 200; // 2 s of CPU (at 100 ticks/s) since the baseline counts as work
-export type CpuBase = Record<string, { ticks: number; at: number }>;
-
-/** utime+stime, in clock ticks, summed over `pids` (Linux; undefined elsewhere or when nothing is readable). */
-export function cpuTicks(pids: number[]): number | undefined {
-  if (process.platform !== "linux") return undefined;
-  let sum: number | undefined;
-  for (const p of pids) {
-    // comm (field 2) may hold spaces and parens: fields resume after the last ")"; state is field 3, utime/stime 14/15.
-    const raw = read(`/proc/${p}/stat`), f = raw.slice(raw.lastIndexOf(")") + 2).split(" ");
-    const t = Number(f[11]) + Number(f[12]);
-    if (!Number.isNaN(t)) sum = (sum ?? 0) + t;
-  }
-  return sum;
-}
-
-/** Seconds `unit` has been idle (no real CPU work since its baseline), or 0 while it is not; updates `base` in place. */
-export function idleFor(base: CpuBase, unit: string, ticks: number, now: number, idleMin = IDLE_MIN): number {
-  const b = base[unit];
-  if (!b || ticks < b.ticks || ticks - b.ticks >= ACTIVE_TICKS) { base[unit] = { ticks, at: now }; return 0; } // new, restarted tree, or worked
-  return now - b.at >= idleMin * 60_000 ? Math.round((now - b.at) / 1000) : 0;
-}
+// An interactive (-T) agent that finished keeps its screen, and its pid, open: "running" for hours. Its tree's CPU
+// time barely moves while it only waits. Samples persist in <state>/board/cpu.json so a one-shot board and a
+// restarted one see the same history: per unit, the CPU reading when it last did real work. The actual idle rule
+// and CPU reading live in src/cpu.ts, shared with the agent runner (src/commands/agent.ts) so it can track its own
+// baseline — from the moment it spawns, not from whenever a board first happens to look — without importing this file.
+export { cpuTicks, idleFor } from "../cpu.js";
 
 const cpuFile = () => join(qdir(), "cpu.json");
 function idleMinutes(): number {
@@ -221,11 +206,26 @@ export function retentionHours(): number {
   return Number.isFinite(v) && v > 0 ? v : RETENTION_H;
 }
 
+/** Units (state-file basenames, sans ".json") whose run hasn't ended: not an ok/fail/killed status, and the
+ *  runner's pid still alive. Ignores `workspaces`/the process table entirely — a workspace-filtered or
+ *  table-less call must still protect every other still-running agent's CPU baseline from being pruned. */
+function liveAgentUnits(dir: string, files: string[]): Set<string> {
+  const out = new Set<string>();
+  for (const f of files) {
+    try {
+      const s = JSON.parse(read(join(dir, f))) as Record<string, unknown>;
+      const ended = s.status === "ok" || s.status === "fail" || s.status === "killed";
+      if (!ended && alive(Number(s.pid))) out.add(f.slice(0, -5));
+    } catch { /* torn or foreign file: not live */ }
+  }
+  return out;
+}
+
 function agents(table: Table | undefined, now: number, workspaces?: string[]): Agent[] {
-  const d = join(stateDir(), "agents"), out: Agent[] = [], running = new Set<string>(), cpu: CpuBase = (() => { try { return JSON.parse(read(cpuFile())) as CpuBase; } catch { return {}; } })();
-  let idleMin: number | undefined, files: string[] = [];
+  const d = join(stateDir(), "agents"), out: Agent[] = [], cpu: CpuBase = (() => { try { return JSON.parse(read(cpuFile())) as CpuBase; } catch { return {}; } })();
+  let idleMin: number | undefined, files: string[] = [], dirOk = true;
   const retainHours = retentionHours();
-  try { files = readdirSync(d).filter((f) => f.endsWith(".json")); } catch { /* no runs yet */ }
+  try { files = readdirSync(d).filter((f) => f.endsWith(".json")); } catch { dirOk = false; }
   const runs: [string, Record<string, unknown>][] = [], starts = new Map<string, number[]>();
   for (const f of files) {
     try {
@@ -268,16 +268,31 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
     if (st === "running") {
       if (table) {
         a.mem = treeMem(pid, table);
-        const t = cpuTicks(treePids(pid, table));
-        if (t !== undefined) { running.add(a.unit); const i = idleFor(cpu, a.unit, t, now, idleMin ??= idleMinutes()); if (i) { a.state = "idle"; a.idleSecs = i; } }
+        // The agent's own child tree (src/cpu.ts): the runner's own work (watchdog, samplers, progress ticks)
+        // must not count as the agent working. Older runs recorded no childPid: fall back to the runner's pid.
+        const cpuPid = typeof s.childPid === "number" ? s.childPid : pid;
+        const ticks = treeCpuTicks(cpuPid, table);
+        if (ticks === undefined) a.idleUnknown = true;
+        else {
+          // Seed from whichever baseline is later: the runner's own (from spawn, or its 5-minute samples — it
+          // belongs to this run only if its pid matches `cpuPid`), or this board's own cpu.json entry for the unit.
+          const runnerBase = s.cpuBase as RunnerCpuBase | undefined;
+          if (runnerBase && typeof runnerBase === "object" && runnerBase.pid === cpuPid) {
+            const existing = cpu[a.unit];
+            if (!existing || runnerBase.at > existing.at) cpu[a.unit] = { ticks: runnerBase.ticks, at: runnerBase.at };
+          }
+          const i = idleFor(cpu, a.unit, ticks, now, idleMin ??= idleMinutes());
+          if (i) { a.state = "idle"; a.idleSecs = i; }
+        }
       }
       a.activity = activity(tail(`${prefix}.log`))?.replace(/\s+/g, " ").replace(homedir(), "~").slice(0, 60);
     }
     if (st !== "running" && st !== "idle" && !endedAgentRetained(at, end, now, retainHours)) continue;
     out.push(a);
   }
-  if (table) { // keep baselines of units still running; the rest are done or gone
-    for (const u of Object.keys(cpu)) if (!running.has(u)) delete cpu[u];
+  if (dirOk) { // delete only baselines of units whose run ended, or whose state file is gone
+    const keep = liveAgentUnits(d, files);
+    for (const u of Object.keys(cpu)) if (!keep.has(u)) delete cpu[u];
     const text = JSON.stringify(cpu);
     if (text !== read(cpuFile())) { try { mkdirSync(qdir(), { recursive: true }); writeAtomic(cpuFile(), text); } catch { /* best effort */ } }
   }
@@ -600,9 +615,10 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
       const pct = a.cap && a.mem ? Math.round(100 * a.mem / a.cap) : 0, used = 1 + 2 + 2 + 10 + 23 + 12 + 17 + 1 + 8 + 6 + 1 + 7 + 1;
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
       const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${"for"} ${dur(a.secs)}${c.r}` : "";
-      const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length);
+      const naTag = !idle && a.idleUnknown ? `${"idle n/a"} · ` : "";
+      const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length - naTag.length);
       const quiet = a.inactiveForMs !== undefined ? ` · no activity ${dur(Math.floor(a.inactiveForMs / 1000))}` : "";
-      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : `${fit(a.activity ?? "", room).trimEnd()}${quiet}`;
+      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : `${naTag}${fit(a.activity ?? "", room).trimEnd()}${quiet}`;
       out.push(` ${mark}${c.r} ${n}  ${who} ${meter(pct, 4)} ${c.ink2}${gb(a.mem).padEnd(6)}${c.r} ${c.ink2}${mt}${c.r}${c.mut}${what}${c.r}${warn}`);
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);
     } else if (a.state === "died")

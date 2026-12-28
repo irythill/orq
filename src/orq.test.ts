@@ -7627,6 +7627,105 @@ test("board idle: an agent tree with ~no CPU for 30+ min reads idle; real work r
   assert.ok(!/older finished hidden/.test(text), "an idle row is never folded away");
 });
 
+test("process table: parses pid/ppid/mem/cpu for Linux, macOS and Windows text", async () => {
+  const { parseTable, parseCpuTime, parseWindowsTicks } = await import("./process.js");
+  const linux = parseTable("  1 0 4096\n  2 1 8192\n", "linux");
+  assert.deepEqual([...linux.entries()], [[1, [0, 4096 * 1024, undefined]], [2, [1, 8192 * 1024, undefined]]]);
+  const mac = parseTable("  1 0 4096 0:02.34\n  2 1 8192 1-02:03:04\n", "darwin");
+  assert.deepEqual(mac.get(1), [0, 4096 * 1024, 234]);
+  assert.deepEqual(mac.get(2), [1, 8192 * 1024, (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 100]);
+  const win = parseTable("1 0 4096 1234500\n2 1 8192 -\n", "win32");
+  assert.deepEqual(win.get(1), [0, 4096, 12]);
+  assert.deepEqual(win.get(2), [1, 8192, undefined]); // protected process: unreadable, never 0
+  assert.equal(parseCpuTime("garbage"), undefined);
+  assert.equal(parseWindowsTicks(""), undefined);
+  assert.equal(parseWindowsTicks("200000"), 2);
+});
+
+test("cpu.treeCpuTicks: sums the table's own CPU reading on macOS/Windows; a missing or unreadable root means no reading, never 0", async () => {
+  const { treeCpuTicks } = await import("./cpu.js");
+  const table = new Map<number, [number, number, number | undefined]>([
+    [1, [0, 1024, 100]], [2, [1, 1024, 50]], [3, [1, 1024, undefined]],
+  ]);
+  assert.equal(treeCpuTicks(1, table, "darwin"), 150); // unreadable descendant just doesn't count
+  assert.equal(treeCpuTicks(1, table, "win32"), 150);
+  assert.equal(treeCpuTicks(9, table, "darwin"), undefined); // root missing from the table entirely
+  const protectedRoot = new Map<number, [number, number, number | undefined]>([[1, [0, 1024, undefined]]]);
+  assert.equal(treeCpuTicks(1, protectedRoot, "win32"), undefined); // root itself unreadable
+});
+
+test("board idle: the runner's own CPU baseline reports idle on the very first board run, with no cpu.json yet", async () => {
+  const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
+  const pre = join(ws, ".orquestra", "A-1", "impl");
+  mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true });
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  await new Promise<void>((res, rej) => { child.once("spawn", res); child.once("error", rej); });
+  try {
+    // Idle since launch: the runner's baseline (recorded at spawn) already sits far enough in the past.
+    writeFileSync(join(st, "idle-since-launch.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
+      at: new Date(now - 90 * 60_000).toISOString(), childPid: child.pid, cpuBase: { pid: child.pid, ticks: 0, at: now - 31 * 60_000 } }));
+    const r = run("board", "--json", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "idle-since-launch");
+    assert.equal(a.state, "idle");
+    assert.ok(a.idleSecs >= 30 * 60, `idleSecs=${a.idleSecs}`);
+  } finally { child.kill("SIGKILL"); }
+});
+
+test("board idle: the later baseline wins — a fresher cpu.json entry is kept, a fresher runner baseline replaces a stale one", async () => {
+  const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), board = join(root, "state", "orq", "board"), now = Date.now();
+  const pre = (id: string) => join(ws, ".orquestra", id, "impl");
+  mkdirSync(st, { recursive: true }); mkdirSync(board, { recursive: true });
+  for (const id of ["A-1", "A-2"]) mkdirSync(dirname(pre(id)), { recursive: true });
+  const child1 = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const child2 = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  await Promise.all([child1, child2].map((c) => new Promise<void>((res, rej) => { c.once("spawn", res); c.once("error", rej); })));
+  try {
+    // board-newer: cpu.json's own entry is more recent than the runner's stale baseline — the board's own
+    // history wins, so this agent is NOT yet idle (its recent-work baseline is only 5 min old).
+    writeFileSync(join(st, "board-newer.json"), JSON.stringify({ prefix: pre("A-1"), pid: process.pid, status: "running",
+      at: new Date(now - 90 * 60_000).toISOString(), childPid: child1.pid, cpuBase: { pid: child1.pid, ticks: 0, at: now - 90 * 60_000 } }));
+    writeFileSync(join(board, "cpu.json"), JSON.stringify({ "board-newer": { ticks: 0, at: now - 5 * 60_000 } }));
+    const r1 = run("board", "--json", "-w", ws);
+    assert.equal(r1.status, 0, r1.stderr);
+    const a1 = JSON.parse(r1.stdout).agents.find((x: { unit: string }) => x.unit === "board-newer");
+    assert.equal(a1.state, "running");
+  } finally { child1.kill("SIGKILL"); child2.kill("SIGKILL"); }
+});
+
+test("board: a running agent's CPU baseline survives a workspace-filtered call (pruning no longer depends on it being in scope)", async () => {
+  const { progressAgentRows } = await import("./commands/board.js");
+  const { root } = sandbox(), ws = join(root, "ws"), other = join(root, "other"), st = join(root, "state", "orq", "agents"), board = join(root, "state", "orq", "board"), now = Date.now();
+  const pre = join(ws, ".orquestra", "A-1", "impl");
+  mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true }); mkdirSync(board, { recursive: true });
+  writeFileSync(join(st, "running-elsewhere.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running", at: new Date(now - 60_000).toISOString() }));
+  writeFileSync(join(board, "cpu.json"), JSON.stringify({ "running-elsewhere": { ticks: 123, at: now - 60_000 } }));
+  const saved = { XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+  process.env.XDG_STATE_HOME = join(root, "state");
+  try {
+    await progressAgentRows(now, [other]); // scoped to an unrelated workspace: "running-elsewhere" is filtered out
+    assert.deepEqual(Object.keys(JSON.parse(readFileSync(join(board, "cpu.json"), "utf8"))), ["running-elsewhere"]);
+  } finally {
+    if (saved.XDG_STATE_HOME === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = saved.XDG_STATE_HOME;
+  }
+});
+
+test("board idle: CPU that can't be read for a running agent shows 'idle n/a', not a wrong idle guess; exposed as idleUnknown", async () => {
+  const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
+  const pre = join(ws, ".orquestra", "A-1", "impl"), gonePid = spawnSync(process.execPath, ["-e", ""]).pid!;
+  mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true });
+  writeFileSync(join(st, "cpu-na.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
+    at: new Date(now - 60_000).toISOString(), childPid: gonePid })); // childPid is gone: missing from the table entirely
+  const r = run("board", "--json", "-w", ws);
+  assert.equal(r.status, 0, r.stderr);
+  const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "cpu-na");
+  assert.equal(a.state, "running");
+  assert.equal(a.idleUnknown, true);
+  const o = run("board", "--once", "-w", ws);
+  assert.equal(o.status, 0, o.stderr);
+  assert.match(o.stdout, /idle n\/a/);
+});
+
 test("killed: 128+signal is never ok (done status, wait, board state, stats)", async () => {
   const { killedRc, doneStatus } = await import("./process.js");
   assert.deepEqual([killedRc(137), killedRc(143), killedRc(129), killedRc(1), killedRc(0), killedRc(undefined), killedRc(255)], [true, true, true, false, false, false, false]);

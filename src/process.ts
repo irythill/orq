@@ -81,31 +81,62 @@ export function resolveMode(mode: MemMode, cap: number | undefined): "kernel" | 
 
 const LIST: [string, string[]] = process.platform === "win32"
   ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command",
-    "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize)\" }"]]
+    "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime | ForEach-Object "
+    + "{ $c = if ($_.KernelModeTime -ne $null -and $_.UserModeTime -ne $null) { $_.KernelModeTime + $_.UserModeTime } else { '-' }; "
+    + "\"$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $c\" }"]]
+  : process.platform === "darwin"
+  ? ["ps", ["-A", "-o", "pid=,ppid=,rss=,time="]]
   : ["ps", ["-A", "-o", "pid=,ppid=,rss="]];
 
-/** pid → [ppid, bytes] for every process (ps on Linux/macOS, CIM on Windows). */
-export function processTable(): Map<number, [number, number]> {
+/** ppid, memory (bytes), and CPU (clock ticks, 1/100 s) when it could be read from the table itself: macOS (`ps
+ *  time=`) and Windows (CIM `KernelModeTime + UserModeTime`); Linux reads CPU separately, from /proc (see src/cpu.ts). */
+export type ProcEntry = [ppid: number, mem: number, ticks?: number];
+export type ProcTable = Map<number, ProcEntry>;
+
+/** pid → [ppid, bytes, ticks?] for every process (ps on Linux/macOS, CIM on Windows). */
+export function processTable(): ProcTable {
   return parseTable(spawnSync(LIST[0], LIST[1], { encoding: "utf8", timeout: 15_000 }).stdout ?? "");
 }
 
 /** Same, without blocking: PowerShell takes seconds on Windows and the watchdog must keep running meanwhile. */
-export function processTableAsync(): Promise<Map<number, [number, number]>> {
+export function processTableAsync(): Promise<ProcTable> {
   return new Promise((res) => execFile(LIST[0], LIST[1], { encoding: "utf8", timeout: 15_000, windowsHide: true },
     (_e, out) => res(parseTable(out ?? ""))));
 }
 
-function parseTable(text: string): Map<number, [number, number]> {
-  const t = new Map<number, [number, number]>();
+/** ps "time=" field, "[[dd-]hh:]mm:ss[.cc]", to clock ticks (1/100 s); undefined for an empty/unreadable field. */
+export function parseCpuTime(s: string): number | undefined {
+  const m = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!m) return undefined;
+  const days = Number(m[1] ?? 0), hours = Number(m[2] ?? 0), mins = Number(m[3]), secs = Number(m[4]);
+  const cs = Number((m[5] ?? "0").padEnd(2, "0").slice(0, 2));
+  return (((days * 24 + hours) * 60 + mins) * 60 + secs) * 100 + cs;
+}
+
+/** Windows CIM's KernelModeTime + UserModeTime (100 ns units) to clock ticks (1/100 s); undefined for the "-"
+ *  sentinel the table command emits when a protected process won't give up those fields. */
+export function parseWindowsTicks(raw: string): number | undefined {
+  if (raw === "-" || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.round(n / 100_000) : undefined;
+}
+
+/** Pure parser for a process-table listing, for any platform's text (the live table always uses its own). */
+export function parseTable(text: string, platform: NodeJS.Platform = process.platform): ProcTable {
+  const t: ProcTable = new Map();
   for (const line of text.split(/\r?\n/)) {
-    const [pid, ppid, mem] = line.trim().split(/\s+/).map(Number);
-    if (pid) t.set(pid, [ppid, process.platform === "win32" ? mem : mem * 1024]);
+    const f = line.trim().split(/\s+/);
+    const pid = Number(f[0]), ppid = Number(f[1]);
+    if (!pid) continue;
+    if (platform === "win32") t.set(pid, [ppid, Number(f[2]), parseWindowsTicks(f[3] ?? "-")]);
+    else if (platform === "darwin") t.set(pid, [ppid, Number(f[2]) * 1024, f[3] === undefined ? undefined : parseCpuTime(f[3])]);
+    else t.set(pid, [ppid, Number(f[2]) * 1024]);
   }
   return t;
 }
 
 /** `root` and all its descendants. */
-export function treePids(root: number, table = processTable()): number[] {
+export function treePids(root: number, table: ProcTable = processTable()): number[] {
   const kids = new Map<number, number[]>();
   for (const [pid, [ppid]] of table) kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
   const seen = new Set<number>(), todo = [root];
@@ -119,7 +150,7 @@ export function treePids(root: number, table = processTable()): number[] {
 }
 
 /** Total memory of `root` and all its descendants. */
-export function treeMem(root: number, table = processTable()): number {
+export function treeMem(root: number, table: ProcTable = processTable()): number {
   return treePids(root, table).reduce((t, p) => t + (table.get(p)?.[1] ?? 0), 0);
 }
 

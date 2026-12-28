@@ -23,7 +23,8 @@ import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
@@ -1340,6 +1341,32 @@ function retryReview(j: Job, done: string): string | undefined {
   return next;
 }
 
+/** The runner's own CPU-idle baseline for the agent child it just spawned (GH-46): a board that wasn't running
+ *  when the agent went idle has nothing in cpu.json to go on, so the runner keeps one itself, from the moment it
+ *  spawns the child, in its state file (`cpuBase`). One sample right away, then every 5 minutes, using the same
+ *  idleFor rule as the board (it moves only when real work happened); unref'd, async, never overlapping, and a
+ *  failed sample is just skipped — it never affects the run. `pid` ties the baseline to this child specifically. */
+function watchCpuBase(childPid: number, state: (extra: Obj) => void): { clear: () => void } {
+  const base: CpuBase = {}, UNIT = "self";
+  let sampling = false;
+  const sample = async () => {
+    if (sampling) return;
+    sampling = true;
+    try {
+      const ticks = treeCpuTicks(childPid, await processTableAsync());
+      if (ticks !== undefined) {
+        idleFor(base, UNIT, ticks, Date.now());
+        const b = base[UNIT];
+        state({ cpuBase: { pid: childPid, ticks: b.ticks, at: b.at } });
+      }
+    } catch { /* a failed sample never affects the run */ } finally { sampling = false; }
+  };
+  void sample();
+  const timer = setInterval(() => { void sample(); }, 5 * 60_000);
+  timer.unref();
+  return { clear: () => clearInterval(timer) };
+}
+
 async function runJob(file: string): Promise<number> {
   const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
   writeFileSync(`${O}.pid`, String(process.pid));
@@ -1453,7 +1480,7 @@ async function runJob(file: string): Promise<number> {
       for (const k of j.unset) delete env[k];
       // Ctrl+C belongs to the agent (it reaches us too, as part of the terminal's foreground group). The screen going
       // away (tab or tmux server closed) still ends the agent and cleans up.
-      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined;
+      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, cpuWatch: { clear: () => void } | undefined;
       let idleClosed = false, notStartedClosed = false;
       let run: ReturnType<typeof watchRun> | undefined;
       process.on("SIGINT", () => { /* the agent's */ });
@@ -1473,6 +1500,7 @@ async function runJob(file: string): Promise<number> {
         onError: (e) => { tuiErr = e; writeFileSync(`${O}.out.md`, spawnFailText(j, e)); },
         onSpawn: (c) => {
           child = c.pid;
+          if (child) { state({ childPid: child }); cpuWatch = watchCpuBase(child, state); }
           run = watchRun(j, mt, (x) => { meterState = x; state(); }, (s) => {
             stopped ??= s;
             console.log(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`);
@@ -1561,7 +1589,7 @@ async function runJob(file: string): Promise<number> {
           };
           schedule();
         } });
-      clearTimeout(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush();
+      clearTimeout(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush(); cpuWatch?.clear();
       if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
@@ -1580,7 +1608,7 @@ async function runJob(file: string): Promise<number> {
     for (const k of j.unset) delete env[k];
     const kmode = resolveMode(j.mode, j.cap);
     let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined,
-      progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve();
+      progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve(), cpuWatch: { clear: () => void } | undefined;
     let run: ReturnType<typeof watchRun> | undefined;
     const onLine = (l: string, isOut: boolean) => {
       log.write(`${l}\n`); logText += `${l}\n`; lastLine = l; lastAt = Date.now();
@@ -1600,6 +1628,7 @@ async function runJob(file: string): Promise<number> {
             if (kmode === "kernel") spawnSync("systemctl", ["--user", "stop", `${j.unit}.scope`], { stdio: "ignore" });
             else if (c.pid) killTree(c.pid);
           };
+          if (c.pid) { state({ childPid: c.pid }); cpuWatch = watchCpuBase(c.pid, state); }
           run = watchRun(j, mt, (x) => { meterState = x; state(); }, (s) => {
             stopped ??= s;
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
@@ -1628,7 +1657,7 @@ async function runJob(file: string): Promise<number> {
           }, 10_000);
         },
       });
-    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); clearInterval(progressTimer); }
+    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); clearInterval(progressTimer); cpuWatch?.clear(); }
     await Promise.race([streams, sleep(5000)]);
     run?.flush();
     recorder.flush();
