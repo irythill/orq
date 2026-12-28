@@ -3,7 +3,7 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
@@ -3907,7 +3907,7 @@ test("agent --turn: each agent's end-of-turn payload becomes .out.md, .id and .d
   assert.match(c.stderr, /no screen mode/);
 });
 
-test("agent --turn claude: a pending background subagent signals nothing; the final turn signals once (GH-405)", () => {
+test("agent --turn claude: a pending background subagent signals nothing; the final turn signals once (#405)", () => {
   const { root, env } = sandbox();
   delete (env as Record<string, string | undefined>).HERDR_PANE_ID;
   const O = join(root, "t"), job = `${O}.job.json`;
@@ -3942,9 +3942,28 @@ test("agent --turn claude: a pending background subagent signals nothing; the fi
   assert.equal(readFileSync(`${O}.out.md`, "utf8"), "plain turn");
   assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/);
   assert.notEqual(readFileSync(`${O}.done`, "utf8"), stamp);
+  // Only a shell task, running: never counts, whatever its status.
+  rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+  turn({ session_id: "s1", last_assistant_message: "shell only",
+    background_tasks: [{ id: "sh1", type: "shell", status: "running" }] });
+  assert.equal(existsSync(`${O}.waiting`), false);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/);
+  // Only a monitor task, running: same.
+  rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+  turn({ session_id: "s1", last_assistant_message: "monitor only",
+    background_tasks: [{ id: "mon1", type: "monitor", status: "running" }] });
+  assert.equal(existsSync(`${O}.waiting`), false);
+  assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/);
+  // Malformed background_tasks (not an array, or an array of junk entries): read as none pending, not a crash.
+  for (const bad of ["not an array", 42, { not: "an array" }, [null, "x", 5, { id: "no-type-field" }]]) {
+    rmSync(`${O}.done`); rmSync(`${O}.out.md`);
+    turn({ session_id: "s1", last_assistant_message: "malformed", background_tasks: bad });
+    assert.equal(existsSync(`${O}.waiting`), false, JSON.stringify(bad));
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0 .* mode=tui/, JSON.stringify(bad));
+  }
 });
 
-test("subagentWaitExpired: the GH-405 bound, decided from `now`", async () => {
+test("subagentWaitExpired: the bound, decided from `now`", async () => {
   const { subagentWaitExpired } = await import("./commands/agent.js");
   const since = new Date(Date.now() - 31 * 60_000).toISOString();
   assert.equal(subagentWaitExpired(since, 30), true);
@@ -3953,14 +3972,14 @@ test("subagentWaitExpired: the GH-405 bound, decided from `now`", async () => {
   assert.equal(subagentWaitExpired("not a date", 30), false, "malformed since: never expires");
 });
 
-test("tuiWatchDelay: a pending GH-405 .waiting keeps ticking on tmux with every other watch off", async () => {
+test("tuiWatchDelay: a pending `.waiting` keeps ticking on tmux with every other watch off", async () => {
   const { tuiWatchDelay } = await import("./commands/agent.js");
   const base = { hookWatch: false, idleMs: 0, startTimeoutMs: 0, started: true };
   assert.equal(tuiWatchDelay(base), 0, "nothing pending: no tick");
   assert.equal(tuiWatchDelay({ ...base, waitingActive: true }), 30_000);
 });
 
-test("tuiStarted: a GH-405 .waiting file counts as evidence the prompt started", async () => {
+test("tuiStarted: a `.waiting` file counts as evidence the prompt started", async () => {
   const { tuiStarted } = await import("./commands/agent.js");
   const before = { screen: "same", tree: "t" }, current = { screen: "same", tree: "t" };
   assert.equal(tuiStarted({ launchAt: 1000, before, current }), false);
@@ -4416,15 +4435,18 @@ test("noHook: a confirmed answer is preserved at .out.md.prev, a prior tentative
     owner: "", token: "", // no token: finishDone persists nothing to the inbox, keeping this test self-contained
   };
 
+  const doneMtime = (O: string) => { try { return statSync(`${O}.done`).mtimeMs; } catch { return 0; } };
+
   // A confirmed turn ended (status=ok) with a real answer: it must survive at .out.md.prev.
   {
     const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
     writeFileSync(`${O}.done`, "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
     writeFileSync(`${O}.out.md`, "the real answer");
-    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", doneMtime(O)), true);
     assert.equal(readFileSync(`${O}.out.md.prev`, "utf8"), "the real answer");
     assert.ok(readFileSync(`${O}.out.md`, "utf8").includes(`${O}.out.md.prev`));
     assert.match(readFileSync(`${O}.done`, "utf8"), /^status=unconfirmed rc=0 reason=no-hook/);
+    assert.equal(existsSync(`${O}.turn.lock`), false, "released");
   }
 
   // A previous tick already left a tentative no-hook .done: nothing to preserve, no .prev written.
@@ -4432,16 +4454,172 @@ test("noHook: a confirmed answer is preserved at .out.md.prev, a prior tentative
     const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
     writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
     writeFileSync(`${O}.out.md`, "an earlier tentative answer");
-    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", doneMtime(O)), true);
     assert.equal(existsSync(`${O}.out.md.prev`), false);
   }
 
   // No .done at all (the first turn): nothing to preserve either.
   {
     const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
-    noHook({ ...baseJob, prefix: O }, "");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), true);
     assert.equal(existsSync(`${O}.out.md.prev`), false);
   }
+
+  // A `.waiting` appeared (a subagent is running): the caller's decision to fire no longer holds, skipped outright.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.waiting`, JSON.stringify({ since: new Date().toISOString(), count: 1, answer: "" }));
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), false);
+    assert.equal(existsSync(`${O}.done`), false);
+  }
+
+  // .done was rewritten (by `turn()`, or an earlier no-hook tick) since the caller read its mtime: skipped too.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    const staleExpected = doneMtime(O); // 0: no .done existed when the caller decided to fire
+    writeFileSync(`${O}.done`, "status=ok rc=0 at=2026-01-01T00:00:00.000Z agent=fake mode=tui\n");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", staleExpected), false);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok/, "the real .done is untouched");
+  }
+
+  // The lock is held by another, live process: skipped without touching anything, for `turn()` to win the race.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.turn.lock`, String(process.pid)); // this test process: very much alive
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), false);
+    assert.equal(existsSync(`${O}.done`), false);
+    assert.equal(readFileSync(`${O}.turn.lock`, "utf8"), String(process.pid), "left for its own owner to release");
+  }
+
+  // A stale lock (a dead pid) is taken over rather than blocking the signal forever.
+  {
+    const O = join(mkdtempSync(join(tmpdir(), "orq-nohook-")), "impl");
+    writeFileSync(`${O}.turn.lock`, "999999999");
+    assert.equal(noHook({ ...baseJob, prefix: O }, "", 0), true);
+    assert.equal(existsSync(`${O}.turn.lock`), false);
+  }
+});
+
+test("signalSubagentWait: writes .out.md, .done and one inbox event and removes .waiting; skips when stale", async () => {
+  const { root, env } = sandbox();
+  const oldState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  try {
+    const { signalSubagentWait } = await import("./commands/agent.js");
+    const { allEvents } = await import("./inbox.js");
+    const prefix = (): string => join(mkdtempSync(join(root, "orq-subwait-")), "impl");
+    const job = (O: string, token: string) => ({
+      agent: "fake", title: "t", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
+      unset: [] as string[], stdin: false, format: "claude", answer: "stdout", parent: "", host: "plain" as const,
+      unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false,
+      owner: "me", token, prefix: O,
+    });
+
+    // The normal case: fires, with one inbox event for this token.
+    {
+      const O = prefix(), since = new Date().toISOString();
+      writeFileSync(`${O}.waiting`, JSON.stringify({ since, count: 2, answer: "working on it" }));
+      writeFileSync(`${O}.job.json`, JSON.stringify(job(O, "tok1")));
+      const before = allEvents().length;
+      assert.equal(signalSubagentWait(job(O, "tok1"), since), true);
+      assert.equal(readFileSync(`${O}.out.md`, "utf8").includes("working on it"), true);
+      assert.match(readFileSync(`${O}.done`, "utf8"), /^status=unconfirmed rc=0 reason=subagents/);
+      assert.equal(existsSync(`${O}.waiting`), false);
+      assert.equal(existsSync(`${O}.turn.lock`), false);
+      assert.equal(allEvents().length, before + 1);
+    }
+
+    // `.waiting` is already gone (a final turn arrived in between): nothing is touched.
+    {
+      const O = prefix();
+      assert.equal(signalSubagentWait(job(O, "tok2"), new Date().toISOString()), false);
+      assert.equal(existsSync(`${O}.done`), false);
+    }
+
+    // `.waiting` has a different `since` (a new wait episode started): nothing is touched either.
+    {
+      const O = prefix();
+      writeFileSync(`${O}.waiting`, JSON.stringify({ since: new Date().toISOString(), count: 1, answer: "" }));
+      assert.equal(signalSubagentWait(job(O, "tok3"), new Date(0).toISOString()), false);
+      assert.equal(existsSync(`${O}.done`), false);
+      assert.equal(existsSync(`${O}.waiting`), true, "left for the real wait to be checked on its own terms");
+    }
+
+    // The lock is held by another, live process: skipped.
+    {
+      const O = prefix(), since = new Date().toISOString();
+      writeFileSync(`${O}.waiting`, JSON.stringify({ since, count: 1, answer: "" }));
+      writeFileSync(`${O}.turn.lock`, String(process.pid));
+      assert.equal(signalSubagentWait(job(O, "tok4"), since), false);
+      assert.equal(existsSync(`${O}.done`), false);
+      assert.equal(existsSync(`${O}.waiting`), true);
+    }
+  } finally { if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState; }
+});
+
+test("turn lock: a live pid blocks a single attempt, a dead one is taken over, and the lock is released after an error", async () => {
+  const { acquireTurnLock, releaseTurnLock, noHook } = await import("./commands/agent.js");
+  const O = join(mkdtempSync(join(tmpdir(), "orq-turnlock-")), "impl");
+  // acquireTurnLock: gives up after its timeout rather than waiting forever on a live holder.
+  writeFileSync(`${O}.turn.lock`, String(process.pid));
+  const start = Date.now();
+  assert.equal(acquireTurnLock(O, 150), false);
+  assert.ok(Date.now() - start >= 100, "actually waited, not an instant give-up");
+  releaseTurnLock(O);
+  assert.equal(existsSync(`${O}.turn.lock`), true, "still this process's own: released by releaseTurnLock only");
+  assert.equal(acquireTurnLock(O, 0), true, "released, so the next attempt succeeds at once");
+  releaseTurnLock(O);
+  // An error inside the protected section (here: .done is a directory, so writeFileSync throws) still releases
+  // the lock — never left stuck for the next tick or turn.
+  mkdirSync(`${O}.done`);
+  const baseJob = { agent: "fake", title: "t", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
+    unset: [] as string[], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain" as const,
+    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false, owner: "", token: "", prefix: O };
+  assert.throws(() => noHook(baseJob, "", 0));
+  assert.equal(existsSync(`${O}.turn.lock`), false);
+});
+
+test("agent --turn claude: waiting again after a tentative signal supersedes it and rotates the token; the final result is a fresh, pending event (#405)", async () => {
+  const { root, env } = sandbox();
+  for (const k of ["HERDR_PANE_ID"]) delete (env as Record<string, string | undefined>)[k];
+  const O = join(root, "t"), jobFile = `${O}.job.json`;
+  writeFileSync(jobFile, JSON.stringify({ prefix: O, agent: "claude", title: "T", parent: "", owner: "me", token: "tokA" }));
+  const turn = (e: object) => spawnSync(process.execPath, [CLI, "agent", "--turn", jobFile, "claude"], { env, input: JSON.stringify(e), encoding: "utf8" });
+  const baseJob = { agent: "claude", title: "T", repo: "/r", dir: "/r", prompt: "/p", argv: [] as string[], env: {},
+    unset: [] as string[], stdin: false, format: "claude", answer: "stdout", parent: "", host: "plain" as const,
+    unit: "u", mode: "auto" as const, throwaway: false, promptInDir: false, closeAfter: 0, keep: false, owner: "me", prefix: O };
+
+  assert.equal(turn({ session_id: "s1", last_assistant_message: "working",
+    background_tasks: [{ id: "sub1", type: "subagent", status: "running" }] }).status, 0);
+  const waiting1 = JSON.parse(readFileSync(`${O}.waiting`, "utf8")) as { since: string };
+
+  const oldState = process.env.XDG_STATE_HOME;
+  process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  try {
+    const { eventId, allEvents, isSuperseded } = await import("./inbox.js");
+    const { signalSubagentWait } = await import("./commands/agent.js");
+
+    // The bound fires (simulated directly, as the runner's tick would): one tentative event, under token "tokA".
+    assert.equal(signalSubagentWait({ ...baseJob, token: "tokA" }, waiting1.since), true);
+    const tentativeId = eventId("done", O, "tokA", "unconfirmed");
+    assert.ok(allEvents().some((e) => e.id === tentativeId), "the tentative event is on disk");
+    assert.equal(isSuperseded({ id: tentativeId } as Parameters<typeof isSuperseded>[0]), false);
+
+    // The subagent is still running: the earlier .done is removed, the tentative event superseded, the token rotated.
+    assert.equal(turn({ session_id: "s1", last_assistant_message: "still working",
+      background_tasks: [{ id: "sub1", type: "subagent", status: "running" }] }).status, 0);
+    assert.equal(existsSync(`${O}.done`), false);
+    assert.equal(isSuperseded({ id: tentativeId } as Parameters<typeof isSuperseded>[0]), true);
+    const newToken = (JSON.parse(readFileSync(jobFile, "utf8")) as { token: string }).token;
+    assert.notEqual(newToken, "tokA");
+
+    // The subagent finishes: the final result is a fresh event, under the rotated token, not itself superseded.
+    assert.equal(turn({ session_id: "s1", last_assistant_message: "done" }).status, 0);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok rc=0/);
+    const finalId = eventId("done", O, newToken, "ok");
+    assert.ok(allEvents().some((e) => e.id === finalId), "the final result got a new event");
+    assert.equal(isSuperseded({ id: finalId } as Parameters<typeof isSuperseded>[0]), false);
+  } finally { if (oldState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = oldState; }
 });
 
 test("orq wait: a tentative no-hook .done is held while the agent is open, the late hook's .done is the answer", async () => {

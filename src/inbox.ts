@@ -89,6 +89,14 @@ export function writeEvent(e: Omit<Event, "id" | "at"> & { token: string }): Eve
   return ev;
 }
 
+/** Marks a run's own tentative `unconfirmed` `done` event superseded directly, without a newer final write to
+ *  compare against: the run went back to working (e.g. a claude turn clearing an earlier `.done` because a
+ *  subagent is running again), so that tentative event is stale on its own. */
+export function supersedeTentativeDone(prefix: string, token: string): void {
+  const id = eventId("done", prefix, token, "unconfirmed");
+  if (existsSync(eventFile(id))) createExclusive(markerFile(id, "superseded"), "");
+}
+
 /** Persists one CI/review news item (src/ci.ts's `collectCi`), under its own deterministic id (`ciEventId`).
  *  Idempotent the same way `writeEvent` is: a retry or a concurrent collector computing the same id gets the event
  *  already on disk instead of a duplicate. */
