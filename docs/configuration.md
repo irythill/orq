@@ -78,7 +78,7 @@ branch_prefix = ""                      # issue branches: empty by default; e.g.
 issue_pattern = "(?<![a-z0-9])(?<issue>[a-z][a-z0-9]*-\\d+)(?![a-z0-9])"   # Branch/worktree name → issue ID, for `orq gc` and `orq ci` — default shown; regex, named group `issue` (else group 1)
 
 [gc]
-retention_days = 60                      # orq gc: an issue folder with no claim, worktree or live agent, untouched this many days, is archived (--yes)
+retention_days = 60                      # orq gc: an issue folder with no claim, worktree or live agent, untouched this many days, is archived (--yes); also how long an acked/superseded durable inbox event (orq inbox) is kept before --yes removes it
 
 [ui]
 board_retention_hours = 24                # ended agents older than this leave board snapshots and are eligible for `orq gc`; values <= 0 or invalid use 24
@@ -183,6 +183,8 @@ none of the runs has a split). The `new tok` and `total tok` columns keep their 
 `orq verify` runs each repo's test command in the conductor, queued and memory-capped, and splits new failures from
 those that already fail on the base. The command comes from `[repos.<repo>] test` in the workspace config; without
 one, the runner is detected from the `test` script of `package.json` (vitest, jest, `bun test`, `node --test`).
+`[machine] test_timeout_min` limits each command to 20 minutes by default; `0` disables the limit, and fractions are
+allowed. Invalid or negative values warn and use 20 minutes. `orq baseline` runs full suites with three times this limit.
 
 ```toml
 [repos.api]

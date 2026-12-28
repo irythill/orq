@@ -7,7 +7,7 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
-import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, type TestJob, today } from "../testrun.js";
+import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, testTimeoutMin, type TestJob, today } from "../testrun.js";
 
 export const USAGE = "orq baseline -w <workspace> -r <repo> -b <base> [-g group] [-x]   tests already failing on origin/<base> (full suite)";
 
@@ -59,7 +59,9 @@ async function run(j: TestJob): Promise<number> {
     if (typeof tc === "string") throw new Error(tc);
     if (!tc.all.includes("{report}"))
       throw new Error(`the test command writes no report ({report}): a baseline needs one (${tc.all})`);
-    const r = await runSuite(WT, tc, "all", [], testCap(cfg), c, false); // full suite: too loud for the log
+    const timeoutMin = testTimeoutMin(cfg) * 3;
+    const r = await runSuite(WT, tc, "all", [], testCap(cfg), c, timeoutMin, false); // full suite: too loud for the log
+    if (r.timedOut) throw new Error(`the baseline test suite timed out after ${timeoutMin} minutes`);
     if (!r.failed) throw new Error("no test report");
     const deps = git(REPO, "diff", "--quiet", "HEAD", `origin/${B}`, "--", "package.json", "package-lock.json", "bun.lock") === undefined
       ? ` (WARNING: the main clone's node_modules is behind origin/${B})` : "";

@@ -10,6 +10,7 @@ import { collectCi, collectedAt, type CiEntry, loadCache as loadCiCache } from "
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { agentDisplayName, argvModel } from "../agents.js";
+import { inboxSignature, type OwnerSummary, summarizeByOwner } from "../inbox.js";
 import { alive, status as lockStatus } from "../lock.js";
 import { agentStateWorkspaces, expand, stateDir, workspaceOfPrefix } from "../paths.js";
 import { killedRc, processTableAsync, treeMem, treePids } from "../process.js";
@@ -24,19 +25,24 @@ import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
+import { collectProgress, inactivityMs, type Progress, type ProgressAgent } from "../progress.js";
 
 export const USAGE = "orq board [-w <workspace>]... [--once] [--json] [--line] [--interval S]   live board: queue, agents, conductors, quota; without -w, includes workspaces of running agents";
 
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
-const QTTL = 300_000, HIDE_H = 6, RETENTION_H = 24;
+export const QTTL = 300_000;
+// orq inbox --wait's own staleness window for the same CI data: someone is actively waiting on it, so 5 minutes
+// (QTTL, the board's redraw-friendly window) would answer too late. The board's own TTL above is unchanged.
+export const WAIT_CI_TTL = 60_000;
+const HIDE_H = 6, RETENTION_H = 24;
 type Table = Map<number, [number, number]>;
 
 // --- snapshot ---------------------------------------------------------------------------------------------------
 export interface Agent {
-  unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string;
+  unit: string; title: string; agent: string; display?: string; model?: string; host?: string; workspace?: string; pid: number; issue: string; label: string; prefix?: string; startedAt?: number;
   state: "running" | "idle" | "died" | "ok" | "fail" | "killed"; rc?: number; reason?: string; secs: number; age: number; idleSecs?: number; mem?: number; cap?: number; activity?: string;
   /** Run guard readings (src/run-guard.ts), only those the agent's stream reports, and its latest warning. */
-  meter?: { turns: number; tokens?: number; context?: number }; warning?: string;
+  meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress; inactiveForMs?: number; role?: string; herdrState?: string;
 }
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
 export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
@@ -48,11 +54,13 @@ export interface Snapshot {
   at: string; mem: { used: number; total: number }; workspaces: string[];
   queue: { holders: QItem[]; waiters: QItem[] }; agents: Agent[]; conductors: Conductor[]; plans: BoardPlan[];
   fronts: BoardFront[];
+  progress: Progress[];
   issueRounds?: { workspace: string; name: string; rounds: Pick<Metrics, "rounds" | "max" | "level"> }[];
   quota: { lines: Quota[]; age?: number }; ci: { entries: CiEntry[]; age?: number };
   blocks: Record<string, { until: number; reason?: string }>; scoreboard: Row[];
   roster?: RosterEntry[]; // every configured agent/account: enabled, disabled or blocked (orq dash)
   notices: Pending[]; // failures (last hour) whose notice was not delivered, or that the conductor has not acted on (src/notice.ts)
+  inbox?: OwnerSummary[]; // unacked durable inbox events (src/inbox.ts) by effective owner, this scope's workspaces only
 }
 
 const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { return ""; } };
@@ -244,9 +252,11 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
         if (ended.reason) s.reason = ended.reason;
       }
     }
-    const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)),
+    const a: Agent = { unit: f.slice(0, -5), title: String(s.title ?? ""), agent: String(s.agent ?? "?"), model: typeof s.model === "string" ? s.model : modelOf(prefix, f.slice(0, -5)), prefix, startedAt: at,
       host: s.host as string | undefined, workspace: workspaceOfPrefix(prefix), pid, issue: basename(dirname(prefix)), label: basename(prefix), state: st,
       secs: Math.max(0, Math.round(((end ?? now) - at) / 1000)), age: Math.max(0, Math.round((now - (end ?? at)) / 1000)), cap: typeof s.cap === "number" ? s.cap : undefined };
+    if (typeof s.role === "string") a.role = s.role;
+    if (typeof s.herdrState === "string") a.herdrState = s.herdrState;
     if (s.rc !== undefined) a.rc = Number(s.rc);
     const mt = s.meter as Record<string, unknown> | undefined;
     if (mt && typeof mt.turns === "number") {
@@ -273,6 +283,11 @@ function agents(table: Table | undefined, now: number, workspaces?: string[]): A
   }
   const rank = { running: 0, idle: 1, died: 1, killed: 2, fail: 2, ok: 3 };
   return out.sort((x, y) => rank[x.state] - rank[y.state] || y.secs - x.secs);
+}
+
+/** Agent rows with the same CPU-idle reading the board uses. */
+export async function progressAgentRows(now = Date.now(), workspaces?: string[]): Promise<Agent[]> {
+  return agents(await processTableAsync(), now, workspaces);
 }
 
 const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
@@ -384,7 +399,8 @@ async function collectQuota(): Promise<number> {
 
 // CI: the same never-block-the-board rule as quota — a stale cache starts `orq board --collect-ci -w <ws>...`
 // detached, reusing this same timer instead of a new one; the board itself only ever reads the cache file.
-function startCollectCi(wss: string[]): void {
+// Exported so `orq inbox --wait` (no board running) can start the very same collector instead of its own copy.
+export function startCollectCi(wss: string[]): void {
   const lock = join(qdir(), "ci.pid");
   if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
@@ -406,6 +422,23 @@ function ci(wss: string[], now: number): Snapshot["ci"] {
   const age = ages.some((a) => a === undefined) ? undefined : Math.max(...(ages as number[]));
   if (age === undefined || age > QTTL) startCollectCi(wss);
   return { entries, age };
+}
+
+// Inbox: cheap to compute (local files, no network) but still one JSON read per event, so a live board redrawing
+// every second skips it when nothing in <state>/inbox/ changed since the last redraw (inboxSignature(): a stat of
+// the directory, never an event's own contents). effectiveOwner() also resolves each event's claim/handoff files,
+// which inboxSignature() doesn't cover (that would mean a signature over every issue's owner/handoff file, not just
+// one directory stat) — a 15s time-based expiry on top catches a takeover or handoff instead, at the cost of up to
+// 15s of showing the previous owner.
+let inboxCache: { sig: string; at: number; result: OwnerSummary[] } | undefined;
+// Exported only so a test can exercise the 15s expiry directly (via a patched Date.now), without driving the
+// whole board through two full redraws a real 15s apart.
+export function inboxSummary(wss: string[]): OwnerSummary[] {
+  const sig = `${inboxSignature()}|${wss.join(",")}`, now = Date.now();
+  if (inboxCache?.sig === sig && now - inboxCache.at < 15_000) return inboxCache.result;
+  const result = summarizeByOwner(wss);
+  inboxCache = { sig, at: now, result };
+  return result;
 }
 
 // Detached (stdio: "ignore"): collectCi()'s default notice (console.log) would otherwise vanish into /dev/null,
@@ -450,12 +483,19 @@ export async function snapshot(wss: string[], table?: Table): Promise<Snapshot> 
   const item = (e: { label: string; pid: number; at: number }): QItem =>
     ({ label: e.label, pid: e.pid, secs: Math.round((now - e.at) / 1000), ...(table ? { mem: treeMem(e.pid, table) } : {}) });
   const blocks = loadBlocks();
+  const agentRows = agents(table, now), allProgress = collectProgress(undefined, agentRows as ProgressAgent[], now, retentionHours());
+  const progress = [...collectProgress(wss, [], now, retentionHours()), ...allProgress.filter((p) => p.workspace && wss.includes(p.workspace))];
+  const byUnit = new Map(allProgress.filter((p) => p.kind === "agent").map((p) => [p.unit, p]));
   return {
     at: new Date(now).toISOString(), mem: { used: totalmem() - freemem(), total: totalmem() }, workspaces: wss,
-    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agents(table, now).map((a) => {
-      const display = agentDisplayName(configFor(a.workspace), a.agent); return display === a.agent ? a : { ...a, display };
+    queue: { holders: q.holders.map(item), waiters: q.waiters.map(item) }, agents: agentRows.map((a) => {
+      const { prefix: _prefix, startedAt: _startedAt, role: _role, herdrState: _herdrState, ...visible } = a;
+      const display = agentDisplayName(configFor(a.workspace), a.agent), p = byUnit.get(a.unit);
+      return { ...visible, ...(display !== a.agent ? { display } : {}), ...(p ? { progress: p } : {}),
+        ...(p && inactivityMs(now, p.activityAt) !== undefined ? { inactiveForMs: inactivityMs(now, p.activityAt) } : {}) };
     }),
-    conductors: owners, plans, fronts, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    conductors: owners, plans, fronts, progress, issueRounds, quota: quota(now), ci: ci(wss, now), blocks, roster: roster(configFor(wss[0]), blocks), scoreboard: scoreboard(wss[0], now), notices: pendingNotices(readLog(), now),
+    inbox: inboxSummary(wss),
   };
 }
 
@@ -503,7 +543,7 @@ export function hideHours(): number {
 }
 
 export function render(s: Snapshot, theme: string, cols: number, mode = colorMode(), hideH = HIDE_H): string[] {
-  const c = inks(theme, mode), W = Math.max(60, cols), out: string[] = [];
+  const c = inks(theme, mode), W = Math.max(60, cols), out: string[] = [], now = Date.parse(s.at);
   const meter = (pct: number, n: number) => {
     const f = Math.min(n, Math.round(Math.max(0, pct) * n / 100)), k = pct >= 90 ? c.err : pct >= 70 ? c.wrn : c.ok;
     return `${c.rul}▕${k}${"█".repeat(f)}${c.rul}${"░".repeat(n - f)}▏${c.r}`;
@@ -528,6 +568,18 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
     }
   }
 
+  // Compact: unacked inbox events (done/CI/review, src/inbox.ts) per effective owner. Shown only when there is at
+  // least one; the red notices line above and when it clears are unaffected.
+  const inboxSummaryRows = s.inbox ?? [];
+  if (inboxSummaryRows.length) {
+    const total = inboxSummaryRows.reduce((n, o) => n + o.pending + o.delivered + o.consumed, 0);
+    out.push(` ${c.wrn}${c.b}✉ ${`${total} inbox event(s) unacked`}${c.r}`);
+    for (const o of inboxSummaryRows.slice(0, 5)) {
+      const fail = o.newestFailure ? ` ${c.err}${fit(o.newestFailure.replace(/^\[[^\]]+\] /, "").replace(/ answer: .*/, ""), Math.max(10, W - 56))}${c.r}` : "";
+      out.push(` ${c.wrn}  ${fit(o.owner || "(unclaimed)", 18)}${c.r} ${c.mut}${`pending ${o.pending} · delivered ${o.delivered} · consumed ${o.consumed}`}${c.r}${fail}`);
+    }
+  }
+
   section("TRANSPORT", "test queue");
   for (const h of s.queue.holders)
     out.push(` ${c.acc}▶ REC${c.r}  ${c.ink}${fit(h.label, 34)}${c.r} ${c.ok}${"running"}${c.r} ${c.ink}${dur(h.secs).padEnd(7)}${c.r} ${c.ink2}${gb(h.mem)}${c.r}`
@@ -549,7 +601,8 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
       const idle = a.state === "idle", mark = idle ? `${c.wrn}◌` : `${c.acc}●`;
       const warn = !idle && a.secs > 3 * 3600 ? ` ${c.err}⚠ ${"for"} ${dur(a.secs)}${c.r}` : "";
       const mt = a.meter ? `${meterText(a.meter)} · ` : "", room = Math.max(0, W - used - 2 - mt.length);
-      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : fit(a.activity ?? "", room).trimEnd();
+      const quiet = a.inactiveForMs !== undefined ? ` · no activity ${dur(Math.floor(a.inactiveForMs / 1000))}` : "";
+      const what = idle ? `${c.wrn}${"idle"} ${dur(a.idleSecs ?? 0)}` : `${fit(a.activity ?? "", room).trimEnd()}${quiet}`;
       out.push(` ${mark}${c.r} ${n}  ${who} ${meter(pct, 4)} ${c.ink2}${gb(a.mem).padEnd(6)}${c.r} ${c.ink2}${mt}${c.r}${c.mut}${what}${c.r}${warn}`);
       if (a.warning) out.push(`       ${c.wrn}⚠ ${fit(a.warning, Math.max(0, W - 9))}${c.r}`);
     } else if (a.state === "died")

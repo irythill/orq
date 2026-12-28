@@ -15,6 +15,7 @@
       "Bash(orq baseline:*)",
       "Bash(orq claim:*)",
       "Bash(orq deps:*)",
+      "Bash(orq inbox:*)",
       "Bash(orq verify:*)",
       "Bash(orq wait:*)",
       "Bash(orq pick:*)",

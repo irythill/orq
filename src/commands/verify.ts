@@ -7,6 +7,7 @@
 //   ("status=ok|fail split=none" for a command that writes no report: its exit code alone).
 //   load errors and empty whole-suite reports fail with reason=load-error|no-tests.
 //   Reports with per-file data also fail with reason=new-test-not-run for changed test files with no executed cases.
+//   Each test command has a machine.test_timeout_min wall-time limit; a timed-out branch run is split=none and fails.
 //   load errors and unrun files are listed in .done as load-error=<files> and not-run=<files>.
 //   On-demand base check: only if an assertion fails, the SAME test files run in a
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
@@ -14,10 +15,12 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
+import { conductorIdentity } from "./claim.js";
 import { getPath, loadConfig } from "../config.js";
+import { ackIssue } from "../inbox.js";
 import { ackPrefix } from "../notice.js";
 import { falsePassClaims } from "../run-guard.js";
-import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, type TestJob, today }
+import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, testTimeoutMin, type TestJob, today }
   from "../testrun.js";
 
 export const USAGE = "orq verify -w <workspace> -r <repo> -d <worktree> -b <base> -o <prefix> [-g group] [-x] [--red-green|--no-red-green]   tests of the diff, new vs pre-existing failures";
@@ -35,12 +38,13 @@ export async function verify(argv: string[]): Promise<number> {
     else { console.error(USAGE); return 2; }
   }
   for (const f of "wrdbo") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
-  const out = resolve(o.o);
+  const out = resolve(o.o), ws = resolve(o.w);
   mkdirSync(dirname(out), { recursive: true });
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
+  ackIssue(ws, basename(dirname(out)), conductorIdentity().me);
   rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
   // Title "<ID> verify <repo>" (ID = the prefix's folder, .orquestra/<ID>/) so closing the issue finds the tab.
-  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws: resolve(o.w), repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
+  const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws, repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
   const { cfg } = loadConfig(j.ws);
   if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
   console.log(`[orq verify] ${j.title} → ${launchJob(cfg, j, o.g || "agents")}`);
@@ -60,6 +64,7 @@ async function run(j: TestJob): Promise<number> {
     if (typeof tc === "string") throw new Error(tc);
     const files = changedFiles.filter((f) => tc.ext.test(f));
     const changedTests = changedFiles.filter((f) => isTestFile(tc, f));
+    const timeoutMin = testTimeoutMin(cfg);
     const policy = ((cfg.policy as Record<string, unknown> | undefined)?.verify as Record<string, unknown> | undefined)?.red_green === "fix";
     const redGreen = j.redGreen ?? (policy && isBugFix(WT, B, String(getPath(cfg, "git.branch_prefix") ?? "")));
     const runRedGreen = async (normal?: Awaited<ReturnType<typeof runSuite>>): Promise<boolean> => {
@@ -74,9 +79,11 @@ async function run(j: TestJob): Promise<number> {
         writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\nSkipped: runner cannot report selected test files.\n`);
         return true;
       }
-      const result = await redGreenCheck(j, c, tc, changedFiles, changedTests, cap, normal);
+      const result = await redGreenCheck(j, c, tc, changedFiles, changedTests, cap, timeoutMin, normal);
+      if (result.timedOut) { split = false; reason = "timeout"; }
       redGreenFields = result.fields;
       writeFileSync(`${O}.txt`, `${readFileSync(`${O}.txt`, "utf8")}\n## Red-green\n${result.text}\n`);
+      if (result.timedOut) return false;
       if (result.failed.length) {
         reason = "test-does-not-catch-bug";
         redGreenFields = ` not-catch=${result.failed.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`;
@@ -94,8 +101,15 @@ async function run(j: TestJob): Promise<number> {
     // The tests related to the diff when the runner can tell them; else the whole suite.
     const mode = tc.related ? "related" : "all";
     const selected = mode === "related" ? [...new Set([...files, ...changedTests])] : [];
-    const mine = await runSuite(WT, tc, mode, selected, cap, c);
+    const mine = await runSuite(WT, tc, mode, selected, cap, c, timeoutMin);
     const scope = mode === "related" ? `related to ${selected.length} changed files` : `of the whole suite (${tc.name}; ${files.length} changed files)`;
+    if (mine.timedOut) {
+      split = false; reason = "timeout";
+      const text = [`# verify ${R} ${head} ${today()}: tests did not finish within ${timeoutMin} min and were stopped`,
+        `# tests ${scope}`, "", "## Last output", ...(mine.output.length ? mine.output : ["(no output)"])].join("\n") + "\n";
+      writeFileSync(`${O}.txt`, text); process.stdout.write(text);
+      return false;
+    }
     if (!mine.reported) {
       // No report to read: the exit code alone decides, with no new vs pre-existing split.
       split = false;
@@ -141,7 +155,7 @@ async function run(j: TestJob): Promise<number> {
     }
     const failed = mine.failed;
     let baseFailed: string[] = [], baseInfo = "no failure on the branch: base not checked";
-    if (failed.length) baseInfo = await onBase(j, c, tc, failed, cap, (f) => { baseFailed = f; });
+    if (failed.length) baseInfo = await onBase(j, c, tc, failed, cap, timeoutMin, (f) => { baseFailed = f; });
     const newList = failed.filter((f) => !baseFailed.includes(f)), oldList = failed.filter((f) => baseFailed.includes(f));
     NEW = newList.length;
     // An answer that said the tests pass on this very commit: flagged now, not only in orq stats later.
@@ -172,7 +186,7 @@ export function isBugFix(wt: string, base: string, branchPrefix = ""): boolean {
 }
 
 async function redGreenCheck(j: TestJob, c: Ctx, tc: TestCmd, changedFiles: string[], changedTests: string[],
-  cap: ReturnType<typeof testCap>, normal?: Awaited<ReturnType<typeof runSuite>>): Promise<{ fields: string; text: string; failed: string[] }> {
+  cap: ReturnType<typeof testCap>, timeoutMin: number, normal?: Awaited<ReturnType<typeof runSuite>>): Promise<{ fields: string; text: string; failed: string[]; timedOut: boolean }> {
   const repo = join(j.ws, j.repo), temp = join(j.ws, ".worktrees", `verify-red-green-${j.repo}-${process.pid}`);
   mkdirSync(join(j.ws, ".worktrees"), { recursive: true });
   const head = git(j.wt, "rev-parse", "HEAD");
@@ -193,19 +207,21 @@ async function redGreenCheck(j: TestJob, c: Ctx, tc: TestCmd, changedFiles: stri
           throw new Error(`could not restore ${file} from origin/${j.base}`);
       } else rmSync(join(temp, file), { force: true, recursive: true });
     }
-    const red = await runSuite(temp, tc, "files", changedTests, cap, c);
-    if (!red.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
-    if (!red.perFile) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner report has no per-file data.", failed: [] };
+    const red = await runSuite(temp, tc, "files", changedTests, cap, c, timeoutMin);
+    if (red.timedOut) return { fields: " red-green=fail", text: [`RED: timed out after ${timeoutMin} min`, "", "## Last output", ...(red.output.length ? red.output : ["(no output)"])].join("\n"), failed: [], timedOut: true };
+    if (!red.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [], timedOut: false };
+    if (!red.perFile) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner report has no per-file data.", failed: [], timedOut: false };
     const redFailures = red.loadErrors?.length ? red.loadErrors : red.failed ?? [];
     const reusable = normal && !normal.loadErrors?.length && !(normal.failed?.length) ? normal : undefined;
-    const green = reusable ?? await runSuite(j.wt, tc, "files", changedTests, cap, c);
-    if (!green.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [] };
+    const green = reusable ?? await runSuite(j.wt, tc, "files", changedTests, cap, c, timeoutMin);
+    if (green.timedOut) return { fields: " red-green=fail", text: [`GREEN: timed out after ${timeoutMin} min`, "", "## Last output", ...(green.output.length ? green.output : ["(no output)"])].join("\n"), failed: [], timedOut: true };
+    if (!green.reported) return { fields: " red-green=skipped reason=no-report", text: "Skipped: runner did not produce a test report.", failed: [], timedOut: false };
     const greenFailures = green.loadErrors?.length ? green.loadErrors : green.failed ?? [];
     if (!redFailures.length) return { fields: ` not-catch=${changedTests.map((f) => encodeURIComponent(f).replace(/%2F/gi, "/")).join(",")}`,
       text: `RED: passed (${red.total} tests)\nGREEN: ${greenFailures.length ? `failed (${greenFailures.join(", ")})` : "passed"}`,
-      failed: changedTests };
-    if (greenFailures.length) return { fields: "", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: failed (${greenFailures.join(", ")})`, failed: [] };
-    return { fields: " red-green=ok", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: passed`, failed: [] };
+      failed: changedTests, timedOut: false };
+    if (greenFailures.length) return { fields: "", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: failed (${greenFailures.join(", ")})`, failed: [], timedOut: false };
+    return { fields: " red-green=ok", text: `RED: failed as expected (${redFailures.join(", ")})\nGREEN: passed`, failed: [], timedOut: false };
   } finally {
     c.cleanup.splice(c.cleanup.indexOf(drop), 1);
     drop();
@@ -245,7 +261,7 @@ function runDesignMetrics(cfg: Record<string, unknown>, repo: string, wt: string
  * The failing tests again, on a fresh origin/<base> in a temporary worktree: only their files when the command can run
  * given files and every failure has one (those that exist there); else the whole suite.
  */
-async function onBase(j: TestJob, c: Ctx, tc: TestCmd, failed: string[], cap: ReturnType<typeof testCap>, set: (f: string[]) => void): Promise<string> {
+async function onBase(j: TestJob, c: Ctx, tc: TestCmd, failed: string[], cap: ReturnType<typeof testCap>, timeoutMin: number, set: (f: string[]) => void): Promise<string> {
   const REPO = join(j.ws, j.repo), B = j.base, BWT = join(j.ws, ".worktrees", `verifybase-${j.repo}-${process.pid}`);
   if (git(REPO, "fetch", "-q", "origin", B) === undefined)
     c.say(`WARNING: fetching origin/${B} failed; using the local origin/${B}`);
@@ -261,7 +277,8 @@ async function onBase(j: TestJob, c: Ctx, tc: TestCmd, failed: string[], cap: Re
     const files = byFile ? [...new Set(failed.map((f) => f.replace(/ :: .*/, "")))].filter((f) => existsSync(join(BWT, f))) : [];
     const info = byFile ? `${files.length} failing file(s) run on origin/${B} ${sha}` : `whole suite run on origin/${B} ${sha}`;
     if (byFile && !files.length) return info;
-    const base = await runSuite(BWT, tc, byFile ? "files" : "all", files, cap, c);
+    const base = await runSuite(BWT, tc, byFile ? "files" : "all", files, cap, c, timeoutMin);
+    if (base.timedOut) return `WARNING: the base run timed out after ${timeoutMin} min; every failure counts as new`;
     if (!base.failed) return `WARNING: the base run failed (see ${j.out}.log); every failure counts as new`;
     set(base.failed);
     return info;

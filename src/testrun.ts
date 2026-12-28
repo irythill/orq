@@ -6,15 +6,19 @@
  * share: launch on a TerminalHost, queue, .pid/.done, notify.
  */
 import { spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { conductorIdentity } from "./commands/claim.js";
+import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
+import { persistDone } from "./inbox.js";
 import { acquire, release } from "./lock.js";
-import { handoffFile, notify } from "./notice.js";
+import { handoffFile, isLoud, notify } from "./notice.js";
 import { killTree, type MemMode, parseSize, runCapped } from "./process.js";
 import { closeOwnTab, detectHost, type Host, launch } from "./terminal.js";
 import { stopWorktreeProcesses } from "./worktree-processes.js";
@@ -171,17 +175,27 @@ export function testCap(cfg: Obj): { cap?: number; mode: MemMode } {
 }
 
 /** Run argv in `dir` under the cap; its output goes to the screen and log (unless !show). Resolves to the exit code. */
-export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, show = true): Promise<number> {
+export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, timeoutMs: number, show = true): Promise<{ code: number; timedOut: boolean; output: string[] }> {
   const [tool, ...args] = argv, bin = localBin(dir, tool);
   const [cmd, rest] = tool === "node" ? [process.execPath, args] : bin ? [process.execPath, [bin, ...args]]
     : tool === "jest" || tool === "vitest" ? ["npx", argv] : [tool, args];
+  const output: string[] = [];
+  let timedOut = false;
   return runCapped(cmd, rest, {
-    ...cap, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
+    ...cap, timeoutMs, onTimeout: () => { timedOut = true; }, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
     onSpawn: (p) => {
       c.child = p.pid;
-      if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) c.say(l); });
+      if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) { output.push(l); if (output.length > 20) output.shift(); c.say(l); } });
     },
-  }).finally(() => { c.child = undefined; });
+  }).then((code) => ({ code, timedOut, output })).finally(() => { c.child = undefined; });
+}
+
+/** Configured wall time per test command; invalid values warn and use the default. */
+export function testTimeoutMin(cfg: Obj): number {
+  const raw = ((cfg.machine ?? {}) as Obj).test_timeout_min ?? 20;
+  if (typeof raw === "number" && Number.isFinite(raw) && raw >= 0) return raw;
+  console.error(`orq: invalid machine.test_timeout_min (${String(raw)}); using default 20 minutes`);
+  return 20;
 }
 
 interface TestReport {
@@ -197,17 +211,20 @@ export interface SuiteRun extends Partial<TestReport> {
   code: number;
   reported: boolean;
   perFile: boolean;
+  timedOut: boolean;
+  output: string[];
 }
 
 /** The test command in `mode` (its template must exist) in `dir`, its report read into "<file> :: <test>" lines. */
 export async function runSuite(dir: string, tc: TestCmd, mode: Mode, files: string[], cap: { cap?: number; mode: MemMode }, c: Ctx,
-  show = true): Promise<SuiteRun> {
+  timeoutMin = 20, show = true): Promise<SuiteRun> {
   const template = tc[mode]!, reported = template.includes("{report}");
   const report = join(tmpdir(), `orq-tests-${process.pid}-${Date.now()}.report`);
   try {
-    const code = await runTests(dir, expandCmd(template, files, report), cap, c, show);
+    const run = await runTests(dir, expandCmd(template, files, report), cap, c, timeoutMin * 60_000, show);
+    if (run.timedOut) return { code: run.code, reported, perFile: false, timedOut: true, output: run.output };
     const r = reported ? failures(report, dir) : undefined;
-    return { code, reported, perFile: false, ...r };
+    return { code: run.code, reported, perFile: false, timedOut: false, output: run.output, ...r };
   } finally { rmSync(report, { force: true }); }
 }
 
@@ -341,16 +358,20 @@ export interface TestJob {
   cmd: "verify" | "baseline"; title: string; ws: string; repo: string; wt: string; base: string; out: string;
   redGreen?: boolean;
   parent: string; host: Host; closeAfter: number; keep: boolean;
+  // owner/token (src/inbox.ts): undefined for an `-x`/`--here` run, which never goes through launchJob and
+  // prints its result directly to the caller — no inbox event for it.
+  owner?: string; token?: string;
 }
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 /** Write <out>.job.json and start `orq <cmd> --run <job>` on the host (herdr tab, tmux window or background). */
-export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep">, group: string): string {
+export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep" | "owner" | "token">, group: string): string {
   const mach = (cfg.machine ?? {}) as Obj;
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const job: TestJob = { ...j, parent: process.env.HERDR_PANE_ID ?? "", host: detectHost(cfg), closeAfter,
-    keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0 };
+    keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0,
+    owner: conductorIdentity().me, token: randomUUID() };
   writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
   return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : j.repo, keep: job.keep,
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
@@ -376,9 +397,12 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
     for (const f of c.cleanup.splice(0)) try { f(); } catch { /* best effort */ }
     release("verify", process.pid);
     const { fields, notice } = done(st);
-    writeAtomic(`${O}.done`, `${fields} at=${new Date().toISOString()}\n`);
+    const doneText = `${fields} at=${new Date().toISOString()}\n`;
+    const answer = answerPath(O), line = formatDoneLine(j.title, doneText, answer);
+    const inboxId = persistDone({ prefix: O, owner: j.owner, token: j.token, title: j.title }, st, line, isLoud(line), answer);
+    writeAtomic(`${O}.done`, doneText);
     rmSync(`${O}.pid`, { force: true });
-    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`);
+    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${notice}`, undefined, inboxId);
     say(`[${j.cmd} ${"finished"}: ${fields}] ${notice.replace(/.* answer: /, "")}`);
   };
   const stop = () => { if (c.child) killTree(c.child); finish(); process.exit(130); };

@@ -10,17 +10,24 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { aliveOwner } from "./commands/claim.js";
 import { writeAtomic } from "./fsutil.js";
+import { persistCiEvent } from "./inbox.js";
 import { issueFromName, issuePattern } from "./issue.js";
 import { alive } from "./lock.js";
 import { stateDir } from "./paths.js";
 import { notify } from "./testrun.js";
 
 export type CiState = "queued" | "running" | "passed" | "failed" | "none";
-export interface CiEntry { ws: string; issue: string; repo: string; branch: string; pr?: number; sha?: string; state: CiState; bot?: { login: string; sha: string; at: string }; notified?: string; notifiedBot?: string; at: number }
+export interface CiEntry { ws: string; issue: string; repo: string; branch: string; pr?: number; sha?: string; state: CiState; bot?: { login: string; sha: string; at: string }; notified?: string; notifiedBot?: string;
+  /** A per-entry transition counter, incremented with every news item persisted to the durable inbox (src/inbox.ts's
+   *  `ciEventId`), so a repeated transition on the same commit still gets a fresh event id each time. */
+  seq?: number; at: number }
+
+/** The durable inbox's event line for a CI transition (both `failed` and the new `passed`). */
+const ciLine = (issue: string, repo: string, state: CiState, sha: string): string => `[ORQ CI] ${issue} ${repo} ${state} (${sha.slice(0, 7)})`;
 
 const git = (cwd: string, ...args: string[]) => spawnSync("git", ["-C", cwd, ...args], { encoding: "utf8" });
 const output = (cwd: string, ...args: string[]) => { const r = git(cwd, ...args); return r.status === 0 ? r.stdout.trim() : undefined; };
@@ -54,30 +61,57 @@ export function collectedAt(ws: string): number | undefined {
   catch { return undefined; }
 }
 
-/** Issues with matching worktree branches, resolving a live current or last owner only for those issues. */
-export function claimedIssues(ws: string, worktrees = listWorktrees(ws), pattern?: string): { id: string; owner: string; kind: string }[] {
-  const O = join(ws, ".orquestra"), out: { id: string; owner: string; kind: string }[] = [];
+/** Issues with matching worktree branches, resolving a live current or last owner only for those issues.
+ *  `recordedOwner` is that same current-else-last identity but EVEN IF it isn't alive right now — liveness only
+ *  decides the transport (`owner`/`kind`, used for herdr-notify vs. a plain fallback); an inbox event (src/inbox.ts)
+ *  must still be addressed to it, so an offline conductor can find it later with `orq inbox`. No recorded owner at
+ *  all (never claimed) → `recordedOwner` is also "". */
+export function claimedIssues(ws: string, worktrees = listWorktrees(ws), pattern?: string): { id: string; owner: string; kind: string; recordedOwner: string }[] {
+  const O = join(ws, ".orquestra"), out: { id: string; owner: string; kind: string; recordedOwner: string }[] = [];
   for (const d of existsSync(O) ? readdirSync(O, { withFileTypes: true }).filter((x) => x.isDirectory() && !x.name.startsWith(".")).map((x) => x.name) : []) {
     if (!issueBranches(ws, d, worktrees, pattern).length) continue;
     const f = join(O, d, "owner");
     const t = existsSync(f) ? readFileSync(f, "utf8").trim() : "";
     const currentAlive = !!t && aliveOwner(t), lastFile = join(O, d, "last-owner");
-    const last = !currentAlive && existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
+    const lastRaw = existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
+    const last = !currentAlive ? lastRaw : "";
     const chosen = currentAlive ? t : last && aliveOwner(last) ? last : "";
-    out.push({ id: d, owner: /pane=(\S+)/.exec(chosen)?.[1] ?? "", kind: /kind=(\S+)/.exec(chosen)?.[1] ?? "herdr" });
+    const recorded = t || lastRaw;
+    out.push({ id: d, owner: /pane=(\S+)/.exec(chosen)?.[1] ?? "", kind: /kind=(\S+)/.exec(chosen)?.[1] ?? "herdr",
+      recordedOwner: /pane=(\S+)/.exec(recorded)?.[1] ?? "" });
   }
   return out;
 }
 
 /** Every worktree branch in the workspace's repos, one `git worktree list` per repo — called once per workspace
- *  per collection (collectCi memoizes it across issues) rather than once per claimed issue. */
+ *  per collection (collectCi memoizes it across issues) rather than once per claimed issue.
+ *  A top-level folder can itself be a linked worktree of another repo already in the workspace (its `.git` is a
+ *  file, not a directory, e.g. `orq-wt-gc-procs` beside `orq`) — `git worktree list` run from either folder
+ *  returns the very same full list for the whole repo, so counting both would list (and later notify/persist
+ *  for) every branch twice. Each repository is counted once, keyed by its real git common dir (`rev-parse
+ *  --git-common-dir`, resolved to an absolute path so it compares equal regardless of which folder asked), and
+ *  reported under the main checkout's folder name when that main checkout is also in the workspace — a linked
+ *  worktree whose main checkout lives elsewhere still counts, just under its own folder name. */
 export function listWorktrees(ws: string): { repo: string; branch: string }[] {
   if (!existsSync(join(ws, ".worktrees"))) return [];
-  const out: { repo: string; branch: string }[] = [];
+  const repos = new Map<string, { repoName: string; isMain: boolean }>();
   for (const repoName of readdirSync(ws, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name)) {
-    const repo = join(ws, repoName);
-    if (!existsSync(join(repo, ".git"))) continue;
-    const listings = output(repo, "worktree", "list", "--porcelain");
+    const repo = join(ws, repoName), gitPath = join(repo, ".git");
+    if (!existsSync(gitPath)) continue;
+    let isMain: boolean;
+    try { isMain = statSync(gitPath).isDirectory(); } catch { continue; } // a linked worktree's .git is a file
+    const commonDir = output(repo, "rev-parse", "--git-common-dir");
+    if (!commonDir) continue;
+    // Real path, not just resolved: macOS /tmp → /private/tmp (and similar) means our own path and the one git
+    // prints for a linked worktree's main checkout can be the same directory spelled two different ways.
+    const abs = resolve(repo, commonDir);
+    const key = (() => { try { return realpathSync.native(abs); } catch { return abs; } })();
+    const existing = repos.get(key);
+    if (!existing || (isMain && !existing.isMain)) repos.set(key, { repoName, isMain });
+  }
+  const out: { repo: string; branch: string }[] = [];
+  for (const { repoName } of repos.values()) {
+    const listings = output(join(ws, repoName), "worktree", "list", "--porcelain");
     if (!listings) continue;
     for (const block of listings.split(/\n\n/)) {
       const rec = Object.fromEntries(block.split("\n").map((line) => {
@@ -139,13 +173,22 @@ export function parseBotReview(json: string): { login: string; sha: string; at: 
   } catch { return undefined; }
 }
 
-/** The branch's PR and CI state; no `gh`, no PR, or a `gh` failure all read as "none" — never an error. */
-function prStatus(repo: string, branch: string): { pr?: number; sha?: string; state: CiState; bot?: CiEntry["bot"] } {
+/** The branch's PR and CI state; no `gh`, or a real "no PR"/"not open" answer, reads as `{state:"none"}` — never an
+ *  error. `failed: true` means the lookup itself could not be trusted (non-zero exit without gh's own "no pull
+ *  requests found", a timeout, or output that doesn't even parse as JSON) — distinct from gh genuinely answering
+ *  "no PR": the caller must leave its previous cache entry untouched rather than read this as real news or drop it.
+ *  `reviewsFailed: true` (the PR lookup itself was fine) means the caller should keep the previous `bot` rather
+ *  than clear it, since nothing was actually learned about reviews this round. */
+function prStatus(repo: string, branch: string): { pr?: number; sha?: string; state: CiState; bot?: CiEntry["bot"]; failed?: boolean; reviewsFailed?: boolean } {
   const r = gh(repo, ["pr", "view", branch, "--json", "number,state,headRefOid,statusCheckRollup"]);
-  const parsed = r.status === 0 ? parsePrStatus(r.stdout) : { state: "none" as CiState };
+  if (r.status !== 0) return /no pull requests found/i.test(r.stderr ?? "") ? { state: "none" } : { state: "none", failed: true };
+  try { JSON.parse(r.stdout); } catch { return { state: "none", failed: true }; } // garbage stdout despite exit 0
+  const parsed = parsePrStatus(r.stdout);
   if (!parsed.pr) return parsed;
   const reviews = gh(repo, ["api", `repos/{owner}/{repo}/pulls/${parsed.pr}/reviews`]);
-  return { ...parsed, ...(reviews.status === 0 ? { bot: parseBotReview(reviews.stdout) } : {}) };
+  if (reviews.status !== 0) return { ...parsed, reviewsFailed: true };
+  try { JSON.parse(reviews.stdout); } catch { return { ...parsed, reviewsFailed: true }; }
+  return { ...parsed, bot: parseBotReview(reviews.stdout) };
 }
 
 // `orq ci -w ws2` and the board's detached collector for ws1 can run at the same time; both do a
@@ -183,51 +226,82 @@ function notifyDesktop(issue: string, repo: string, state: CiState): void {
  * lock is released, so they never hold up another collector's read-modify-write.
  * A non-herdr owner has no pane herdr-notify can reach, so the line goes through `hooks.notice`
  * (console.log by default) instead. `hooks` also lets tests swap in no-op notifiers.
+ * Every transition treated as news (passed included) is also persisted to the durable inbox (src/inbox.ts),
+ * inside the same lock and before `saveCache` writes the `notified`/`seq` marks: a crash between the two repeats
+ * a no-op write and never loses the event. If persisting throws, the mark is left as it was, so the next
+ * collection retries it; the transport notification below still fires either way.
+ * A `prStatus()` lookup that couldn't be trusted (gh error, timeout, unparsable output — `failed: true`, distinct
+ * from a real "no PR" answer) leaves that issue's cache entry exactly as it was: no notify, no dropped entry, no
+ * seq bump. A reviews lookup that failed on its own keeps the previously known bot review instead of clearing it.
  */
-export function collectCi(ws: string, hooks: { desktop?: typeof notifyDesktop; owner?: typeof notify; notice?: (line: string) => void } = {}): CiEntry[] {
+export function collectCi(ws: string, hooks: { desktop?: typeof notifyDesktop; owner?: (pane: string, line: string, inboxId?: string) => void; notice?: (line: string) => void } = {}): CiEntry[] {
   // Detached: collectCi() must never block on a conductor stuck in a dialog (herdr-notify waits up to 30 min).
-  const desktop = hooks.desktop ?? notifyDesktop, toOwner = hooks.owner ?? ((pane: string, line: string) => notify(pane, line)),
+  const desktop = hooks.desktop ?? notifyDesktop,
+    toOwner = hooks.owner ?? ((pane: string, line: string, inboxId?: string) => notify(pane, line, undefined, inboxId)),
     notice = hooks.notice ?? ((l: string) => console.log(l));
   const now = Date.now(), worktrees = listWorktrees(ws), pattern = issuePattern(ws);
-  const found = claimedIssues(ws, worktrees, pattern).flatMap(({ id, owner, kind }) =>
-    issueBranches(ws, id, worktrees, pattern).map(({ repo, branch }) => ({ id, owner, kind, repo, branch, ...prStatus(join(ws, repo), branch) }))
-      .filter((entry) => entry.pr !== undefined));
+  const found = claimedIssues(ws, worktrees, pattern).flatMap(({ id, owner, kind, recordedOwner }) =>
+    issueBranches(ws, id, worktrees, pattern).map(({ repo, branch }) => ({ id, owner, kind, recordedOwner, repo, branch, ...prStatus(join(ws, repo), branch) })));
 
-  const toNotify: { owner: string; kind: string; id: string; repo: string; state: CiState; sha: string; bot?: NonNullable<CiEntry["bot"]> }[] = [];
+  const toNotify: { owner: string; kind: string; id: string; repo: string; state: CiState; sha: string; bot?: NonNullable<CiEntry["bot"]>; eventId?: string }[] = [];
   const mine: CiEntry[] = withCacheLock(() => {
     const cache = loadCache(), mine: CiEntry[] = [];
-    for (const { id, owner, kind, repo, branch, pr, sha, state, bot } of found) {
+    for (const { id, owner, kind, recordedOwner, repo, branch, pr, sha, state, bot, failed, reviewsFailed } of found) {
       const prev = cache.find((e) => e.ws === ws && e.issue === id && e.repo === repo && e.branch === branch);
-      let notified = prev?.notified;
+      // The PR lookup itself couldn't be trusted this round (gh error, timeout, garbage output): leave the entry
+      // exactly as it was rather than read this as a transition, or — with no previous entry — drop nothing.
+      if (failed) { if (prev) mine.push(prev); continue; }
+      if (pr === undefined) continue; // a real "no PR" / "not open" answer: the entry drops, as before
+      // The PR lookup succeeded but the reviews call didn't: keep whatever bot review was last known instead of
+      // losing it, since nothing was actually learned about reviews this round.
+      const effectiveBot = reviewsFailed ? prev?.bot : bot;
+      let notified = prev?.notified, notifiedBot = prev?.notifiedBot, seq = prev?.seq ?? 0;
       const mark = sha ? `${state}:${sha}` : undefined;
-      if (prev && (state === "passed" || state === "failed") && mark && notified !== mark) {
-        toNotify.push({ owner, kind, id, repo, state, sha: sha! });
-        notified = mark;
+      if (prev && (state === "passed" || state === "failed") && mark && notified !== mark && sha) {
+        const nextSeq = seq + 1, line = ciLine(id, repo, state, sha);
+        let eid: string | undefined;
+        try {
+          // Addressed to the recorded owner even if it's not alive right now (claimedIssues()'s `recordedOwner`):
+          // an offline conductor must still find this with `orq inbox` when it comes back.
+          eid = persistCiEvent({ kind: "ci", owner: recordedOwner, ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), sha,
+            status: state, title: `${id} ${repo}`, loud: state === "failed", line, seq: nextSeq }).id;
+          seq = nextSeq; notified = mark;
+        } catch (e) { console.error(`orq: could not persist the CI inbox event for ${id} ${repo}: ${(e as Error).message}`); }
+        toNotify.push({ owner, kind, id, repo, state, sha, eventId: eid });
       }
       if (!prev && mark) notified = mark; // first sighting: known, not news
-      const botMark = bot && sha === bot.sha ? `${bot.login}:${sha}` : undefined;
-      let notifiedBot = prev?.notifiedBot;
-      if (prev && bot && botMark && notifiedBot !== botMark) { toNotify.push({ owner, kind, id, repo, state, sha: bot.sha, bot }); notifiedBot = botMark; }
+      const botMark = effectiveBot && sha === effectiveBot.sha ? `${effectiveBot.login}:${sha}` : undefined;
+      if (prev && effectiveBot && botMark && notifiedBot !== botMark) {
+        const nextSeq = seq + 1, line = `[ORQ CI] ${id} ${repo} review by ${effectiveBot.login} (${effectiveBot.sha.slice(0, 7)})`;
+        let eid: string | undefined;
+        try {
+          eid = persistCiEvent({ kind: "review", owner: recordedOwner, ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), sha: effectiveBot.sha,
+            status: effectiveBot.login, title: `${id} ${repo}`, loud: false, line, seq: nextSeq }).id;
+          seq = nextSeq; notifiedBot = botMark;
+        } catch (e) { console.error(`orq: could not persist the review inbox event for ${id} ${repo}: ${(e as Error).message}`); }
+        toNotify.push({ owner, kind, id, repo, state, sha: effectiveBot.sha, bot: effectiveBot, eventId: eid });
+      }
       if (!prev && botMark) notifiedBot = botMark;
-      mine.push({ ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), ...(sha ? { sha } : {}), ...(bot ? { bot } : {}), state, ...(notified ? { notified } : {}), ...(notifiedBot ? { notifiedBot } : {}), at: now });
+      mine.push({ ws, issue: id, repo, branch, ...(pr !== undefined ? { pr } : {}), ...(sha ? { sha } : {}), ...(effectiveBot ? { bot: effectiveBot } : {}), state,
+        ...(notified ? { notified } : {}), ...(notifiedBot ? { notifiedBot } : {}), ...(seq ? { seq } : {}), at: now });
     }
     saveCache([...cache.filter((e) => e.ws !== ws), ...mine]);
     return mine;
   });
 
-  for (const { owner, kind, id, repo, state, sha, bot } of toNotify) {
+  for (const { owner, kind, id, repo, state, sha, bot, eventId } of toNotify) {
     if (bot) {
       if (owner) {
         const line = `[ORQ CI] ${id} ${repo} review by ${bot.login} (${sha.slice(0, 7)})`;
-        if (kind === "herdr") toOwner(owner, line); else notice(line);
+        if (kind === "herdr") toOwner(owner, line, eventId); else notice(line);
       }
       continue;
     }
     // A failure the owner is told about already pops up (src/notice.ts signals it loudly): no second popup.
     if (!(state === "failed" && owner && kind === "herdr")) desktop(id, repo, state);
     if (state === "failed" && owner) {
-      const line = `[ORQ CI] ${id} ${repo} failed (${sha.slice(0, 7)})`;
-      if (kind === "herdr") toOwner(owner, line); else notice(line);
+      const line = ciLine(id, repo, state, sha);
+      if (kind === "herdr") toOwner(owner, line, eventId); else notice(line);
     }
   }
   markCollected(ws, now);

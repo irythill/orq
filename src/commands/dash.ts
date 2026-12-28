@@ -14,6 +14,7 @@ import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
 import { recordPick } from "./pick.js";
 import { faviconDataUri, mascotSvgs } from "./dash-art.js";
+import { inboxSignature, listUnacked, type Listed } from "../inbox.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
 const DEFAULT_PORT = 4747;
@@ -210,6 +211,7 @@ export const DASH_HTML = `<!doctype html>
 <main>
 <section id="queue" class="wide pixel-box"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
 <section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
+<section id="inbox" class="wide pixel-box"><div class="frame"><h2>Inbox</h2><div class="cards"></div></div></section>
 <section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
 <section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
 <section id="availability" class="wide pixel-box"><div class="frame"><h2>Availability · orq pick</h2><div class="cards"></div></div></section>
@@ -299,7 +301,8 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
       top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
-      const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:''));
+      const quiet=a.state==='running'&&a.inactiveForMs!==undefined?' · no activity '+dur(Math.floor(a.inactiveForMs/1000)):'';
+      const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')+quiet);
       const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
       const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('mousedown',event=>{if(event.button===0&&!tail.disabled){event.preventDefault();openTail(a)}});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
@@ -319,6 +322,85 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
       r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
         el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
     c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
+
+let inboxMoreOpen=false;
+let inboxDrawn;
+const inboxAges=new Map(),inboxAnswers=new Map();
+
+/** Keep the disclosure by event ID so its open state, text and in-flight load survive a redraw. */
+function inboxAnswer(e){
+  const previous=inboxAnswers.get(e.id);
+  if(previous&&previous.issue===e.issue&&previous.file===e.answer)return previous.details;
+  const details=el('details','issue-answer'),summary=el('summary','',e.answer),body=el('pre','muted','Open to load answer…');
+  summary.dataset.inboxAnswer=e.id;
+  details.append(summary,body);
+  let loading=false,loaded=false;
+  details.addEventListener('toggle',async()=>{
+    if(!details.open||loading||loaded)return;
+    loading=true;
+    body.textContent='Loading…';
+    try{
+      const r=await fetch('/api/issues/'+encodeURIComponent(e.issue)+'/answer?file='+encodeURIComponent(e.answer),{cache:'no-store'});
+      if(!r.ok)throw Error();
+      body.textContent=await r.text();
+      loaded=true;
+    }catch{body.textContent='Answer unavailable'}
+    finally{loading=false}
+  });
+  inboxAnswers.set(e.id,{issue:e.issue,file:e.answer,details,summary});
+  return details;
+}
+
+function inboxRow(e){
+  const row=el('div','row'+(e.loud?' text-err':'')),age=el('span','muted',dur(e.age)+' ago');
+  inboxAges.set(e.id,age);
+  const context=[e.issue,e.title,e.owner].filter(Boolean).join(' · ');
+  row.append(el('b','',e.kind),el('span',e.loud?'text-err':'muted',' · '+e.status),
+    el('span','muted',context?' · '+context+' · ':' · '),age,el('span','muted',' · '+e.state));
+  if(e.issue&&e.answer)row.append(inboxAnswer(e));
+  return row;
+}
+
+/** Redraw only when something other than age changes. */
+function renderInbox({events,total}){
+  const drawn=JSON.stringify([total,events.map(({age,...e})=>e)]);
+  if(drawn===inboxDrawn){
+    for(const e of events)inboxAges.get(e.id).textContent=dur(e.age)+' ago';
+    return;
+  }
+  inboxDrawn=drawn;
+  const c=box('inbox'),active=document.activeElement,focusedMore=active?.dataset?.inboxToggle,focusedAnswer=active?.dataset?.inboxAnswer;
+  const answers=new Set(events.filter(e=>e.issue&&e.answer).map(e=>e.id));
+  for(const id of inboxAnswers.keys())if(!answers.has(id))inboxAnswers.delete(id);
+  inboxAges.clear();
+  c.replaceChildren();
+  if(!events.length){c.append(el('div','muted','Nothing waiting'));return}
+  for(const e of events.slice(0,10))c.append(inboxRow(e));
+  if(total>events.length)c.append(el('div','muted','Showing '+events.length+' of '+total+' events'));
+  let more;
+  if(events.length>10){
+    const rest=el('details','ended');
+    more=el('summary','muted');
+    more.dataset.inboxToggle='more';
+    rest.open=inboxMoreOpen;
+    const label=()=>{more.textContent=rest.open?'Hide remaining':'Show '+(events.length-10)+' more'};
+    label();
+    rest.addEventListener('toggle',()=>{
+      if(!rest.isConnected)return;
+      inboxMoreOpen=rest.open;
+      label();
+    });
+    rest.append(more);
+    for(const e of events.slice(10))rest.append(inboxRow(e));
+    c.append(rest);
+  }
+  if(focusedMore)more?.focus();
+  else if(focusedAnswer){
+    const summary=inboxAnswers.get(focusedAnswer)?.summary;
+    summary?.focus();
+    if(document.activeElement!==summary)more?.focus();
+  }
+}
 
 function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
@@ -423,16 +505,20 @@ async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});i
   setTimeout(poll,3000)}
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
 async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
+async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)renderInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
-poll();pollStats();pollIssues();
+poll();pollStats();pollIssues();pollInbox();
 document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
 document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
+
+type InboxEvent = Pick<Listed, "id" | "at" | "kind" | "state" | "owner" | "issue" | "title" | "status" | "loud" | "answer">;
 
 export interface DashServerOptions {
   getBoard: () => Promise<Snapshot>;
   getStats?: () => Promise<unknown>;
   getIssues?: () => Promise<unknown>;
+  getInbox?: () => Promise<{ events: Listed[]; total: number }>;
   workspaces?: string[];
   token?: string;
   readOnly?: boolean;
@@ -901,6 +987,8 @@ function scrub(value: unknown): unknown {
 /** Creates the dashboard handler with token and same-origin authorization for its small action API. */
 export function createDashHandler(options: DashServerOptions) {
   let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
+  let inboxAt = 0, inboxSig = "", inboxValue: { events: InboxEvent[]; total: number } | undefined;
+  let conductorNames = new Map<string, string>();
   const workPreviews = new Map<string, WorkPreview>();
   const tails = new Map<string, { at: number; value: TailReply }>();
   const tailsInFlight = new Map<string, Promise<TailReply | undefined>>();
@@ -986,13 +1074,34 @@ export function createDashHandler(options: DashServerOptions) {
       } catch { res.writeHead(404); res.end("Not Found"); }
       return;
     }
-    if (path !== "/api/board" && path !== "/api/stats" && path !== "/api/issues") { res.writeHead(404); res.end("Not Found"); return; }
+    if (path !== "/api/board" && path !== "/api/stats" && path !== "/api/issues" && path !== "/api/inbox") { res.writeHead(404); res.end("Not Found"); return; }
     try {
       let data: unknown;
-      if (path === "/api/board") data = await options.getBoard();
+      if (path === "/api/board") {
+        const board = await options.getBoard();
+        conductorNames = new Map((board.conductors ?? []).map((conductor) => [conductor.id, conductor.name]));
+        data = board;
+      }
       else if (path === "/api/issues") {
         if (!issuesValue || Date.now() - issuesAt > 3000) { issuesValue = options.getIssues ? await options.getIssues() : []; issuesAt = Date.now(); }
         data = withWorkAvailability(issuesValue);
+      } else if (path === "/api/inbox") {
+        const workspaces = options.workspaces ?? [], sig = `${inboxSignature()}|${workspaces.join(",")}`;
+        if (!inboxValue || inboxSig !== sig || Date.now() - inboxAt >= 15_000) {
+          const all = options.getInbox ? await options.getInbox() : undefined;
+          const source = all?.events ?? listUnacked(workspaces);
+          const events = source.toSorted((a, b) => Number(b.loud) - Number(a.loud) || b.at - a.at).slice(0, 100)
+            .map(({ id, at, kind, state, owner, issue, title, status, loud, answer }) => {
+              const file = answer && basename(answer);
+              return { id, at, kind, state, owner, issue, title, status, loud,
+                answer: file && issue && answerFile(workspaces, issue, file) ? file : undefined };
+            });
+          inboxValue = { events, total: all?.total ?? source.length }; inboxAt = Date.now(); inboxSig = sig;
+        }
+        const now = Date.now();
+        data = { events: inboxValue.events.map(({ at, ...event }) => ({
+          ...event, owner: conductorNames.get(event.owner) || event.owner, age: Math.max(0, Math.floor((now - at) / 1000)),
+        })), total: inboxValue.total };
       } else {
         if (!statsValue || Date.now() - statsAt > 5000) { statsValue = options.getStats ? await options.getStats() : (await options.getBoard()).scoreboard; statsAt = Date.now(); }
         data = statsValue;

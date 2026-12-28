@@ -19,15 +19,20 @@ import { alive } from "../lock.js";
 import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
 import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
-import { PICK_ROLES, type PickRole } from "../roles.js";
+import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
-import { stateDir } from "../paths.js";
+import { stateDir, workspaceOfPrefix } from "../paths.js";
 import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
-import { ackPrefix } from "../notice.js";
+import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
+import { conductorIdentity } from "./claim.js";
+import { ackIssue, persistDone } from "../inbox.js";
+import { formatDoneLine } from "./wait.js";
+import { createProgressRecorder, createTuiEvidence, logActivity, normalizeProgressScreen } from "../progress.js";
+export { normalizeProgressScreen } from "../progress.js";
 
 export const USAGE = "orq agent -a <agent> -t <title> -d <dir> -o <prefix> [-g group] [-m model] [-e effort] [-c account] [-i file]... [-b base [--base-branch <branch>]] [-r] [-R session [-F [-F]] [--reason review|verify|unblock|external]] [--fresh <reason>] [-T] [--net] [--role <role>] [--level <level>] [--impl-agent <a>|--impl-vendor <v>] [--classification <pick metadata>] [--deps-mismatch ignore|install] -- <prompt.md>   run a child agent";
 
@@ -37,7 +42,7 @@ export const ROUND_REASONS = ["review", "verify", "unblock", "external"];
 const CLI = fileURLToPath(new URL("../cli.js", import.meta.url));
 const PF = ".herdr-agent-prompt.md"; // prompt_in_dir file name (kept from herdr-agent)
 
-interface Job {
+export interface Job {
   agent: string; title: string; repo: string; dir: string; prefix: string; prompt: string; argv: string[];
   env: Record<string, string>; unset: string[]; stdin: boolean; format: string; answer: string;
   session?: string; fromLog?: string; parent: string; host: Host; unit: string; cap?: number; swap?: number;
@@ -49,6 +54,8 @@ interface Job {
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
   fresh?: string;
+  owner: string; // conductorIdentity().me recorded when this run was launched (src/inbox.ts); an automatic review retry keeps it
+  token: string; // per-run id for the inbox's deterministic event id: a relaunch or -R continuation always gets a fresh one
 }
 
 /** How a failed review is redone: the pick inputs, the launch arguments without the agent's, who already failed. */
@@ -71,6 +78,18 @@ function inheritedRetry(): { tried: string[]; left: number } | undefined {
     const r = JSON.parse(process.env.ORQ_REVIEW_RETRY ?? "") as { tried?: unknown; left?: unknown };
     return Array.isArray(r.tried) && typeof r.left === "number" ? { tried: r.tried.map(String), left: r.left } : undefined;
   } catch { return undefined; }
+}
+
+/** This run's owner (src/inbox.ts): the conductor launching it, except an automatic review retry (retryReview,
+ *  below), a detached relaunch whose own conductorIdentity() would be meaningless — it keeps ORQ_REVIEW_RETRY_OWNER,
+ *  the identity of the run it replaces. */
+const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER || conductorIdentity().me;
+
+/** Starting work on prefix `O` again: ack this conductor's already-consumed inbox events for its issue (never
+ *  unconsumed ones — an unread failure from another front must stay). A no-op outside the issue flow. */
+function ackInboxForPrefix(O: string): void {
+  const ws = workspaceOfPrefix(O), issue = ws ? issueOf(O.replace(/\\/g, "/")) : undefined;
+  if (ws && issue) ackIssue(ws, issue, conductorIdentity().me);
 }
 
 const git = (dir: string, ...a: string[]) => {
@@ -339,16 +358,23 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
-    for (const s of [".done", ".out.md", ".resumes"]) rmSync(O + s, { force: true });
+    ackInboxForPrefix(O);
+    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes"]) rmSync(O + s, { force: true });
     if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
+    // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
+    // to whoever is conducting now (not necessarily who launched the run this screen started from).
+    try {
+      const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
+      writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, owner: runOwner(), token: randomUUID() }, null, 1));
+    } catch { /* best effort: the next turn is then addressed to the previous owner/token */ }
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".pid", ".resumes"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes"]) rmSync(O + s, { force: true });
   if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
@@ -451,7 +477,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
     ...levelJobFields(level, classification),
-    account: acc || undefined, fresh: fresh || undefined,
+    account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(),
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -459,6 +485,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   writeFileSync(`${O}.run.sh`, `#!/usr/bin/env bash\n# orq agent (generated; the run itself is \`orq agent --run ${O}.job.json\`) --unit=${unit} \n` +
     `cd ${shq(dir)}\n${Object.entries(env).map(([k, val]) => `${k}=${shq(val)} `).join("")}${cmd.map(shq).join(" ")}${job.stdin ? ` < ${shq(P)}` : ""}\n`);
   ackPrefix(O); // starting work on the issue again: its failure notices were seen
+  ackInboxForPrefix(O);
   const where = launch(host, { group: g || "agents", title: childTerminalTitle(cfg, a, t), dir: repo, argv: [process.execPath, CLI, "agent", "--run", `${O}.job.json`], id: unit, keep: job.keep });
   writeFileSync(`${O}.pane`, `${where}\n`);
   console.log(`[orq agent] ${t} → ${where}${tui ? " (TUI)" : ""}`);
@@ -473,12 +500,7 @@ export function childTerminalTitle(cfg: Obj, agent: string, title: string): stri
 
 /** The role of a run without --role, from its prefix name (as orq stats reads it), then -R (fix) and -r (review). */
 export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
-  const n = name.toLowerCase();
-  if (n.startsWith("review")) return "review";
-  if (n.startsWith("watchdog")) return "watchdog";
-  if (n.startsWith("opinion")) return "opinion";
-  if (n.startsWith("fix") || resume) return "fix";
-  return ro ? "review" : "impl";
+  return roleFromPrefix(name, ro, resume);
 }
 
 /** -R warnings: the session's context is past the soft limit (keep -R) or at the hard one (start a fresh agent),
@@ -682,6 +704,21 @@ export function herdrDoneLine(title: string, fields: string, answer: string): st
   return `[HERDR-AGENT DONE] ${title} ${readableDeniedField(summary)} answer: ${answer}`;
 }
 
+/** Persists this run's outcome in the durable inbox (src/inbox.ts) — before `.done` is written and before any
+ *  transport, so `orq wait`/`orq inbox` see it even with no herdr. The one helper every final `.done` write goes
+ *  through; never throws. Returns the event id, for the matching `notify()` call to mark it delivered on a real
+ *  success. */
+export function finishDone(j: Job, status: string, doneText: string, answer = `${j.prefix}.out.md`): string | undefined {
+  // The live TUI runner's own `j` may be stale: a `-R` typed into an open screen (see the `typed` branch below)
+  // rewrites owner/token in `<prefix>.job.json` for its own follow-up turn without restarting this process. Read
+  // the current values from disk so the event is addressed to the right owner and supersedes the right tentative
+  // one; fall back to `j`'s own when the file can't be read (e.g. a relaunch that already removed it).
+  let owner = j.owner, token = j.token;
+  try { ({ owner, token } = JSON.parse(readFileSync(`${j.prefix}.job.json`, "utf8")) as Job); } catch { /* use j's own */ }
+  const line = formatDoneLine(j.title, doneText, answer);
+  return persistDone({ ...j, owner, token }, status, line, isLoud(line), answer);
+}
+
 /** End of a turn on the agent's screen: answer, session and .done from the agent's own hook payload. Never fails the agent. */
 function turn(file: string, kind: string, rest: string[]): number {
   try {
@@ -721,8 +758,10 @@ function turn(file: string, kind: string, rest: string[]): number {
     const st = why ? "fail" : "ok";
     discardMovedReview(j);
     const flags = guardFlags(j, writeRefs(j, answer));
-    writeAtomic(`${O}.done`, `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
-    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`);
+    const doneText = `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+    const inboxId = finishDone(j, st, doneText);
+    writeAtomic(`${O}.done`, doneText);
+    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`, undefined, inboxId);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
   return 0;
 }
@@ -834,11 +873,19 @@ export function missedTurn(done: string, busyAt: number, idleSince: number, grac
   try { return statSync(done).mtimeMs < busyAt; } catch { return true; }
 }
 
+/** A busy/blocked reading seen once a `.done` exists starts a new turn only if the pane was seen idle after that
+ *  `.done` was written (`idleSeenSinceDone`) or it has stayed busy for at least this long since its mtime without
+ *  an idle tick in between (a follow-up typed at once, no idle observed): herdr's own status lags the hook by up
+ *  to a poll interval, so a reading from right after `.done` is written would otherwise look like a fresh turn
+ *  that never got its own hook. */
+const NEW_TURN_BUSY_MS = 30_000;
+
 const NO_HOOK_GRACE_S = 90;
 
 /** What a -T screen looks like on one tick: its last lines (undefined when unreadable) and the worktree's state. */
 export interface Probe { screen: string | undefined; tree: string }
 
+/** Remove terminal clocks and spinner glyphs before deciding whether a TUI screen showed new work. */
 /** Is the agent visibly still working although herdr shows it idle: a busy marker (`busy`, agents.<name>.tui_busy) in
  *  the screen's last lines (a subagent, a background task), or the screen or the worktree changed since `prev`? */
 export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
@@ -848,15 +895,26 @@ export function stillWorking(cur: Probe, prev?: Probe, busy?: RegExp): boolean {
 }
 
 /** Watches a -T turn on herdr for its missing hook. Each `tick` reads herdr's status for the pane (`status`) and, once
- *  the turn looks over without .done being rewritten, the screen and worktree (`probe`); true = signal it now. */
+ *  the turn looks over without .done being rewritten, the screen and worktree (`probe`); true = signal it now.
+ *  With no `.done` yet (first turn, or `-R`, which removes it) a busy reading always starts a watch, as before. Once
+ *  a `.done` exists, a busy reading only counts as a new turn per `NEW_TURN_BUSY_MS`'s doc comment; otherwise it
+ *  belongs to the turn that just ended (herdr's status lagging the hook) and `busyAt` is left alone. A `.done`
+ *  rewritten later (a confirmed turn, or a later no-hook tick) resets this. */
 export function hookWatch(o: { done: string; graceMs: number; busy?: RegExp; status: () => string | undefined; probe: () => Probe }) {
-  let idleSince = 0, prev: Probe | undefined;
+  let idleSince = 0, prev: Probe | undefined, doneMtime = 0, idleSeenSinceDone = false;
   const w = {
     busyAt: 0,
     tick(now = Date.now()): boolean {
+      let m = 0;
+      try { m = statSync(o.done).mtimeMs; } catch { /* no .done yet */ }
+      if (m !== doneMtime) { doneMtime = m; idleSeenSinceDone = false; }
       const st = o.status();
-      if (st === "working" || st === "blocked") { w.busyAt = now; idleSince = 0; prev = undefined; }
-      else if (st === "idle" || st === "done") idleSince ||= now;
+      if (st === "working" || st === "blocked") {
+        if (!doneMtime || idleSeenSinceDone || now - doneMtime >= NEW_TURN_BUSY_MS) { w.busyAt = now; idleSince = 0; prev = undefined; }
+      } else if (st === "idle" || st === "done") {
+        idleSince ||= now;
+        if (doneMtime) idleSeenSinceDone = true;
+      }
       if (!idleSince || !missedTurn(o.done, w.busyAt, idleSince, 0, now)) return false;
       const cur = o.probe();
       if (stillWorking(cur, prev, o.busy)) idleSince = now;
@@ -902,12 +960,23 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
 
 /** Signals a -T turn whose end-of-turn hook never fired: .done (status=unconfirmed reason=no-hook) and the done line,
  *  with the screen's last lines as the answer, so the conductor isn't left waiting. Tentative: a late hook still
- *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. */
-function noHook(j: Job, pane: string): void {
+ *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. Never
+ *  destroys a real answer: a confirmed `.done` (not itself `unconfirmed`) with an `.out.md` has that answer saved
+ *  to `<prefix>.out.md.prev` first, named in the tentative text; a `-R` follow-up removes it with the others. */
+export function noHook(j: Job, pane: string): void {
   const O = j.prefix;
-  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet). Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
-  writeAtomic(`${O}.done`, `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`);
+  let prevNote = "";
+  try {
+    if (!/^status=unconfirmed\b/.test(readFileSync(`${O}.done`, "utf8")) && existsSync(`${O}.out.md`)) {
+      copyFileSync(`${O}.out.md`, `${O}.out.md.prev`);
+      prevNote = ` Its last confirmed answer is saved at ${O}.out.md.prev.`;
+    }
+  } catch { /* no earlier .done: nothing to preserve */ }
+  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
+  const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+  const inboxId = finishDone(j, "unconfirmed", doneText);
+  writeAtomic(`${O}.done`, doneText);
+  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`, undefined, inboxId);
 }
 
 /** herdr's view of the agent on a pane: working | blocked | idle | done | unknown; undefined when it can't be read. */
@@ -982,8 +1051,10 @@ export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const loopFields = (s.fields ?? []).map(([k, v]) => ` ${doneField(k, v)}`).join("");
   const dirty = s.reason === "loop" ? ` dirty=${existsSync(j.dir) && git(j.dir, "status", "--porcelain") ? "yes" : "no"}` : "";
   const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
-  writeAtomic(`${O}.done`, `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`);
-  if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`));
+  const doneText = `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`;
+  const inboxId = finishDone(j, "fail", doneText);
+  writeAtomic(`${O}.done`, doneText);
+  if (j.parent) notify(j.parent, herdrDoneLine(j.title, fields, `${O}.out.md`), undefined, inboxId);
 }
 
 const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 1000;
@@ -993,7 +1064,7 @@ const TICK_MS = () => Math.max(5, Number(process.env.ORQ_GUARD_TICK_S ?? 30)) * 
  * Claude's transcript for -T) are saved to <prefix>.meter.json and the board's state, each soft limit warns the
  * conductor once, and a hard limit or a loop calls `stop`. `flush` takes the last readings when the run ends.
  */
-function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void): { timer?: NodeJS.Timeout; flush: () => void } {
+function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop) => void, evidence?: () => void): { timer?: NodeJS.Timeout; flush: () => void } {
   const b = j.budget, O = j.prefix, warned = new Set<string>(), warnings: string[] = [];
   // Only streams the meter can read: anything else would show readings of 0 that mean "unknown".
   const readable = j.tui ? j.format === "claude" : j.format === "claude" || j.format === "opencode";
@@ -1016,12 +1087,17 @@ function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop)
     try { writeAtomic(`${O}.meter.json`, JSON.stringify(snap)); } catch { /* best effort */ }
     save({ ...snap, line: meterLine(mt) });
   };
-  if (write && existsSync(j.dir)) progress(mt, treeState(j.dir));
+  let lastTree = write && existsSync(j.dir) ? treeState(j.dir) : undefined;
+  if (lastTree !== undefined) progress(mt, lastTree);
   const timer = setInterval(() => {
     if (fired) return;
     try {
       read();
-      if (write && existsSync(j.dir)) progress(mt, treeState(j.dir));
+      if (write && existsSync(j.dir)) {
+        const current = treeState(j.dir);
+        if (lastTree !== undefined && current !== lastTree) evidence?.();
+        lastTree = current; progress(mt, current);
+      }
       const v = judge(mt, b, warned, write);
       for (const w of v.warn) {
         warnings.push(w);
@@ -1080,7 +1156,8 @@ function retryReview(j: Job, done: string): string | undefined {
   for (const s of moved) renameSync(O + s, T + s);
   writeAtomic(`${T}.done`, `${done}\n`);
   rmSync(`${O}.pid`, { force: true }); // or the relaunch would see this runner as a live run on the prefix
-  const a = orq(["agent", ...next.split(/\s+/), ...r.argv], { ORQ_REVIEW_RETRY: JSON.stringify({ tried: r.tried, left: r.left - 1 }) });
+  const a = orq(["agent", ...next.split(/\s+/), ...r.argv],
+    { ORQ_REVIEW_RETRY: JSON.stringify({ tried: r.tried, left: r.left - 1 }), ORQ_REVIEW_RETRY_OWNER: j.owner });
   if (a.status !== 0) {
     rmSync(`${T}.done`, { force: true });
     for (const s of moved) if (!existsSync(O + s)) renameSync(T + s, O + s);
@@ -1103,8 +1180,14 @@ async function runJob(file: string): Promise<number> {
   const stateF = join(stateDir(), "agents", `${j.unit}.json`);
   const at = new Date().toISOString();
   let meterState: Obj | undefined;
-  const state = (extra: Obj = {}) => { try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at,
-    ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...extra })); } catch { /* best effort */ } };
+  let progressState: Obj | undefined;
+  let runnerState: Obj = {};
+  const state = (extra: Obj = {}) => { runnerState = { ...runnerState, ...extra }; try { writeAtomic(stateF, JSON.stringify({ pid: process.pid, prefix: O, title: j.title, agent: j.agent, model: argvModel(j.argv), host: j.host, cap: j.cap, at, role: j.role,
+    ...(progressState ? { progress: progressState } : {}),
+    ...(j.account ? { account: j.account } : {}), ...(meterState ? { meter: meterState } : {}), ...runnerState })); } catch { /* best effort */ } };
+  const recorder = createProgressRecorder((record) => { progressState = record as Obj; state(); });
+  const recordProgress = (activity: string, source: "log" | "screen" | "worktree", changed = false) => recorder.record(activity, source, changed || source !== "log");
+  const tuiEvidence = createTuiEvidence((activity, source) => recordProgress(activity, source, true));
   const mt = newMeter();
   rmSync(`${O}.guard`, { force: true }); rmSync(`${O}.meter.json`, { force: true });
   state();
@@ -1151,12 +1234,16 @@ async function runJob(file: string): Promise<number> {
       const ok = !killed && /\bstatus=ok\b/.test(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "");
       if (killed) {
         // SIGKILL & co: whatever an earlier turn wrote, the screen did not end normally.
-        writeAtomic(`${O}.done`, `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
-        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`);
+        const doneText = `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+        const inboxId = finishDone(j, "killed", doneText);
+        writeAtomic(`${O}.done`, doneText);
+        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`, undefined, inboxId);
       } else if (!existsSync(`${O}.done`)) {
         const why = tuiErr ? ` reason=spawn:${tuiErr.code ?? "error"}` : "";
-        writeAtomic(`${O}.done`, `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`);
-        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=${code}${why} answer: ${O}.out.md`);
+        const doneText = `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+        const inboxId = finishDone(j, "fail", doneText);
+        writeAtomic(`${O}.done`, doneText);
+        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=${code}${why} answer: ${O}.out.md`, undefined, inboxId);
       }
       rmSync(`${O}.pid`, { force: true });
       return killed ? "killed" : ok ? "ok" : "fail";
@@ -1191,7 +1278,7 @@ async function runJob(file: string): Promise<number> {
             stopped ??= s;
             console.log(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`);
             if (child) killTree(child, false);
-          });
+          }, () => recordProgress("worktree changed", "worktree", true));
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             console.log(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent`);
@@ -1209,12 +1296,20 @@ async function runJob(file: string): Promise<number> {
           // has agent status for the missing-hook watch. Each tick shares a probe if both watches need one.
           let currentProbe: Probe | undefined;
           const probe = () => currentProbe ??= readProbe();
+          let lastHerdrState: string | undefined;
+          const fileStamp = (file: string) => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+          let doneStamp = fileStamp(`${O}.done`);
           const w = herdrPane ? hookWatch({ done: `${O}.done`, graceMs: (j.noHookGraceS ?? NO_HOOK_GRACE_S) * 1000, busy: busyRe(j.tuiBusy),
-            status: () => paneStatus(herdrPane), probe }) : undefined;
+            status: () => { const value = paneStatus(herdrPane); if (value !== lastHerdrState) { lastHerdrState = value; if (value) state({ herdrState: value }); } return value; }, probe }) : undefined;
           let started = false, warned = false;
           const tick = () => {
             const now = Date.now();
             currentProbe = undefined;
+            const observed = probe();
+            const nextDoneStamp = fileStamp(`${O}.done`);
+            if (doneStamp > 0 && nextDoneStamp === 0) state({ role: roleOf(basename(O), Boolean(j.ro), true) });
+            doneStamp = nextDoneStamp;
+            tuiEvidence(j.format === "claude" ? undefined : observed.screen, observed.tree);
             if (w?.tick(now)) noHook(j, herdrPane!);
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
@@ -1230,8 +1325,10 @@ async function runJob(file: string): Promise<number> {
                 notStartedClosed = true;
                 const at = new Date().toISOString();
                 writeFileSync(`${O}.out.md`, "The prompt did not start before the configured TUI idle timeout.");
-                writeAtomic(`${O}.done`, `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`);
-                if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`);
+                const doneText = `status=fail rc=0 reason=not-started at=${at} agent=${j.agent} mode=tui\n`;
+                const inboxId = finishDone(j, "fail", doneText);
+                writeAtomic(`${O}.done`, doneText);
+                if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=fail rc=0 reason=not-started answer: ${O}.out.md`, undefined, inboxId);
                 console.log("[orq agent] prompt did not start before the TUI idle timeout; stopping it");
                 if (child) killTree(child, false);
                 return;
@@ -1255,6 +1352,7 @@ async function runJob(file: string): Promise<number> {
       if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
+    recorder.flush();
     state({ status: st, rc, end: new Date().toISOString(), ...(reason ? { reason } : {}) });
     console.log(`\n[${j.agent} (TUI) ${"exited"}] ${"answer"}: ${O}.out.md`);
     if (!j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
@@ -1272,10 +1370,11 @@ async function runJob(file: string): Promise<number> {
     let run: ReturnType<typeof watchRun> | undefined;
     const onLine = (l: string, isOut: boolean) => {
       log.write(`${l}\n`); logText += `${l}\n`; lastLine = l; lastAt = Date.now();
+      const safe = fmt.show(l);
+      if (isOut) recordProgress(logActivity(l) ?? "output", "log");
       if (isOut && j.budget) feed(mt, l);
       if (j.format === "text") { if (isOut) { stdout += `${l}\n`; process.stdout.write(`${l}\n`); } return; }
-      const s = fmt.show(l);
-      if (s) process.stdout.write(s);
+      if (safe) process.stdout.write(safe);
     };
     try {
       rc = await runCapped(j.argv[0], j.argv.slice(1), {
@@ -1291,7 +1390,7 @@ async function runJob(file: string): Promise<number> {
             stopped ??= s;
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
             kill();
-          });
+          }, () => recordProgress("worktree changed", "worktree", true));
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             log.write(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent\n`);
@@ -1312,6 +1411,7 @@ async function runJob(file: string): Promise<number> {
     } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); }
     await Promise.race([streams, sleep(5000)]);
     run?.flush();
+    recorder.flush();
   }
   await new Promise((r) => log.end(r));
   const res = fmt.finish(logText, stdout);
@@ -1382,10 +1482,11 @@ async function runJob(file: string): Promise<number> {
     if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
     return 0;
   }
+  const inboxId = finishDone(j, st, `${done}\n`);
   writeAtomic(`${O}.done`, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
-  if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`));
+  if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`), undefined, inboxId);
   console.log(`\n[${j.agent} ${"finished"}: exit ${rc} status=${st}] ${"answer"}: ${O}.out.md`);
   if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
   return 0;

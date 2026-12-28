@@ -18,6 +18,7 @@ import { dash, USAGE as DASH } from "./commands/dash.js";
 import { feed, USAGE as FEED } from "./commands/feed.js";
 import { gc, USAGE as GC } from "./commands/gc.js";
 import { handoff, USAGE as HANDOFF } from "./commands/handoff.js";
+import { inbox, USAGE as INBOX } from "./commands/inbox.js";
 import { instructions, USAGE as INSTRUCTIONS } from "./commands/instructions.js";
 import { issue, USAGE as ISSUE } from "./commands/issue.js";
 import { lock, USAGE as LOCK } from "./commands/lock.js";
@@ -32,8 +33,9 @@ import { setup, USAGE as SETUP } from "./commands/setup.js";
 import { stats, USAGE as STATS } from "./commands/stats.js";
 import { verify, USAGE as VERIFY } from "./commands/verify.js";
 import { wait, USAGE as WAIT } from "./commands/wait.js";
+import { progress, USAGE as PROGRESS } from "./commands/progress.js";
 
-const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, dash, block, quota, pick, models, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, instructions, issue, verify, baseline, notice: noticeCmd, feed,
+const COMMANDS: Record<string, (argv: string[]) => number | Promise<number>> = { config, conductor, up, set, board, progress, dash, block, quota, pick, models, stats, rounds, setup, lock, claim, deps, gc, ci, handoff, run, agent, wait, inbox, instructions, issue, verify, baseline, notice: noticeCmd, feed,
   completion: (a) => completion(a, Object.keys(COMMANDS)) };
 
 const usage = () => `orq <command> [args]
@@ -47,12 +49,14 @@ ${MODELS}
 ${STATS}
 ${ROUNDS}
 ${BOARD}
+${PROGRESS}
 ${DASH}
 ${LOCK}
 ${RUN}
 ${AGENT}
 ${AGENT_SWITCH}
 ${WAIT}
+${INBOX}
 ${HANDOFF}
 ${VERIFY}
 ${BASELINE}
