@@ -28,6 +28,11 @@ conductor outside herdr.
   prefix while the agent is open and returns the final status). Read the screen tail: clearly finished (its summary is
   there, work committed) → go on as with `status=ok`; still working, or unclear → keep waiting as usual (end your turn
   or keep looping), never ask the user to ping you and never dispatch a fix for it.
+- **`status=unconfirmed reason=subagents`** (only `-T` Claude): the child paused for a background subagent past
+  `agents.<name>.subagent_wait_min`; the answer file holds its last turn's own text, not a quiet screen. Unlike
+  `reason=no-hook`, `orq wait` already returned on this one (its own wait was bounded) — read the screen the same
+  way: clearly finished → `status=ok`; still working on the subagent, or unclear → keep waiting (`orq wait` again),
+  never a fix round for it.
 - **`status=fail rc=3 reason=quota|budget|loop`**: orq stopped the child itself; the work stays in the worktree and the
   session, and the answer says why. `quota`: the account hit the pick limits; re-pick and continue with
   `-c <other account> -R <session>`. `budget` (turns, tokens or context past `[policy.budget]`) or `loop` (the same file

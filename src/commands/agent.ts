@@ -2,7 +2,7 @@
 import { agentSwitch } from "../enabled.js";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, createWriteStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
@@ -29,7 +29,7 @@ import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity } from "./claim.js";
-import { ackIssue, persistDone, persistProgress, supersedeProgress, writeDone } from "../inbox.js";
+import { ackIssue, persistDone, persistProgress, supersedeProgress, supersedeTentativeDone, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
 import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
   normalizeProgressScreen, progressPolicy, progressStep, transcriptEvidence, transcriptPath,
@@ -51,7 +51,7 @@ export interface Job {
   mode: MemMode; priority?: Priority; throwaway: boolean; promptInDir: boolean; closeAfter: number; keep: boolean; tui?: boolean;
   okExit?: number[]; filter?: string; noReview?: string; idleCloseMin?: number; ro?: boolean; review?: boolean; reviewHead?: string;
   tuiStartTimeoutMin?: number;
-  orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number;
+  orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number; subagentWaitMin?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
   progress?: ProgressPolicy; // policy.progress, read once at launch (src/progress.ts)
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
@@ -363,7 +363,10 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (typed) {
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     ackInboxForPrefix(O);
-    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes"]) rmSync(O + s, { force: true });
+    // Never removes the lock itself (it isn't the runner): waits a little for a Stop hook still writing .waiting/
+    // .done, then goes on regardless, releasing again before typing into the screen.
+    const typedLocked = acquireTurnLock(O, 5_000);
+    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
     if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
     // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
@@ -372,13 +375,15 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
       writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, owner: runOwner(), token: randomUUID() }, null, 1));
     } catch { /* best effort: the next turn is then addressed to the previous owner/token */ }
+    if (typedLocked) releaseTurnLock(O);
     countRound?.();
     typeInto(open, readFileSync(P, "utf8"));
     releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
+  if (staleTurnLock(O)) rmSync(`${O}.turn.lock`, { force: true }); // a live one belongs to a run still finishing up
   if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
   // run on the prefix (another agent, another session) would drop every turn of this one.
@@ -478,7 +483,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     review: reviewRun && getPath(cfg, "policy.review_verdict") !== false, reviewHead,
     idleCloseMin: tui ? Number(mach.tui_idle_close_min ?? 30) : undefined,
     tuiStartTimeoutMin: tui ? Number(mach.tui_start_timeout_min ?? 10) : undefined,
-    tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined, quotaGuard, budget, retry,
+    tuiBusy: tui ? def.tui_busy : undefined, noHookGraceS: tui ? def.no_hook_grace : undefined,
+    subagentWaitMin: tui ? def.subagent_wait_min : undefined, quotaGuard, budget, retry,
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
     progress: progressPolicy(cfg),
     ...levelJobFields(level, classification),
@@ -726,8 +732,12 @@ export function finishDone(j: Job, status: string, doneText: string, answer = `$
 
 /** End of a turn on the agent's screen: answer, session and .done from the agent's own hook payload. Never fails the agent. */
 function turn(file: string, kind: string, rest: string[]): number {
+  let O = "", lockHeld = false;
+  // Only a claude turn takes the lock (only it writes .waiting); releasing early, right before notify, keeps the
+  // lock from being held for that possibly slow call.
+  const release = () => { if (lockHeld) { lockHeld = false; releaseTurnLock(O); } };
   try {
-    const j = JSON.parse(readFileSync(file, "utf8")) as Job, O = j.prefix;
+    const j = JSON.parse(readFileSync(file, "utf8")) as Job; O = j.prefix;
     let answer = "", sid: string | undefined, outcome = "succeeded";
     if (kind === "codex") {
       const e = JSON.parse(rest[rest.length - 1] ?? "{}") as Obj;
@@ -742,6 +752,28 @@ function turn(file: string, kind: string, rest: string[]): number {
       if (e.stop_hook_active) return 0;
       sid = e.session_id as string | undefined;
       answer = String(e.last_assistant_message ?? "") || lastClaudeText(String(e.transcript_path ?? ""));
+      // Against the runner's own subagent-wait/no-hook signals, racing this in another process over the same
+      // .done/.waiting/job.json: waits a little, then goes on regardless — a final result is never lost to a lock.
+      lockHeld = acquireTurnLock(O, 5_000);
+      // Claude pauses for background subagents with the same Stop hook a finished turn uses: treat it as still
+      // working, not as the end of the run, while any subagent is still pending.
+      const pending = pendingSubagents(e.background_tasks);
+      if (pending > 0) {
+        if (sid) writeFileSync(`${O}.id`, `${sid}\n`);
+        writeAtomic(`${O}.waiting`, JSON.stringify({ since: new Date().toISOString(), count: pending, answer }));
+        if (existsSync(`${O}.done`)) {
+          // The run is working again: its earlier tentative signal is stale, and must not keep later ones (another
+          // wait, or the final result) from getting their own pending inbox event.
+          supersedeTentativeDone(O, j.token);
+          try {
+            const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
+            writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, token: randomUUID() }, null, 1));
+          } catch { /* best effort: the next turn then reuses the same token */ }
+          rmSync(`${O}.done`, { force: true });
+        }
+        return 0;
+      }
+      rmSync(`${O}.waiting`, { force: true });
     } else if (kind === "opencode") {
       sid = rest[0];
       try { answer = readFileSync(rest[1], "utf8"); rmSync(rest[1], { force: true }); } catch { /* none */ }
@@ -766,8 +798,10 @@ function turn(file: string, kind: string, rest: string[]): number {
     const doneText = `status=${st} rc=0${why}${flags}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
     const inboxId = finishDone(j, st, doneText);
     writeDone(O, doneText);
+    release();
     if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=${st} rc=0${why}${flags} answer: ${O}.out.md`, undefined, inboxId);
   } catch (e) { console.error(`orq agent --turn: ${(e as Error).message}`); }
+  finally { release(); }
   return 0;
 }
 
@@ -804,6 +838,18 @@ function isTitleOnly(answer: string): boolean {
     const o = JSON.parse(answer) as unknown;
     return typeof o === "object" && o !== null && !Array.isArray(o) && Object.keys(o).length === 1 && "title" in o;
   } catch { return false; }
+}
+
+/** How many of the Stop hook's `background_tasks` are a subagent not yet in a finished state (a missing status
+ *  counts as running; shells, monitors and every other `type` never count). A missing or malformed field counts
+ *  as none. */
+function pendingSubagents(tasks: unknown): number {
+  if (!Array.isArray(tasks)) return 0;
+  const FINISHED = new Set(["completed", "failed", "killed", "stopped", "cancelled"]);
+  return tasks.filter((t) => {
+    const o = t as Obj | null;
+    return Boolean(o) && typeof o === "object" && o!.type === "subagent" && !FINISHED.has(String(o!.status ?? ""));
+  }).length;
 }
 
 /** The last text Claude wrote, from its transcript (older Stop hooks have no last_assistant_message). */
@@ -849,8 +895,8 @@ export function idleExpired(done: string, idleMs: number, now = Date.now(), busy
 }
 
 /** Whether a TUI run has evidence of starting after launch: herdr busy, hook output, or a changed screen/worktree. */
-export function tuiStarted(o: { launchAt: number; busyAt?: number; doneAt?: number; hookAt?: number; before: Probe; current: Probe }): boolean {
-  return (o.busyAt ?? 0) >= o.launchAt || (o.doneAt ?? 0) >= o.launchAt || (o.hookAt ?? 0) >= o.launchAt
+export function tuiStarted(o: { launchAt: number; busyAt?: number; doneAt?: number; hookAt?: number; waitingAt?: number; before: Probe; current: Probe }): boolean {
+  return (o.busyAt ?? 0) >= o.launchAt || (o.doneAt ?? 0) >= o.launchAt || (o.hookAt ?? 0) >= o.launchAt || (o.waitingAt ?? 0) >= o.launchAt
     || (o.before.screen !== undefined && o.current.screen !== undefined && o.before.screen !== o.current.screen)
     || o.before.tree !== o.current.tree;
 }
@@ -864,15 +910,16 @@ export function tuiStartDecision(o: { launchAt: number; now: number; timeoutMs: 
   return "wait";
 }
 
-/** Poll active TUI watches at a bounded rate; 0 means no hook, idle close, unconfirmed start or policy.progress
- *  needs another tick. `progressActive`: policy.progress is on for this run, so the tick must keep going on tmux
- *  (no hookWatch) even once the other two watches have nothing left to check — otherwise it would never fire
- *  again for the rest of a long session. */
-export function tuiWatchDelay(o: { hookWatch: boolean; idleMs: number; startTimeoutMs: number; started: boolean; progressActive?: boolean }): number {
+/** Poll active TUI watches at a bounded rate; 0 means no hook, idle close, unconfirmed start, policy.progress or
+ *  the subagent_wait_min bound needs another tick. `progressActive`/`waitingActive`: on for the run's whole
+ *  duration (not just while something is currently pending), so the tick keeps going on tmux (no hookWatch) even
+ *  once the other two watches have nothing left to check — otherwise it would never fire again for the rest of a
+ *  long session. */
+export function tuiWatchDelay(o: { hookWatch: boolean; idleMs: number; startTimeoutMs: number; started: boolean; progressActive?: boolean; waitingActive?: boolean }): number {
   if (o.hookWatch) return 15_000;
   const timeouts = [o.idleMs, o.started ? 0 : o.startTimeoutMs].filter((ms) => ms > 0);
   if (timeouts.length) return Math.min(30_000, Math.max(1_000, Math.min(...timeouts) / 2));
-  return o.progressActive ? 30_000 : 0;
+  return o.progressActive || o.waitingActive ? 30_000 : 0;
 }
 
 /** A -T turn ended without its hook: the screen was seen busy (`busyAt`) after the last .done (if any), and has been
@@ -967,25 +1014,136 @@ function busyRe(pattern: string | undefined): RegExp | undefined {
   }
 }
 
+/**
+ * Per-run lock (`<prefix>.turn.lock`) against `turn()` (another process) racing the runner's own subagent-wait and
+ * no-hook signals over the same `.done`/`.waiting`/`job.json` state.
+ *
+ * - Create: the pid is written to a unique temporary file first, then linked to the lock path (`linkSync`, atomic,
+ *   fails with EEXIST) — the lock never exists without its full content. A filesystem that can't hard-link (any
+ *   `linkSync` error but EEXIST) falls back to an exclusive create (`wx`) directly on the lock path.
+ * - A hook (`turn()`, or a typed `-R`'s launcher) never removes a lock it doesn't own, stale or not: it polls up
+ *   to a timeout and goes on without the lock rather than lose a final result or block a follow-up.
+ * - Only the runner's own attempt may remove a stale lock, and only within that same attempt (create, and on
+ *   EEXIST, check-then-remove-then-create-again) — there is one runner per run, so no one else can be racing it
+ *   to remove the very same stale lock. A valid, dead pid is stale at once; empty or invalid content (possible
+ *   only through the fallback create, briefly, before its write lands) is stale only once the file is 10 s old.
+ * - Release: only by the owner (its pid still in the file) — a later holder may already own it by then.
+ */
+const turnLockFile = (O: string): string => `${O}.turn.lock`;
+
+function createTurnLock(O: string): boolean {
+  const f = turnLockFile(O), tmp = `${f}.${process.pid}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(tmp, String(process.pid));
+    try { linkSync(tmp, f); return true; }
+    catch (e) {
+      if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+      try { writeFileSync(f, String(process.pid), { flag: "wx" }); return true; }
+      catch (e2) { if ((e2 as NodeJS.ErrnoException).code === "EEXIST") return false; throw e2; }
+    }
+  } finally { rmSync(tmp, { force: true }); }
+}
+
+function staleTurnLock(O: string): boolean {
+  const f = turnLockFile(O);
+  let text: string;
+  try { text = readFileSync(f, "utf8"); } catch { return false; } // gone already
+  const pid = Number(text);
+  if (text && Number.isInteger(pid) && pid > 0) return !alive(pid);
+  try { return Date.now() - statSync(f).mtimeMs >= 10_000; } catch { return false; }
+}
+
+/** A single attempt; `removeStale` only for the runner's own calls (see the lock's rules above). */
+function tryTurnLock(O: string, removeStale: boolean): boolean {
+  if (createTurnLock(O)) return true;
+  if (!removeStale || !staleTurnLock(O)) return false;
+  rmSync(turnLockFile(O), { force: true });
+  return createTurnLock(O);
+}
+
+/** A hook's or a launcher's own acquire: polls up to `timeoutMs`, never removes a stale lock, then goes on without
+ *  it — a final result, or a follow-up, is never lost to a lock. */
+export function acquireTurnLock(O: string, timeoutMs: number): boolean {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    if (tryTurnLock(O, false)) return true;
+    if (Date.now() >= deadline) return false;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  }
+}
+
+/** Drops the lock if it is still this process's (a later holder may own it by now). */
+export function releaseTurnLock(O: string): void {
+  const f = turnLockFile(O);
+  try { if (readFileSync(f, "utf8") === String(process.pid)) rmSync(f, { force: true }); } catch { /* none, or not ours */ }
+}
+
+const mtimeOrZero = (file: string): number => { try { return statSync(file).mtimeMs; } catch { return 0; } };
+
 /** Signals a -T turn whose end-of-turn hook never fired: .done (status=unconfirmed reason=no-hook) and the done line,
  *  with the screen's last lines as the answer, so the conductor isn't left waiting. Tentative: a late hook still
  *  overwrites both and sends the authoritative done line; `orq wait` holds it while the agent is open. Never
  *  destroys a real answer: a confirmed `.done` (not itself `unconfirmed`) with an `.out.md` has that answer saved
- *  to `<prefix>.out.md.prev` first, named in the tentative text; a `-R` follow-up removes it with the others. */
-export function noHook(j: Job, pane: string): void {
+ *  to `<prefix>.out.md.prev` first, named in the tentative text; a `-R` follow-up removes it with the others.
+ *  Takes the per-run lock (its own attempt, see above); returns false without touching anything if it can't, or if
+ *  the state no longer matches what made the caller decide to fire — no `.waiting` and `.done`'s mtime unchanged
+ *  from `expectedDoneMtime` (0 = absent). */
+export function noHook(j: Job, pane: string, expectedDoneMtime = 0): boolean {
   const O = j.prefix;
-  let prevNote = "";
+  if (!tryTurnLock(O, true)) return false;
   try {
-    if (!/^status=unconfirmed\b/.test(readFileSync(`${O}.done`, "utf8")) && existsSync(`${O}.out.md`)) {
-      copyFileSync(`${O}.out.md`, `${O}.out.md.prev`);
-      prevNote = ` Its last confirmed answer is saved at ${O}.out.md.prev.`;
-    }
-  } catch { /* no earlier .done: nothing to preserve */ }
-  writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
-  const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
-  const inboxId = finishDone(j, "unconfirmed", doneText);
-  writeDone(O, doneText);
-  if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`, undefined, inboxId);
+    if (existsSync(`${O}.waiting`) || mtimeOrZero(`${O}.done`) !== expectedDoneMtime) return false;
+    let prevNote = "";
+    try {
+      if (!/^status=unconfirmed\b/.test(readFileSync(`${O}.done`, "utf8")) && existsSync(`${O}.out.md`)) {
+        copyFileSync(`${O}.out.md`, `${O}.out.md.prev`);
+        prevNote = ` Its last confirmed answer is saved at ${O}.out.md.prev.`;
+      }
+    } catch { /* no earlier .done: nothing to preserve */ }
+    writeFileSync(`${O}.out.md`, `${"The agent's end-of-turn hook did not fire; its turn looks finished (the screen went quiet)."}${prevNote} ${"Tentative: if the hook fires later, a final done line replaces this one. Last lines of the screen:"}\n\n${readPane(pane, 80) ?? ""}`);
+    const doneText = `status=unconfirmed rc=0 reason=no-hook${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+    const inboxId = finishDone(j, "unconfirmed", doneText);
+    writeDone(O, doneText);
+    releaseTurnLock(O); // before notify: never held during that possibly slow call
+    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=no-hook answer: ${O}.out.md`, undefined, inboxId);
+    return true;
+  } finally { releaseTurnLock(O); } // harmless if already released above
+}
+
+/** Default for agents.<name>.subagent_wait_min: minutes a -T claude turn may stay pending on a background subagent
+ *  before the runner signals anyway (fractions allowed, 0 = no limit). */
+export const SUBAGENT_WAIT_MIN = 30;
+
+/** Decided from `now` so tests don't wait: has `<prefix>.waiting`'s `since` (an ISO timestamp, from the turn that
+ *  wrote it) stood longer than `boundMin` minutes? `boundMin <= 0` disables the bound. */
+export function subagentWaitExpired(since: string, boundMin: number, now = Date.now()): boolean {
+  if (!(boundMin > 0)) return false;
+  const at = Date.parse(since);
+  return Number.isFinite(at) && now - at >= boundMin * 60_000;
+}
+
+/** A turn stuck waiting on background subagents past agents.<name>.subagent_wait_min signals tentatively
+ *  (status=unconfirmed reason=subagents), through the same helpers `noHook` uses, with the saved turn's own answer
+ *  as the body. `orq wait` returns on this one (unlike reason=no-hook): its wait was already bounded. Takes the
+ *  per-run lock (its own attempt, see above); returns false without touching anything if it can't, or if
+ *  `<prefix>.waiting` — re-read fresh under the lock, not the caller's own copy — no longer has the same `since`
+ *  the caller decided to fire on (gone, or a new wait episode). */
+export function signalSubagentWait(j: Job, expectedSince: string): boolean {
+  const O = j.prefix;
+  if (!tryTurnLock(O, true)) return false;
+  try {
+    let waiting: { since: string; count: number; answer: string } | undefined;
+    try { waiting = JSON.parse(readFileSync(`${O}.waiting`, "utf8")); } catch { /* a final turn arrived */ }
+    if (!waiting || waiting.since !== expectedSince) return false;
+    writeFileSync(`${O}.out.md`, `${"Still waiting on background subagent(s) after the configured limit (agents.<name>.subagent_wait_min); its last turn:"}\n\n${waiting.answer}`);
+    const doneText = `status=unconfirmed rc=0 reason=subagents${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+    const inboxId = finishDone(j, "unconfirmed", doneText);
+    writeDone(O, doneText);
+    rmSync(`${O}.waiting`, { force: true });
+    releaseTurnLock(O); // before notify: never held during that possibly slow call
+    if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=unconfirmed rc=0 reason=subagents answer: ${O}.out.md`, undefined, inboxId);
+    return true;
+  } finally { releaseTurnLock(O); } // harmless if already released above
 }
 
 /** herdr's view of the agent on a pane: working | blocked | idle | done | unknown; undefined when it can't be read. */
@@ -1267,6 +1425,8 @@ async function runJob(file: string): Promise<number> {
     const end = (code: number, killed = false): string => {
       if (ended) return "fail";
       ended = true;
+      // The runner is ending: no turn is left pending on a subagent; its own lock, if it's still holding it, too.
+      rmSync(`${O}.waiting`, { force: true }); releaseTurnLock(O);
       post();
       if (stopped) { guardStopped(j, stopped, mt); rmSync(`${O}.pid`, { force: true }); return "fail"; }
       // Closed before any turn ended (or mid follow-up): a failure, so `orq wait` doesn't hang.
@@ -1350,11 +1510,20 @@ async function runJob(file: string): Promise<number> {
             doneStamp = nextDoneStamp;
             tuiEvidence(j.format === "claude" ? undefined : observed.screen, observed.tree);
             emitProgress(doneStamp > 0 ? "idle" : lastHerdrState === "blocked" ? "blocked" : "running", now);
-            if (w?.tick(now)) noHook(j, herdrPane!);
+            // A claude turn pending on background subagents (`<prefix>.waiting`, written by `turn()`) is still
+            // working, not a missing hook — herdr may show it idle while a subagent runs, so the no-hook watch's
+            // own signal is skipped for it, though its bookkeeping (busyAt, herdr status) still ticks.
+            const waitingAt = fileStamp(`${O}.waiting`), waitingNow = Boolean(waitingAt);
+            if (w?.tick(now) && !waitingNow) noHook(j, herdrPane!, doneStamp);
+            if (waitingNow) {
+              let waiting: { since: string } | undefined;
+              try { waiting = JSON.parse(readFileSync(`${O}.waiting`, "utf8")); } catch { /* racing write */ }
+              if (waiting && subagentWaitExpired(waiting.since, j.subagentWaitMin ?? SUBAGENT_WAIT_MIN, now)) signalSubagentWait(j, waiting.since);
+            }
             if (!started && startTimeoutMs > 0) {
               const current = probe(), screenReadable = before.screen !== undefined && current.screen !== undefined;
               const mtime = (file: string): number => { try { return statSync(file).mtimeMs; } catch { return 0; } };
-              started = tuiStarted({ launchAt, busyAt: w?.busyAt, doneAt: mtime(`${O}.done`), hookAt: mtime(`${O}.turns`), before, current });
+              started = tuiStarted({ launchAt, busyAt: w?.busyAt, doneAt: mtime(`${O}.done`), hookAt: mtime(`${O}.turns`), waitingAt, before, current });
               // A recovered reader first establishes a baseline; failure needs a later readable snapshot.
               before.screen ??= current.screen;
               const decision = tuiStartDecision({ launchAt, now, timeoutMs: startTimeoutMs, idleMs: startFailMs, started, warned, screenReadable });
@@ -1383,8 +1552,11 @@ async function runJob(file: string): Promise<number> {
             schedule();
           };
           const progressActive = Boolean(j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0));
+          // A constant of the run, not of whatever is pending right now: otherwise polling would never start on
+          // tmux before the first wait, nor continue once the bound had already fired once.
+          const waitingActive = j.format === "claude" && (j.subagentWaitMin ?? SUBAGENT_WAIT_MIN) > 0;
           const schedule = () => {
-            const delay = tuiWatchDelay({ hookWatch: Boolean(w), idleMs, startTimeoutMs, started, progressActive });
+            const delay = tuiWatchDelay({ hookWatch: Boolean(w), idleMs, startTimeoutMs, started, progressActive, waitingActive });
             if (delay) { idleT = setTimeout(tick, delay); idleT.unref(); }
           };
           schedule();

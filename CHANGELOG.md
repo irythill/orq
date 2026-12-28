@@ -5,6 +5,14 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- A `-T` Claude turn that ends to wait for a background subagent (the Stop hook's own `background_tasks`) is no
+  longer signalled as a finished run: `orq agent` keeps the prefix open, with no `.done`, inbox event or notice,
+  while the subagent runs, and the missing-hook watch stays quiet for it. If it is still pending past
+  `agents.<name>.subagent_wait_min` minutes (default 30, 0 = no limit), the runner signals it anyway, tentatively, as
+  `status=unconfirmed reason=subagents`; `orq wait` returns on this one right away (its own wait was already
+  bounded), unlike `reason=no-hook`, which it still holds. (#405)
+
 ## [0.38.0] — 2026-12-28
 
 ### Added

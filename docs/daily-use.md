@@ -204,6 +204,14 @@ busy again, or it has stayed busy for 30 s or more since that `.done` with no id
 at once). If the turn that just ended already had a confirmed answer, that answer is kept at
 `<prefix>.out.md.prev` before the tentative one overwrites `.out.md`, and the tentative text says so; a `-R`
 follow-up removes it along with the others.
+
+A `-T` Claude turn that ends because it is waiting on a background subagent (the Stop hook's own `background_tasks`)
+is not treated as finished: `orq agent` keeps the prefix open, with no `.done`, inbox event or notice, while the
+subagent runs (herdr shows the agent idle in the meantime — no false no-hook signal). If it is still pending past
+`agents.<name>.subagent_wait_min` minutes (default 30, fractions allowed, `0` disables the bound), the runner
+signals it anyway, tentatively, as `status=unconfirmed reason=subagents` with the turn's own last answer; unlike
+`reason=no-hook`, `orq wait` reports this one right away (exit 1) instead of holding it, since the wait was already
+bounded. A later turn (the hook firing once the subagent returns, or another wait) still replaces it the same way.
 A failure (tests red, agent `status=fail`, CI red) is also **loud**: besides the line typed into the conductor's pane
 (delivered by orq with retries and a log, `orq notice`), you get a `✗` title on the conductor's pane (herdr) and, on
 Linux, a desktop notification (`[ui] desktop_notify = false` turns that one off; needs `notify-send`). Successes are

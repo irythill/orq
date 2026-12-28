@@ -68,6 +68,9 @@ no_review = "Nothing to review"          # matched on the answer's first line (o
 # filter = "jq -r '...'"                 # optional: its output → [blocker]/[suggestion] lines
 # list_models = "revtool models"         # optional: lists the valid model ids (first word per line); orq agent refuses a -m not in it, orq models checks the config (antigravity: `agy models`)
 
+[agents.claude]
+# subagent_wait_min = 30                 # -T: minutes a turn may stay pending on a background subagent before `orq agent` signals anyway (fractions allowed, 0 = no limit)
+
 [conductor]
 handoff_at = 85                          # % of the window → orq handoff moves the conductor to another account
 max_per_account = 2                      # an account already holding this many conductors is never a handoff target
