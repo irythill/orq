@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createExclusive } from "./fsutil.js";
+import { formatProc } from "./lease.js";
 import { stateDir } from "./paths.js";
 
 type Env = NodeJS.ProcessEnv;
@@ -38,6 +39,12 @@ const HARNESS_VARS = [...new Set(Object.values(HARNESSES).flatMap((h) => h.holde
 /** "<key> <id>", set by `orq conductor` for the agent it starts: everything started inside that agent inherits it with
  *  ORQ_CONDUCTOR_ID, so the id alone doesn't prove who is asking. See `holdsLaunch`. */
 const LAUNCH = "ORQ_CONDUCTOR_LAUNCH";
+
+/** `orq conductor`'s own pid, set for the agent it starts (src/commands/conductor.ts): a non-Claude agent has no
+ *  session env var of its own that names its process, so `ownProc` falls back to the pid of the orq conductor
+ *  command that is blocked waiting on it — alive exactly as long as that agent runs. Claude sets CLAUDE_PID itself,
+ *  which `ownProc` prefers. */
+const PROC = "ORQ_CONDUCTOR_PROC";
 
 export interface ConductorId {
   id: string; // "" = no identity
@@ -113,17 +120,23 @@ export function resolveConductor(env: Env = process.env, bind = true): Conductor
 export function conductorEnv(env: Env): Env {
   const out = { ...env }, key = randomUUID();
   if (out.ORQ_CONDUCTOR_ID?.trim() === launchOf(env)?.id) delete out.ORQ_CONDUCTOR_ID;
-  for (const v of [LAUNCH, ...HARNESS_VARS]) delete out[v];
+  for (const v of [LAUNCH, PROC, ...HARNESS_VARS]) delete out[v];
   if (!out.ORQ_CONDUCTOR_ID?.trim() && !out.HERDR_PANE_ID) out.ORQ_CONDUCTOR_ID = `orq-${key}`;
   if (out.ORQ_CONDUCTOR_ID?.trim() && !out.HERDR_PANE_ID) out[LAUNCH] = `${key} ${out.ORQ_CONDUCTOR_ID.trim()}`;
   return out;
+}
+
+/** Sets ORQ_CONDUCTOR_PROC to this process's own pid: called once by `orq conductor` (this command's own process)
+ *  right before it starts the agent, on the env `conductorEnv` just built for that launch. */
+export function withOwnProc(env: Env): Env {
+  return { ...env, [PROC]: String(process.pid) };
 }
 
 /** The environment for what a conductor's run starts (an agent, a test suite), without anything that resolves to the
  *  conductor: its id, its harness session and, when the run has no pane of its own, its herdr pane. */
 export function workerEnv(env: Env, conductorPane = ""): Env {
   const out = { ...env };
-  for (const v of ["ORQ_CONDUCTOR_ID", LAUNCH, "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT", "ORQ_REVIEW_RETRY_OWNER", ...HARNESS_VARS]) delete out[v];
+  for (const v of ["ORQ_CONDUCTOR_ID", LAUNCH, PROC, "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT", "ORQ_REVIEW_RETRY_OWNER", ...HARNESS_VARS]) delete out[v];
   if (conductorPane && out.HERDR_PANE_ID === conductorPane) delete out.HERDR_PANE_ID;
   return out;
 }
@@ -144,10 +157,22 @@ export function conductorMeta(env: Env = process.env, paneAgent: (pane: string) 
   };
 }
 
-/** The line stored in an owner or registration file. */
-export function conductorRecord(id: string, kind: ConductorId["kind"], meta: ConductorMeta, name = ""): string {
+/** This session's own process identity (src/lease.ts's `proc=` format), for a record it is about to write — never
+ *  someone else's: Claude's own CLAUDE_PID when the agent is Claude, else ORQ_CONDUCTOR_PROC (the `orq conductor`
+ *  command blocked waiting on this agent), and only when this session actually holds the launch (`ownsLaunch`) —
+ *  a nested session must never borrow the outer conductor's process identity. Undefined when neither applies, or
+ *  the referenced process is already gone. */
+export function ownProc(env: Env): string | undefined {
+  const pid = env.CLAUDE_PID ? Number(env.CLAUDE_PID)
+    : ownsLaunch(env, false) && env.ORQ_CONDUCTOR_PROC ? Number(env.ORQ_CONDUCTOR_PROC) : NaN;
+  return Number.isFinite(pid) && pid > 0 ? formatProc(pid) : undefined;
+}
+
+/** The line stored in an owner or registration file. `proc`: see `ownProc`; left out when undefined (unknown, or
+ *  not this session's own process to record). */
+export function conductorRecord(id: string, kind: ConductorId["kind"], meta: ConductorMeta, name = "", proc?: string): string {
   return `pane=${id} kind=${kind} account=${token(meta.account)} at=${new Date().toISOString()} agent=${token(meta.agent)}`
-    + ` sid=${token(meta.sid)} transport=${token(meta.transport)}${name ? ` name=${name.replace(/\s+/g, " ")}` : ""}\n`;
+    + ` sid=${token(meta.sid)} transport=${token(meta.transport)}${proc ? ` proc=${proc}` : ""}${name ? ` name=${name.replace(/\s+/g, " ")}` : ""}\n`;
 }
 
 /** The registration file name of a conductor. Outside herdr ids are free text, so a hash keeps "a.b" and "a_b" apart. */

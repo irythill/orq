@@ -109,7 +109,7 @@ export function owners(ws: string) {
     const f = join(O, id, "owner");
     if (!existsSync(f)) continue;
     const t = readFileSync(f, "utf8").trim(), pane = field(t, "pane");
-    if ((field(t, "kind") || "herdr") !== "herdr" || !aliveOwner(t)) continue;
+    if ((field(t, "kind") || "herdr") !== "herdr" || !aliveOwner(ws, t)) continue;
     const c = by.get(pane) ?? { pane, dirBase: claudeAccountOf(t), name: nameOf(t), issues: [] };
     c.issues.push(id); by.set(pane, c);
   }
@@ -117,7 +117,7 @@ export function owners(ws: string) {
   for (const file of existsSync(regs) ? readdirSync(regs) : []) {
     const f = join(regs, file), t = readFileSync(f, "utf8").trim(), pane = field(t, "pane");
     if (!pane || (field(t, "kind") || "herdr") !== "herdr") continue;
-    if (!aliveOwner(t)) continue;
+    if (!aliveOwner(ws, t)) continue;
     const c = by.get(pane) ?? { pane, dirBase: claudeAccountOf(t), name: nameOf(t), issues: [] };
     if (!c.dirBase) c.dirBase = claudeAccountOf(t);
     if (!c.name) c.name = nameOf(t);

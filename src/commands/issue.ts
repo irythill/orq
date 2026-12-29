@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { acquire, release } from "../lock.js";
-import { conductorIdentity } from "./claim.js";
+import { conductorIdentity, renewConductor } from "./claim.js";
 
 export const STATES = ["Backlog", "Todo", "In Progress", "In Review", "Done"];
 
@@ -221,6 +221,7 @@ export async function issue(argv: string[]): Promise<number> {
     else args.push(rest[i]);
   }
   ws = resolve(ws);
+  renewConductor(ws); // best effort: keeps this conductor's lease fresh on every launch
   switch (sub) {
     case "new": return newIssue(ws, args);
     case "show": return args[0] && args.length === 1 ? show(ws, args[0]) : usageErr();

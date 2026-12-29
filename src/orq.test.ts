@@ -136,7 +136,7 @@ test("agent child title keeps the task title by default and sanitizes a configur
 });
 
 /** What identifies a conductor: the tests may themselves run inside one. */
-const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_LAUNCH", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
+const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_LAUNCH", "ORQ_CONDUCTOR_PROC", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
   "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
   "COPILOT_AGENT_SESSION_ID", "TMUX_PANE"];
 
@@ -3314,7 +3314,9 @@ test("claim: claim, refuse, release, take over a stale owner", () => {
   assert.equal(r.status, 1); assert.match(r.stdout, /owned by another conductor/);
   const f = join(root, ".orquestra", "X-1", "owner");
   writeFileSync(f, "pane=a kind=id account=x at=2000-01-01T00:00:00Z\n");
-  assert.match(as("b", "X-1").stdout, /previous owner \(a\) is gone/);
+  // No proof of death (no herdr, no comparable proc) — just a lease long past ORQ_CLAIM_TTL_H: "unknown", not
+  // "dead", but still takeoverable once that TTL has passed (#122).
+  assert.match(as("b", "X-1").stdout, /previous owner \(a\) is unknown; taking over X-1/);
   assert.equal(as("a", "-r", "X-1").status, 1);
   const last = join(root, ".orquestra", "X-1", "last-owner"), releasedOwner = readFileSync(f, "utf8");
   assert.equal(as("b", "-r", "X-1").status, 0);
@@ -3766,12 +3768,152 @@ test("orq issue relate: concurrent calls in opposite order don't deadlock (locks
   assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/);
 });
 
-test("ownerAlive: a herdr timeout reads as alive (indeterminate), never the same as a clean 'not found'", async () => {
-  const { ownerAlive } = await import("./commands/claim.js");
-  assert.equal(ownerAlive({ status: 0 }), true); // found, running
-  assert.equal(ownerAlive({ status: 1 }), false); // clean exit, not found
-  assert.equal(ownerAlive({ status: null, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }), true); // busy herdr, not dead
-  assert.equal(ownerAlive({ status: null, error: Object.assign(new Error("boom"), { code: "ENOENT" }) }), false); // no herdr binary at all
+test("classifyHerdr: only herdr's own agent_not_found reads as dead; a timeout, server_not_running or no binary is inconclusive, never the same as 'found' or 'not found' (#122)", async () => {
+  const { classifyHerdr } = await import("./lease.js");
+  assert.equal(classifyHerdr({ status: 0 }), "found");
+  assert.equal(classifyHerdr({ status: 1, stderr: '{"error":{"code":"agent_not_found"}}' }), "not_found");
+  assert.equal(classifyHerdr({ status: 1 }), "other"); // a clean non-zero exit with no such code: inconclusive
+  assert.equal(classifyHerdr({ status: null }), "other"); // timeout
+  assert.equal(classifyHerdr({ status: 1, stderr: '{"error":{"code":"server_not_running"}}' }), "other");
+  assert.equal(classifyHerdr({ status: null, stdout: "not json" }), "other"); // unparsable, no binary, etc.
+});
+
+test("lease: judge over the boundaries of rules 4 and 5 — herdr answers, a comparable proc (pid reuse, host mismatch, unknown start), and the lease/TTL boundaries, including legacy records with no proc= at all (#122)", async () => {
+  const { judge } = await import("./lease.js");
+  const now = Date.now();
+  const at = (ms: number) => `pane=a kind=id account=x at=${new Date(now - ms).toISOString()}`;
+  const fresh = at(0), justUnderLease = at(14 * 60_000), justOverLease = at(16 * 60_000), pastTtl = at(25 * 3600_000);
+  const future = `pane=a kind=id account=x at=${new Date(now + 20 * 60_000).toISOString()}`, noAt = "pane=a kind=id account=x";
+  // A live or clean herdr answer settles it outright, whatever the record's age.
+  assert.deepEqual(judge(pastTtl, "found", undefined, now), { liveness: "alive", takeoverable: false });
+  assert.deepEqual(judge(fresh, "not_found", undefined, now), { liveness: "dead", takeoverable: true });
+  // "other" (timeout, server_not_running, no binary, unparsable): inconclusive, falls through to proc/lease.
+  assert.equal(judge(fresh, "other", undefined, now).liveness, "alive");
+  // A comparable proc: pid gone is dead at once, even with a fresh lease.
+  assert.deepEqual(judge(fresh, undefined, { comparable: true, running: false, startKnown: false, sameStart: false }, now),
+    { liveness: "dead", takeoverable: true });
+  // Pid present, start known and matching: alive even with a stale lease.
+  assert.deepEqual(judge(pastTtl, undefined, { comparable: true, running: true, startKnown: true, sameStart: true }, now),
+    { liveness: "alive", takeoverable: false });
+  // Pid present but a DIFFERENT start (pid reuse): dead, even with a fresh lease.
+  assert.deepEqual(judge(fresh, undefined, { comparable: true, running: true, startKnown: true, sameStart: false }, now),
+    { liveness: "dead", takeoverable: true });
+  // Pid present, start unknown (non-Linux, or /proc unreadable): no proof either way, falls through to the lease.
+  assert.equal(judge(pastTtl, undefined, { comparable: true, running: true, startKnown: false, sameStart: false }, now).liveness, "unknown");
+  // Not comparable (a different host, or the same host but a different pid namespace): ignored, falls through to the lease.
+  assert.equal(judge(fresh, undefined, { comparable: false, running: true, startKnown: true, sameStart: true }, now).liveness, "alive");
+  // Legacy records carry no proc= at all: the lease alone decides.
+  assert.deepEqual(judge(justUnderLease, undefined, undefined, now), { liveness: "alive", takeoverable: false });
+  assert.deepEqual(judge(justOverLease, undefined, undefined, now), { liveness: "unknown", takeoverable: false }); // past the lease, not yet the TTL
+  assert.deepEqual(judge(pastTtl, undefined, undefined, now), { liveness: "unknown", takeoverable: true }); // past ORQ_CLAIM_TTL_H: takeoverable
+  assert.deepEqual(judge(future, undefined, undefined, now), { liveness: "unknown", takeoverable: false }); // clock skew: unknown, never alive
+  assert.deepEqual(judge(noAt, undefined, undefined, now), { liveness: "dead", takeoverable: true }); // unreadable at=: dead at once
+  // ORQ_CLAIM_TTL_H shorter than the 15-minute lease becomes the lease too (rule 5).
+  assert.deepEqual(judge(justOverLease, undefined, undefined, now, 0.1), { liveness: "unknown", takeoverable: true });
+});
+
+test("renewConductor: a renewal rewrites only this conductor's own registration, keeps every issue it holds owned past both the lease and ORQ_CLAIM_TTL_H, and changes nothing once an issue has been taken over (#122)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-lease-")), ws = join(root, "ws");
+  const { registerConductor, renewConductor, canTakeOver } = await import("./commands/claim.js");
+  const { registrationFile: regFileOf } = await import("./conductor-id.js");
+  const O = join(ws, ".orquestra");
+  mkdirSync(join(O, "X-1"), { recursive: true }); mkdirSync(join(O, "X-2"), { recursive: true });
+  const envA = { ORQ_CONDUCTOR_ID: "a" } as NodeJS.ProcessEnv;
+  assert.equal(registerConductor(ws, envA), true);
+  const regFile = join(O, ".conductors", regFileOf("a", "id"));
+  const old = `pane=a kind=id account=x at=${new Date(Date.now() - 2 * 3600_000).toISOString()}\n`;
+  writeFileSync(join(O, "X-1", "owner"), old); writeFileSync(join(O, "X-2", "owner"), old); writeFileSync(regFile, old);
+  const savedTtl = process.env.ORQ_CLAIM_TTL_H;
+  process.env.ORQ_CLAIM_TTL_H = "1"; // both issues' owner records, and the registration itself, are now 2h stale: 1h past the TTL
+  try {
+    assert.equal(canTakeOver(ws, old), true, "no renewal yet: takeoverable, even for a conductor that is in fact still active");
+    renewConductor(ws, envA);
+    assert.equal(canTakeOver(ws, old), false, "renewConductor refreshed the registration's at=, covering every issue sharing that pane");
+    assert.equal(canTakeOver(ws, readFileSync(join(O, "X-1", "owner"), "utf8")), false);
+    assert.equal(canTakeOver(ws, readFileSync(join(O, "X-2", "owner"), "utf8")), false);
+    // X-1 is taken over by "b" (a real takeover, not a renewal): its owner file now names a different conductor.
+    const bOwner = `pane=b kind=id account=y at=${new Date().toISOString()}\n`;
+    writeFileSync(join(O, "X-1", "owner"), bOwner);
+    renewConductor(ws, envA); // "a" (still unaware it lost X-1) renews again: touches only its own registration
+    assert.equal(readFileSync(join(O, "X-1", "owner"), "utf8"), bOwner, "a's renewal never rewrites an owner file");
+    assert.equal(canTakeOver(ws, bOwner), false, "b's claim of X-1 stands; a's renewal did not resurrect it");
+  } finally {
+    if (savedTtl === undefined) delete process.env.ORQ_CLAIM_TTL_H; else process.env.ORQ_CLAIM_TTL_H = savedTtl;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("claim: two conductors racing for a dead owner's issue — exactly one wins", async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws");
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), "pane=ghost kind=id account=x\n"); // no at=: dead at once
+  const as = (who: string) => new Promise<number>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: who } });
+    kid.on("close", (code) => (code === null ? rej(new Error("signalled")) : res(code)));
+  });
+  const [b, c] = await Promise.all([as("b"), as("c")]);
+  assert.deepEqual([b, c].sort(), [0, 1], "exactly one of the two racing claims wins");
+  const owner = /pane=(\S+)/.exec(readFileSync(join(ws, ".orquestra", "X-1", "owner"), "utf8"))?.[1];
+  assert.ok(owner === "b" || owner === "c");
+  assert.equal(b === 0 ? "b" : "c", owner);
+});
+
+test("lease: claim -l, board and gc agree about an owner that is unknown but not yet takeoverable, without herdr (#122)", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  // 20 minutes old: past the 15-minute lease (so not "alive"), but well under ORQ_CLAIM_TTL_H (so not yet takeoverable).
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), `pane=stale kind=id account=x at=${new Date(Date.now() - 20 * 60_000).toISOString()}\n`);
+  const list = run("claim", "-w", ws, "-l");
+  assert.match(list.stdout, /X-1 .*\(unknown\)/);
+  const board = JSON.parse(run("board", "--json", "-w", ws).stdout);
+  const stale = board.conductors.find((c: { id: string }) => c.id === "stale");
+  assert.ok(stale, "still listed: not yet takeoverable");
+  assert.equal(stale.unknown, true); assert.equal(stale.alive, false);
+  const gcRows = JSON.parse(run("gc", "-w", ws, "--json").stdout).archive as { issue: string; verdict: string; reason: string }[];
+  const row = gcRows.find((r) => r.issue === "X-1")!;
+  assert.equal(row.verdict, "KEEP"); assert.match(row.reason, /live owner/);
+  // A second conductor can't take over yet either, and sees why.
+  const claimed = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: "b" }, encoding: "utf8" });
+  assert.equal(claimed.status, 1); assert.match(claimed.stdout, /status unknown; refused until confirmed dead/);
+});
+
+test("conductor: a second launch under the same chosen ORQ_CONDUCTOR_ID is refused while the first is confirmed running, accepted once it's gone, and the same process reclaims its own issue across a /clear (#122)",
+  { skip: process.platform !== "linux" }, async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), hangs = join(root, "hangs.mjs"), exits = join(root, "exits.mjs");
+  writeFileSync(hangs, "setInterval(() => {}, 1000);"); // keeps the conductor process (and this check) alive until killed
+  writeFileSync(exits, "console.log(\"ok\");");
+  assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
+  let configN = 0;
+  const configFor = (fake: string) => { const f = join(root, `conductor${configN++}.json`);
+    writeFileSync(f, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } })); return f; };
+  const condEnv = { ...env, ORQ_CONFIG: configFor(hangs), ORQ_CONDUCTOR_ID: "fixed-one" };
+  const { registrationFile: regFileOf } = await import("./conductor-id.js");
+  const regFile = join(ws, ".orquestra", ".conductors", regFileOf("fixed-one", "id"));
+  const first = spawn(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws });
+  try {
+    for (let i = 0; !existsSync(regFile) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(regFile), "the first conductor registered before blocking on its agent");
+    const second = spawnSync(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws, encoding: "utf8" });
+    assert.equal(second.status, 2);
+    assert.match(second.stderr, /already held by/);
+  } finally {
+    const exited = new Promise((res) => first.on("close", res));
+    first.kill();
+    await exited;
+  }
+  // The holder is gone: a restart is accepted, not blocked by its now-dead registration.
+  const restarted = spawnSync(process.execPath, [CLI, "conductor"],
+    { env: { ...condEnv, ORQ_CONFIG: configFor(exits) }, cwd: ws, encoding: "utf8" });
+  assert.equal(restarted.status, 0, restarted.stderr);
+  // Same pid, new session id (a /clear): reclaims its own issue regardless of liveness, never refused.
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  const { formatProc } = await import("./lease.js");
+  const myProc = formatProc(process.pid)!;
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), `pane=claude-s1 kind=id account=x at=${new Date().toISOString()} proc=${myProc}\n`);
+  const reclaimed = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"],
+    { env: { ...env, CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: "s2" }, encoding: "utf8" });
+  assert.equal(reclaimed.status, 0, reclaimed.stderr);
+  assert.match(reclaimed.stdout, /reclaiming from claude-s1 \(same process, new session after \/clear\)/);
 });
 
 test("process: sizes, tree memory, and the watchdog kills a tree over the cap", async () => {
@@ -5373,8 +5515,9 @@ esac
   writeFileSync(join(bin, "herdr"), readFileSync(join(bin, "herdr"), "utf8").replace('"pane_id":"w1:p1"', '"pane_id":"p1"'), { mode: 0o755 });
   const fb = spawnSync(process.execPath, [CLI, "board", "--json", "-w", ws], { env: testEnv, encoding: "utf8" });
   assert.equal(JSON.parse(fb.stdout).conductors[0].name, "emp: orq-cms", fb.stderr);
-  // A dead herdr pane: the stored name, never a live lookup.
-  writeFileSync(join(bin, "herdr"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  // A dead herdr pane: the stored name, never a live lookup. herdr's own agent_not_found answer, not just any
+  // non-zero exit (#122: a generic failure is inconclusive and falls through to the lease instead).
+  writeFileSync(join(bin, "herdr"), '#!/bin/sh\necho \'{"error":{"code":"agent_not_found"}}\'\nexit 1\n', { mode: 0o755 });
   const d = spawnSync(process.execPath, [CLI, "board", "--json", "-w", ws], { env: testEnv, encoding: "utf8" });
   assert.equal(d.status, 0, d.stderr);
   assert.deepEqual(JSON.parse(d.stdout).conductors, []); // dead conductors are filtered out of the board entirely

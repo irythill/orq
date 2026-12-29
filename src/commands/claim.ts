@@ -1,18 +1,18 @@
 // orq claim — owner of each issue among conductors of the same workspace (port of herdr-claim).
 // .orquestra/<ID>/owner and .orquestra/.conductors/* hold one record each (format and identity: src/conductor-id.ts).
-// Another conductor is refused while the owner is alive; a dead owner is taken over automatically.
+// Another conductor is refused while the owner can't be taken over (src/lease.ts); a dead one is taken over at
+// once, an unknown one only after ORQ_CLAIM_TTL_H (default 24h) — earlier with -f.
 //   name: the herdr workspace's label (the sidebar name, e.g. "emp: orq-cms-dsgn"), else the ORQ_CONDUCTOR_ID the user
 //   chose. `--from <name>` finds a conductor's issues by any part of that name (or its id).
-//   alive: in herdr, `herdr agent get` answers; elsewhere, claimed or refreshed in the last ORQ_CLAIM_TTL_H hours
-//   (default 24).
 // Without an identity, everything that writes in the caller's name is refused (exit 2). An owner recorded as
-// <user>@<host> by an older orq is just another conductor: refused while alive, taken over with -f.
+// <user>@<host> by an older orq is just another conductor: refused while it can't be taken over, taken over with -f.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
-import { conductorMeta, conductorRecord, IDENTITY_HELP, registrationFile, resolveConductor } from "../conductor-id.js";
+import { conductorMeta, conductorRecord, IDENTITY_HELP, ownProc, registrationFile, resolveConductor } from "../conductor-id.js";
 import { execFile, spawnSync } from "../spawn.js";
 import { writeAtomic } from "../fsutil.js";
 import { ackIssue } from "../inbox.js";
+import { evaluate, procEvidence, sameProcess, ttlHours, type Judged } from "../lease.js";
 import { acquire, release } from "../lock.js";
 import { handoffFile } from "../notice.js";
 
@@ -91,19 +91,27 @@ export async function herdrNamesAsync(ids: string[]): Promise<Map<string, string
   return out;
 }
 
-/** A `herdr agent get` result → owner alive. A timeout (busy daemon, slow herdr) must not read as a dead owner:
- *  only a clean non-zero exit means "not found". */
-export function ownerAlive(r: { status: number | null; error?: NodeJS.ErrnoException }): boolean {
-  if (r.error?.code === "ETIMEDOUT") return true;
-  return r.status === 0;
+/** The registration of a conductor `pane`/`kind` holds in `ws`, if it has one. */
+function registrationOf(ws: string, pane: string, kind: string): string | undefined {
+  try { return readFileSync(join(ws, ".orquestra", ".conductors", registrationFile(pane, kind as "herdr" | "id")), "utf8").trim() || undefined; }
+  catch { return undefined; }
 }
 
-export function aliveOwner(text: string): boolean {
-  const id = field(text, "pane"), kind = field(text, "kind") || "herdr";
-  if (kind === "herdr") return ownerAlive(spawnSync("herdr", ["agent", "get", id], { stdio: "ignore", timeout: 15_000 }));
-  const ttl = Number(process.env.ORQ_CLAIM_TTL_H ?? 24) * 3600_000;
-  return Date.now() - Date.parse(field(text, "at")) < ttl;
+/** `cur`'s liveness verdict (src/lease.ts): whichever of the record itself and the conductor's registration in
+ *  `ws` is fresher decides (src/lease.ts's `pickRecord`) — one renewal of either covers every issue the conductor
+ *  holds. */
+export function judgeOwner(ws: string, cur: string): Judged {
+  const pane = field(cur, "pane"), kind = field(cur, "kind") || "herdr";
+  return evaluate(cur, pane ? registrationOf(ws, pane, kind) : undefined);
 }
+
+/** Strictly alive (confirmed, not merely "not yet known to be taken over") — for `orq handoff`, which must only
+ *  move a conductor it can confirm is still there. */
+export function aliveOwner(ws: string, cur: string): boolean { return judgeOwner(ws, cur).liveness === "alive"; }
+
+/** Can `cur`'s claim be taken over right now (dead, or unknown past ORQ_CLAIM_TTL_H)? What `claim`, `gc` and `ci`
+ *  actually need: "is this still someone's", not "is it confirmed alive". */
+export function canTakeOver(ws: string, cur: string): boolean { return judgeOwner(ws, cur).takeoverable; }
 
 /** The agent herdr detects in `pane`, or "". */
 const herdrAgent = (pane: string): string => String(herdrList(["agent", "get", pane])?.agent?.agent ?? "");
@@ -116,8 +124,52 @@ export function registerConductor(ws: string, env: NodeJS.ProcessEnv = process.e
   if (kind === "herdr") rmSync(handoffFile(me), { force: true }); // this pane is a live conductor again: drop a stale `orq handoff` redirect out of it
   const meta = conductorMeta(env, herdrAgent);
   writeAtomic(join(ws, ".orquestra", ".conductors", registrationFile(me, kind)),
-    conductorRecord(me, kind, launch?.session ? { ...meta, sid: launch.session } : meta, name || (kind === "herdr" ? me : "")));
+    conductorRecord(me, kind, launch?.session ? { ...meta, sid: launch.session } : meta, name || (kind === "herdr" ? me : ""), ownProc(env)));
   return true;
+}
+
+/** Registers this conductor in `ws` if it has no registration yet (rule: claiming registers you when you aren't),
+ *  without ever clearing a handoff redirect (only `orq conductor` and `claim --register` do that, via
+ *  `registerConductor`) — and does nothing at all when a redirect out of this conductor exists. */
+function ensureRegistered(ws: string, env: NodeJS.ProcessEnv): void {
+  const { me, name, kind } = conductorIdentity(env, false);
+  if (!me || (kind === "herdr" && existsSync(handoffFile(me)))) return;
+  const file = join(ws, ".orquestra", ".conductors", registrationFile(me, kind));
+  if (existsSync(file)) return;
+  writeAtomic(file, conductorRecord(me, kind, conductorMeta(env, herdrAgent), name || (kind === "herdr" ? me : ""), ownProc(env)));
+}
+
+const RENEW_MIN_MS = 60_000;
+
+/** Renewal: rewrites the conductor's OWN registration's `at` (and changed metadata) in `ws`, at most once a
+ *  minute. Never writes an owner file, never creates a registration (`ensureRegistered` does, on a claiming write),
+ *  never clears a handoff redirect, and does nothing at all when one exists — a worker in its own herdr pane never
+ *  becomes a conductor just by running orq. Best effort: a failed renewal never fails the caller's command. */
+export function renewConductor(ws: string | undefined, env: NodeJS.ProcessEnv = process.env): void {
+  if (!ws) return;
+  try {
+    const { me, kind } = conductorIdentity(env, false);
+    if (!me || (kind === "herdr" && existsSync(handoffFile(me)))) return;
+    const file = join(ws, ".orquestra", ".conductors", registrationFile(me, kind));
+    const cur = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    if (!cur) return;
+    const at = Date.parse(field(cur, "at"));
+    if (Number.isFinite(at) && Date.now() - at < RENEW_MIN_MS) return;
+    writeAtomic(file, conductorRecord(me, kind, conductorMeta(env, herdrAgent), nameOf(cur), ownProc(env)));
+  } catch { /* best effort */ }
+}
+
+/** Rule 9: refuses a second `orq conductor`/`orq up` under the same CHOSEN fixed id (outside herdr) while its
+ *  existing registration in `ws` belongs to a CONFIRMED-alive process of ours (comparable host, running pid,
+ *  matching start) — the registration text, for the caller's error message. A merely fresh lease with no such
+ *  proof never blocks a restart: only `procEvidence` counts here, never the lease fallback. */
+export function duplicateHolder(ws: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const { chosen, kind } = resolveConductor(env, false);
+  if (!chosen || kind !== "id") return undefined;
+  const reg = registrationOf(ws, chosen, "id");
+  if (!reg) return undefined;
+  const proc = procEvidence(reg);
+  return proc?.comparable && proc.running && proc.startKnown && proc.sameStart ? reg : undefined;
 }
 
 /** Manages issue ownership and serializes changes with the claims lock. */
@@ -140,11 +192,11 @@ export async function claim(argv: string[]): Promise<number> {
       const f = join(O, d, "owner");
       if (!existsSync(f)) continue;
       const t = readFileSync(f, "utf8").trim();
-      const alive = aliveOwner(t);
-      // The herdr workspace's current label while the pane is alive; the name stored at claim time otherwise
-      // (the user may have renamed the workspace since, or it may not be a herdr conductor at all).
-      const n = (alive && (field(t, "kind") || "herdr") === "herdr" ? names.get(field(t, "pane")) ?? "" : "") || nameOf(t);
-      console.log(`${d} ${n ? `"${n}" ` : ""}${t.replace(/ name=.*$/, "")} (${alive ? "alive" : "dead"})`
+      const { liveness } = judgeOwner(ws, t);
+      // The herdr workspace's current label while the pane is confirmed alive; the name stored at claim time
+      // otherwise (the user may have renamed the workspace since, it may be unknown, or not a herdr conductor at all).
+      const n = (liveness === "alive" && (field(t, "kind") || "herdr") === "herdr" ? names.get(field(t, "pane")) ?? "" : "") || nameOf(t);
+      console.log(`${d} ${n ? `"${n}" ` : ""}${t.replace(/ name=.*$/, "")} (${liveness})`
         + ` session=${sessionName(ws, n)}`);
     }
     return 0;
@@ -158,19 +210,21 @@ export async function claim(argv: string[]): Promise<number> {
   }
   if (mode === "register") { registerConductor(ws); return 0; }
   const { me, name: myName, kind } = anyOwner ? { me: "", name: "", kind: "id" as const } : conductorIdentity(process.env, !readOnly);
-  const ownerLine = () => conductorRecord(me, kind, conductorMeta(process.env, herdrAgent), myName);
+  if (me && !readOnly) renewConductor(ws, process.env); // a write: keep this conductor's own lease fresh too
+  const myProc = me ? ownProc(process.env) : undefined;
+  const ownerLine = () => conductorRecord(me, kind, conductorMeta(process.env, herdrAgent), myName, myProc);
   if (from !== undefined) {
     const q = from.toLowerCase();
     const liveNames = herdrNames(); // one herdr lookup for every issue being searched, not one per issue
     const hits = (existsSync(O) ? readdirSync(O).filter((x) => !x.startsWith(".")) : []).flatMap((d) => {
       const f = join(O, d, "owner");
       if (!existsSync(f)) return [];
-      const t = readFileSync(f, "utf8").trim(), pane = field(t, "pane"), alive = aliveOwner(t);
-      const live = alive && (field(t, "kind") || "herdr") === "herdr" ? liveNames.get(pane) ?? "" : "";
+      const t = readFileSync(f, "utf8").trim(), pane = field(t, "pane"), { liveness } = judgeOwner(ws, t);
+      const live = liveness === "alive" && (field(t, "kind") || "herdr") === "herdr" ? liveNames.get(pane) ?? "" : "";
       const stored = nameOf(t), name = live || stored;
       const names = [live, stored].filter(Boolean);
       return pane !== me && (names.some((n) => n.toLowerCase().includes(q)) || pane.toLowerCase().includes(q))
-        ? [{ id: d, f, pane, name, alive }] : [];
+        ? [{ id: d, f, pane, name, liveness }] : [];
     });
     if (!hits.length) { console.log(`no issue owned by a conductor matching "${from}"`); return 1; }
     const owners = [...new Set(hits.map((h) => h.pane))];
@@ -179,8 +233,9 @@ export async function claim(argv: string[]): Promise<number> {
       for (const o of owners) console.log(`  ${hits.find((h) => h.pane === o)!.name || o} (${o})`);
       return 3;
     }
-    for (const h of hits) console.log(`${h.id} "${h.name || h.pane}" (${h.alive ? "alive" : "dead"})`);
+    for (const h of hits) console.log(`${h.id} "${h.name || h.pane}" (${h.liveness})`);
     if (mode !== "force") return 0;
+    ensureRegistered(ws, process.env);
     await acquire("claims", process.pid, `claim --from ${from}`);
     try { for (const h of hits) { rmSync(join(O, h.id, "last-owner"), { force: true }); writeAtomic(h.f, ownerLine()); } } finally { release("claims", process.pid); }
     console.log(`taken over: ${hits.map((h) => h.id).join(" ")} (now ${myName || me})`);
@@ -204,12 +259,23 @@ export async function claim(argv: string[]): Promise<number> {
       console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {
-      if (aliveOwner(cur)) {
-        console.log(`${id} is owned by another conductor (${cur}). Do not run it; tell the user (-f only with their OK).`);
-        return 1;
+      // The same process as the recorded owner, under a different id (Claude's session id changes on /clear,
+      // its pid does not): this is really us, so take it over regardless of liveness.
+      if (sameProcess(cur, myProc)) {
+        console.log(`${id}: reclaiming from ${owner} (same process, new session after /clear)`);
+      } else {
+        const v = judgeOwner(ws, cur);
+        if (!v.takeoverable) {
+          const why = v.liveness === "unknown"
+            ? ` — status unknown; refused until confirmed dead, or taken over automatically after ORQ_CLAIM_TTL_H (${ttlHours()}h; -f takes over now)`
+            : "";
+          console.log(`${id} is owned by another conductor (${cur})${why}. Do not run it; tell the user (-f only with their OK).`);
+          return 1;
+        }
+        console.log(`previous owner (${owner}) is ${v.liveness}; taking over ${id}`);
       }
-      console.log(`previous owner (${owner}) is gone; taking over ${id}`);
     }
+    ensureRegistered(ws, process.env);
     rmSync(join(O, id, "last-owner"), { force: true });
     writeAtomic(F, ownerLine());
     console.log(cur && owner === me && mode === "claim" ? `${id} is already yours` : `${id} is yours (${me})`);

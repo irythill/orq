@@ -191,15 +191,31 @@ export ORQ_CONDUCTOR_ID=api-team            # bash, zsh
 ```powershell
 $env:ORQ_CONDUCTOR_ID = "api-team"          # PowerShell
 ```
-A fixed name also keeps your claims across restarts. An allocated id ends with its session: a new `orq conductor` (even
-`-r`) is another conductor and takes the old claims with `orq claim -f <ID>`.
+A fixed name also keeps your claims across restarts — but `orq conductor` and `orq up` refuse a second launch under the
+same one while the first is confirmed still running (exit 2, naming the holder): set another `ORQ_CONDUCTOR_ID`, or close
+it first. A crashed or finished one never blocks a restart. An allocated id ends with its session: a new `orq conductor`
+(even `-r`) is another conductor and takes the old claims with `orq claim -f <ID>`.
 
-**Coming from an older orq:** claims made outside herdr without `ORQ_CONDUCTOR_ID` are owned by `<user>@<host>`, which
-no session is any more. While alive (24 h) they are refused like anyone else's; `orq claim -f <ID>` takes one over, with
-its pending events. Events of issues nobody claims stay listed in `orq inbox --any`.
+**Liveness and takeover.** Every claim and conductor record is judged `alive`, `unknown` or `dead`. A live herdr agent, or
+(outside herdr) a recorded process confirmed still running, is `alive`; an agent herdr confirms is gone, or a recorded
+process confirmed gone (or reused by something else), is `dead` at once — the next claim takes it over immediately, and
+exactly one of two racing claims wins. With neither kind of proof, a renewed-in-the-last-15-minutes
+record is `alive`, an older one is `unknown`: refused like `alive` (someone has to say the owner is really gone), but
+taken over automatically once `ORQ_CLAIM_TTL_H` (default 24, hours) has passed — sooner with `orq claim -f <ID>`. An
+active conductor renews its own record (at most once a minute) as it works — `orq conductor`'s own timer, and every
+`claim`, `agent`, `verify`, `baseline`, `issue`, `wait` and `inbox` call — so it stays owner past both the 15-minute
+lease and `ORQ_CLAIM_TTL_H` for as long as it keeps running: one renewal covers every issue it holds. `orq claim -l`,
+`--from`, the board, `orq gc` and `orq ci` all use this one rule and agree, with or without herdr.
+
+**Coming from an older orq:** claims made outside herdr without `ORQ_CONDUCTOR_ID` are owned by `<user>@<host>`, which no
+session is any more — judged exactly like any other record (so typically `unknown`, not `dead`, until `ORQ_CLAIM_TTL_H`
+passes); `orq claim -f <ID>` takes one over right away, with its pending events. Events of issues nobody claims stay
+listed in `orq inbox --any`.
 
 `.orquestra/<ID>/owner`, and `.orquestra/.conductors/` for each conductor opened, hold one line:
-`pane=<id> kind=<herdr|id> account=<account> at=<time> agent=<agent> sid=<harness session> transport=<herdr:pane|tmux:pane|plain> name=<name>`.
+`pane=<id> kind=<herdr|id> account=<account> at=<time> agent=<agent> sid=<harness session> transport=<herdr:pane|tmux:pane|plain> [proc=<pid>:<start>@<host>] name=<name>`.
+`proc` identifies the conductor's own process (Claude's pid, or outside herdr the `orq conductor` command waiting on a
+non-Claude agent) when that could be told; it is how a `dead` or `alive` verdict is ever confirmed outside herdr.
 What cannot be told is `unknown`; `account` is only read from Claude's config for a Claude conductor.
 
 Variants:
