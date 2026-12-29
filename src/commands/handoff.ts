@@ -155,16 +155,23 @@ async function move(ws: string, c: ReturnType<typeof owners>[number], to: string
   }
   const record = () => conductorRecord(pane, "herdr", { agent: "claude", account: basename(dir), sid: UNKNOWN, transport: `herdr:${pane}` }, label);
   await acquire("claims", process.pid, `handoff ${c.pane}`);
+  const moved: string[] = [];
   try {
-    for (const id of c.issues) writeAtomic(join(ws, ".orquestra", id, "owner"), record());
+    // c.issues was listed well before this (the new pane's creation, its idle wait, the old pane's screen read):
+    // one may have changed hands since. Re-read each one under the lock and move only those still owned by c.pane.
+    for (const id of c.issues) {
+      const f = join(ws, ".orquestra", id, "owner"), cur = existsSync(f) ? readFileSync(f, "utf8").trim() : "";
+      if (field(cur, "pane") !== c.pane) continue;
+      writeAtomic(f, record()); moved.push(id);
+    }
     writeAtomic(handoffFile(c.pane), pane);
     rmSync(handoffFile(pane), { force: true }); // the new pane is live: a leftover redirect out of it would make a cycle
     const regs = join(ws, ".orquestra", ".conductors"); mkdirSync(regs, { recursive: true });
     writeAtomic(join(regs, registrationFile(pane, "herdr")), record());
     rmSync(join(regs, registrationFile(c.pane, "herdr")), { force: true });
   } finally { release("claims", process.pid); }
-  const ids = c.issues.join(" ");
-  const fullPrompt = handoffPrompt(c.issues, existsSync(contextPath) ? contextPath : undefined);
+  const ids = moved.join(" ");
+  const fullPrompt = handoffPrompt(moved, existsSync(contextPath) ? contextPath : undefined);
   let prompted = false;
   for (let i = 0; i < 3 && !prompted; i++) {
     prompted = herdr("agent", "prompt", pane, fullPrompt) !== undefined;

@@ -16,7 +16,7 @@ import { getPath, loadConfig, type Obj } from "../config.js";
 import { acquire, release } from "../lock.js";
 import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
-import { conductorIdentity, duplicateHolder, nameOf, registerConductor, renewConductor, sessionName } from "./claim.js";
+import { conductorIdentity, duplicateHolder, nameOf, registerConductor, renewRegistrationAt, sessionName } from "./claim.js";
 import { instructions } from "./instructions.js";
 
 const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
@@ -186,16 +186,21 @@ export async function conductor(argv: string[]): Promise<number> {
   process.chdir(ws);
   // Rule 9: a second launch under the same CHOSEN fixed id (outside herdr) is refused while a confirmed-alive
   // process already holds it — checked and (the agent's session exists only once it starts, except a resumed
-  // one) registered under the claims lock, which is released before the agent itself starts.
+  // one) registered under the claims lock, which is released before the agent itself starts. The id/kind are
+  // resolved here too, before the agent runs: once it does, it binds the launch (conductor-id.ts's `holdsLaunch`),
+  // so re-resolving later from this same `env` (the agent's own wrapper, not the agent) would see no identity at
+  // all — the periodic renewal below uses what's resolved right here instead.
   await acquire("claims", process.pid, "conductor");
+  let identity: { me: string; kind: "herdr" | "id" };
   try {
     const dup = duplicateHolder(ws, env);
     if (dup) {
       console.error(`orq conductor: ORQ_CONDUCTOR_ID ${env.ORQ_CONDUCTOR_ID} is already held by ${nameOf(dup) || field(dup, "pane")}; set another ORQ_CONDUCTOR_ID.`);
       return 2;
     }
+    identity = conductorIdentity(env, false);
     try { registerConductor(ws, env, { session: a.resume }); } catch { /* best effort */ }
   } finally { release("claims", process.pid); }
-  setInterval(() => renewConductor(ws, env), RENEW_INTERVAL_MS).unref();
+  if (identity.me) setInterval(() => renewRegistrationAt(ws, identity.me, identity.kind), RENEW_INTERVAL_MS).unref();
   return runCapped(command.argv[0], command.argv.slice(1), { mode: "off", env, cwd: ws, quote: true, tty: true });
 }

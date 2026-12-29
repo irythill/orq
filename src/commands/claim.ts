@@ -22,11 +22,13 @@ orq claim [-w <workspace>] --from <name> [-f]   a conductor's issues by its name
 
 /** Who is running this conductor: `me` identifies it (see src/conductor-id.ts), "" when nothing does — callers must
  *  handle that, never replace it with a shared id. `name` is what the user calls it (the herdr workspace label while
- *  the pane is alive, else the ORQ_CONDUCTOR_ID they chose, else ""). Used for claim ownership, to address inbox events
- *  and as the author of `orq issue` log entries. `bind`: see resolveConductor. */
-export function conductorIdentity(env: NodeJS.ProcessEnv = process.env, bind = true): { me: string; name: string; kind: "herdr" | "id" } {
+ *  the pane is alive, else the ORQ_CONDUCTOR_ID they chose, else ""). `chosen`: see resolveConductor — "" for a
+ *  session identified only by its harness's own session id (never set or allocated by the user or by `orq
+ *  conductor`). Used for claim ownership, to address inbox events and as the author of `orq issue` log entries.
+ *  `bind`: see resolveConductor. */
+export function conductorIdentity(env: NodeJS.ProcessEnv = process.env, bind = true): { me: string; name: string; kind: "herdr" | "id"; chosen: string } {
   const { id, kind, chosen } = resolveConductor(env, bind);
-  return { me: id, name: (kind === "herdr" ? herdrName(id) : "") || chosen, kind };
+  return { me: id, name: (kind === "herdr" ? herdrName(id) : "") || chosen, kind, chosen };
 }
 
 /** The Claude session name of a conductor of `ws` (what ListAgents shows): conductor-<workspace folder>, plus
@@ -116,6 +118,15 @@ export function canTakeOver(ws: string, cur: string): boolean { return judgeOwne
 /** The agent herdr detects in `pane`, or "". */
 const herdrAgent = (pane: string): string => String(herdrList(["agent", "get", pane])?.agent?.agent ?? "");
 
+/** Whether `pane` is a Claude session identified purely by its own harness session id — `claude-<sid>`, matching
+ *  `agent` and `sid`, never a chosen or orq-allocated one. The structural half of the `/clear` reclaim proof in
+ *  `claim()`: `sameProcess` (the same real pid) alone isn't enough, since CLAUDE_PID is inherited by anything a
+ *  Claude session's shell opens (a nested Codex, or an agent given its own ORQ_CONDUCTOR_ID) — this rules those
+ *  out even if a pid happened to be (mis)trusted as Claude's own. */
+function claudeSessionId(pane: string, agent: string, sid: string): boolean {
+  return agent === "claude" && !!sid && pane === `claude-${sid}`;
+}
+
 /** Records the conductor described by `env` in .orquestra/.conductors, on any backend. False without an identity.
  *  `launch`: called by `orq conductor` for an agent not started yet; `session` is the one it resumes, if any. */
 export function registerConductor(ws: string, env: NodeJS.ProcessEnv = process.env, launch?: { session: string }): boolean {
@@ -141,14 +152,36 @@ function ensureRegistered(ws: string, env: NodeJS.ProcessEnv): void {
 
 const RENEW_MIN_MS = 60_000;
 
+/** The throttled part of a renewal: rewrites `at=` alone in an EXISTING registration `id`/`kind` in `ws`, at most
+ *  once a minute; a no-op when there's no such registration (never creates one — `ensureRegistered` does, on a
+ *  claiming write), a redirect out of it exists, or `id` is empty. Keeps every other field verbatim: a caller that
+ *  only has the id/kind resolved ahead of time (src/commands/conductor.ts's timer, after the agent it started has
+ *  bound the launch and so can no longer be re-resolved from the wrapper's own env — see `renewConductor`) has no
+ *  trustworthy fresh metadata to rewrite anyway. Best effort: a failed renewal never fails the caller's command. */
+export function renewRegistrationAt(ws: string, id: string, kind: "herdr" | "id"): void {
+  if (!id) return;
+  try {
+    if (kind === "herdr" && existsSync(handoffFile(id))) return;
+    const file = join(ws, ".orquestra", ".conductors", registrationFile(id, kind));
+    const cur = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    if (!cur) return;
+    const at = Date.parse(field(cur, "at"));
+    if (Number.isFinite(at) && Date.now() - at < RENEW_MIN_MS) return;
+    writeAtomic(file, `${cur.replace(/ at=\S+/, ` at=${new Date().toISOString()}`)}\n`);
+  } catch { /* best effort */ }
+}
+
 /** Renewal: rewrites the conductor's OWN registration's `at` (and changed metadata) in `ws`, at most once a
  *  minute. Never writes an owner file, never creates a registration (`ensureRegistered` does, on a claiming write),
  *  never clears a handoff redirect, and does nothing at all when one exists — a worker in its own herdr pane never
- *  becomes a conductor just by running orq. Best effort: a failed renewal never fails the caller's command. */
+ *  becomes a conductor just by running orq. The id/kind are resolved without herdr, and the once-a-minute check
+ *  happens before anything that could spawn a process (conductorMeta's herdr lookup for an unknown herdr agent):
+ *  a throttled-out tick (most of them, on a 5-minute conductor timer or a tight `wait`/`inbox --wait` loop) must
+ *  cost nothing. Best effort: a failed renewal never fails the caller's command. */
 export function renewConductor(ws: string | undefined, env: NodeJS.ProcessEnv = process.env): void {
   if (!ws) return;
   try {
-    const { me, kind } = conductorIdentity(env, false);
+    const { id: me, kind } = resolveConductor(env, false);
     if (!me || (kind === "herdr" && existsSync(handoffFile(me)))) return;
     const file = join(ws, ".orquestra", ".conductors", registrationFile(me, kind));
     const cur = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
@@ -160,16 +193,20 @@ export function renewConductor(ws: string | undefined, env: NodeJS.ProcessEnv = 
 }
 
 /** Rule 9: refuses a second `orq conductor`/`orq up` under the same CHOSEN fixed id (outside herdr) while its
- *  existing registration in `ws` belongs to a CONFIRMED-alive process of ours (comparable host, running pid,
- *  matching start) — the registration text, for the caller's error message. A merely fresh lease with no such
- *  proof never blocks a restart: only `procEvidence` counts here, never the lease fallback. */
+ *  existing registration in `ws` is judged alive (src/lease.ts) AND its `proc` is comparable, with a running pid
+ *  whose start — when it can be told at all — doesn't differ: on macOS/Windows (no known start) a running,
+ *  comparable pid is enough, so this refuses there too, not only on Linux; it still never refuses on a merely
+ *  fresh lease with no process evidence to go with it. Looked up by the RESOLVED id (`id`, normalized), not the
+ *  raw `chosen` value the user typed — they can differ (e.g. internal whitespace), and the registration is always
+ *  filed under the former. Returns the registration text, for the caller's error message. */
 export function duplicateHolder(ws: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const { chosen, kind } = resolveConductor(env, false);
+  const { id, chosen, kind } = resolveConductor(env, false);
   if (!chosen || kind !== "id") return undefined;
-  const reg = registrationOf(ws, chosen, "id");
+  const reg = registrationOf(ws, id, "id");
   if (!reg) return undefined;
   const proc = procEvidence(reg);
-  return proc?.comparable && proc.running && proc.startKnown && proc.sameStart ? reg : undefined;
+  const aliveProof = !!proc?.comparable && proc.running && !(proc.startKnown && !proc.sameStart);
+  return aliveProof && evaluate(reg, undefined).liveness === "alive" ? reg : undefined;
 }
 
 /** Manages issue ownership and serializes changes with the claims lock. */
@@ -209,7 +246,7 @@ export async function claim(argv: string[]): Promise<number> {
     return 2;
   }
   if (mode === "register") { registerConductor(ws); return 0; }
-  const { me, name: myName, kind } = anyOwner ? { me: "", name: "", kind: "id" as const } : conductorIdentity(process.env, !readOnly);
+  const { me, name: myName, kind, chosen: myChosen } = anyOwner ? { me: "", name: "", kind: "id" as const, chosen: "" } : conductorIdentity(process.env, !readOnly);
   if (me && !readOnly) renewConductor(ws, process.env); // a write: keep this conductor's own lease fresh too
   const myProc = me ? ownProc(process.env) : undefined;
   const ownerLine = () => conductorRecord(me, kind, conductorMeta(process.env, herdrAgent), myName, myProc);
@@ -235,10 +272,24 @@ export async function claim(argv: string[]): Promise<number> {
     }
     for (const h of hits) console.log(`${h.id} "${h.name || h.pane}" (${h.liveness})`);
     if (mode !== "force") return 0;
-    ensureRegistered(ws, process.env);
+    // `hits` was listed before the lock: an issue may have changed hands since. Re-read each one under the lock
+    // and take only those still owned by the matched conductor (`h.pane`); one that changed hands (taken over, or
+    // released) in between is left alone and reported, never taken from whoever actually holds it now.
+    const taken: string[] = [], skipped: string[] = [];
     await acquire("claims", process.pid, `claim --from ${from}`);
-    try { for (const h of hits) { rmSync(join(O, h.id, "last-owner"), { force: true }); writeAtomic(h.f, ownerLine()); } } finally { release("claims", process.pid); }
-    console.log(`taken over: ${hits.map((h) => h.id).join(" ")} (now ${myName || me})`);
+    try {
+      ensureRegistered(ws, process.env);
+      for (const h of hits) {
+        const nowCur = existsSync(h.f) ? readFileSync(h.f, "utf8").trim() : "";
+        if (field(nowCur, "pane") !== h.pane) { skipped.push(h.id); continue; }
+        rmSync(join(O, h.id, "last-owner"), { force: true });
+        writeAtomic(h.f, ownerLine());
+        taken.push(h.id);
+      }
+    } finally { release("claims", process.pid); }
+    if (skipped.length) console.log(`skipped (changed hands since listed): ${skipped.join(" ")}`);
+    if (!taken.length) return 1;
+    console.log(`taken over: ${taken.join(" ")} (now ${myName || me})`);
     return 0;
   }
   if (!id) return 2;
@@ -259,9 +310,14 @@ export async function claim(argv: string[]): Promise<number> {
       console.log(`${id} released`); return 0;
     }
     if (cur && mode === "claim" && owner !== me) {
-      // The same process as the recorded owner, under a different id (Claude's session id changes on /clear,
-      // its pid does not): this is really us, so take it over regardless of liveness.
-      if (sameProcess(cur, myProc)) {
+      // The same process as the recorded owner, under a different id (Claude's session id changes on /clear, its
+      // pid does not): this is really us, so take it over regardless of liveness. Both ids must be Claude's own
+      // harness-session ones (never chosen or allocated) on top of the pid match: CLAUDE_PID is inherited by
+      // anything a Claude session's shell opens, so the pid alone could otherwise mistake a nested session for it.
+      const sameClaudeSession = kind === "id" && !myChosen
+        && claudeSessionId(me, "claude", conductorMeta(process.env, herdrAgent).sid)
+        && claudeSessionId(owner, field(cur, "agent"), field(cur, "sid"));
+      if (sameProcess(cur, myProc) && sameClaudeSession) {
         console.log(`${id}: reclaiming from ${owner} (same process, new session after /clear)`);
       } else {
         const v = judgeOwner(ws, cur);

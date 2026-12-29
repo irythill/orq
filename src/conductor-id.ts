@@ -14,7 +14,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createExclusive } from "./fsutil.js";
-import { formatProc } from "./lease.js";
+import { formatProc, procEvidence } from "./lease.js";
 import { stateDir } from "./paths.js";
 
 type Env = NodeJS.ProcessEnv;
@@ -40,10 +40,13 @@ const HARNESS_VARS = [...new Set(Object.values(HARNESSES).flatMap((h) => h.holde
  *  ORQ_CONDUCTOR_ID, so the id alone doesn't prove who is asking. See `holdsLaunch`. */
 const LAUNCH = "ORQ_CONDUCTOR_LAUNCH";
 
-/** `orq conductor`'s own pid, set for the agent it starts (src/commands/conductor.ts): a non-Claude agent has no
- *  session env var of its own that names its process, so `ownProc` falls back to the pid of the orq conductor
- *  command that is blocked waiting on it — alive exactly as long as that agent runs. Claude sets CLAUDE_PID itself,
- *  which `ownProc` prefers. */
+/** `orq conductor`'s own process identity (src/lease.ts's `proc=` format: `<pid>:<start>@<host>`), set for the agent
+ *  it starts (src/commands/conductor.ts): a non-Claude agent has no session env var of its own that names its
+ *  process, so `ownProc` falls back to this one — alive exactly as long as the orq conductor command blocked
+ *  waiting on that agent runs. Claude sets CLAUDE_PID itself, which `ownProc` prefers when the resolved agent is
+ *  actually Claude. Computed once, by `orq conductor`, on ITS OWN host/pid namespace — a sandboxed descendant (a
+ *  nested Codex, a container) may not be able to compare it against anything local, so it is carried verbatim
+ *  rather than reinterpreted against whatever pid namespace happens to be running the command that reads it. */
 const PROC = "ORQ_CONDUCTOR_PROC";
 
 export interface ConductorId {
@@ -126,10 +129,12 @@ export function conductorEnv(env: Env): Env {
   return out;
 }
 
-/** Sets ORQ_CONDUCTOR_PROC to this process's own pid: called once by `orq conductor` (this command's own process)
- *  right before it starts the agent, on the env `conductorEnv` just built for that launch. */
+/** Sets ORQ_CONDUCTOR_PROC to this process's own proc= value: called once by `orq conductor` (this command's own
+ *  process) right before it starts the agent, on the env `conductorEnv` just built for that launch. Left out when
+ *  this process's own liveness can't even be told about itself (shouldn't happen). */
 export function withOwnProc(env: Env): Env {
-  return { ...env, [PROC]: String(process.pid) };
+  const proc = formatProc(process.pid);
+  return proc ? { ...env, [PROC]: proc } : { ...env };
 }
 
 /** The environment for what a conductor's run starts (an agent, a test suite), without anything that resolves to the
@@ -157,15 +162,32 @@ export function conductorMeta(env: Env = process.env, paneAgent: (pane: string) 
   };
 }
 
+/** `value` (an ORQ_CONDUCTOR_PROC carried verbatim from `orq conductor`), unless it can be proven stale from here:
+ *  comparable to our own host/pid namespace AND (the pid is gone, or running with a different start). Otherwise
+ *  — including when it can't be compared at all, e.g. a sandboxed descendant in another pid namespace — it is
+ *  trusted as written, since `orq conductor` computed it correctly against its own, real vantage point. */
+function verbatimProc(value: string): string | undefined {
+  const ev = procEvidence(`proc=${value}`);
+  if (!ev) return undefined; // malformed
+  return ev.comparable && (!ev.running || (ev.startKnown && !ev.sameStart)) ? undefined : value;
+}
+
 /** This session's own process identity (src/lease.ts's `proc=` format), for a record it is about to write — never
- *  someone else's: Claude's own CLAUDE_PID when the agent is Claude, else ORQ_CONDUCTOR_PROC (the `orq conductor`
- *  command blocked waiting on this agent), and only when this session actually holds the launch (`ownsLaunch`) —
- *  a nested session must never borrow the outer conductor's process identity. Undefined when neither applies, or
- *  the referenced process is already gone. */
+ *  someone else's. Both paths require this session to actually hold the launch (`ownsLaunch`) — a nested session,
+ *  or one given its own ORQ_CONDUCTOR_ID inside a launch it doesn't hold, must never borrow the outer conductor's
+ *  process identity, whatever its own metadata otherwise self-reports (`conductorMeta`'s `agent`, used only for
+ *  display, is allowed to still say "claude" there). Claude's own CLAUDE_PID, but ONLY when the session's resolved
+ *  agent is ALSO actually Claude (CLAUDE_PID is set for, and inherited by, any process a Claude session's shell
+ *  opens, including a nested Codex); else ORQ_CONDUCTOR_PROC (the `orq conductor` command blocked waiting on this
+ *  agent, verbatim — see `verbatimProc`). Undefined when neither applies. */
 export function ownProc(env: Env): string | undefined {
-  const pid = env.CLAUDE_PID ? Number(env.CLAUDE_PID)
-    : ownsLaunch(env, false) && env.ORQ_CONDUCTOR_PROC ? Number(env.ORQ_CONDUCTOR_PROC) : NaN;
-  return Number.isFinite(pid) && pid > 0 ? formatProc(pid) : undefined;
+  const own = ownsLaunch(env, false);
+  if (!own) return undefined;
+  if (sessionIn(env, own).agent === "claude" && env.CLAUDE_PID) {
+    const pid = Number(env.CLAUDE_PID);
+    return Number.isFinite(pid) && pid > 0 ? formatProc(pid) : undefined;
+  }
+  return env.ORQ_CONDUCTOR_PROC ? verbatimProc(env.ORQ_CONDUCTOR_PROC) : undefined;
 }
 
 /** The line stored in an owner or registration file. `proc`: see `ownProc`; left out when undefined (unknown, or
