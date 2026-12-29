@@ -39,6 +39,44 @@ import { recordDepsLock } from "./deps-check.js";
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
+/** Programs with the developer's login, network or terminal behind them. A test that needs one puts its own fake first on PATH. */
+const REAL_CLIS = [...new Set([...Object.values(BUILTIN_AGENTS).map((d) => d.run.trim().split(/\s+/)[0]), "agy", "gh", "herdr"])];
+const SUITE_DIR = mkdtempSync(join(tmpdir(), "orq-test-suite-")), STUB_BIN = join(SUITE_DIR, "bin");
+
+/** Hides the real CLIs, logins and workspace from the whole suite: `sandbox()` copies this environment, and tests that
+ *  call orq's functions directly run in it. SUITE_DIR is never removed: a detached `orq notice --send` outlives the
+ *  suite, and without the stubs it would reach the real herdr. */
+function isolateSuite(): void {
+  const win = process.platform === "win32", cwd = join(SUITE_DIR, "cwd");
+  mkdirSync(STUB_BIN); mkdirSync(cwd);
+  for (const name of REAL_CLIS) {
+    if (win) writeFileSync(join(STUB_BIN, `${name}.cmd`), "@exit /b 1\r\n");
+    else writeFileSync(join(STUB_BIN, name), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  }
+  // Without a shell, Windows skips a .cmd stub and goes on to a real .exe: those folders leave PATH.
+  const rest = (process.env.PATH ?? "").split(delimiter).filter((d) => !win || !REAL_CLIS.some((n) => existsSync(join(d, `${n}.exe`))));
+  process.env.PATH = [STUB_BIN, ...rest].join(delimiter);
+  process.env.ORQ_KEYRING = "off";
+  for (const k of ["CODEX_HOME", "MINIMAX_API_KEY", "XDG_DATA_HOME", "GH_TOKEN", "GITHUB_TOKEN"]) delete process.env[k];
+  process.chdir(cwd); // the checkout may sit inside a real workspace
+}
+isolateSuite();
+
+test("suite isolation: no real agent CLI, gh or herdr is reachable from the tests or from sandbox()", () => {
+  const { env } = sandbox(), win = process.platform === "win32";
+  assert.ok(["claude", "codex", "agy", "copilot", "opencode"].every((n) => REAL_CLIS.includes(n)), REAL_CLIS.join(" "));
+  // On Windows the variable may be spelled "Path", and only process.env itself ignores the case.
+  const copied = Object.entries(env as NodeJS.ProcessEnv).filter(([k]) => k.toUpperCase() === "PATH").map(([, v]) => v);
+  assert.equal(copied.length, 1);
+  for (const path of [process.env.PATH, ...copied]) for (const name of REAL_CLIS) {
+    const dirs = (path ?? "").split(delimiter), found = (file: string) => dirs.find((d) => d && existsSync(join(d, file)));
+    assert.equal(found(win ? `${name}.cmd` : name), STUB_BIN, name);
+    if (win) assert.equal(found(`${name}.exe`), undefined, name);
+  }
+  const r = spawnSync("agy", ["-p", "/quota"], { env, encoding: "utf8" });
+  assert.ok(win ? r.error : r.status === 1, "agy must be the stub");
+});
+
 test("agent display names fall back to IDs and remain separate from IDs", () => {
   assert.equal(agentDisplayName({}, "codex"), "codex");
   assert.equal(agentDisplayName({ agents: { codex: { display_name: "  Builder  " } } }, "codex"), "Builder");
@@ -3817,7 +3855,7 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.deepEqual(errs, process.platform === "linux" ? ["E2BIG", "ENOENT"] : process.platform === "win32" ? [] : ["ENOENT"]);
   assert.match(argvTooBig(["codex", huge], "linux")!, /128 KB/);
   assert.equal(argvTooBig(["codex", "x".repeat(100 * 1024)], "linux"), undefined);
-  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32")!, /32 KB/);
+  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
