@@ -65,7 +65,10 @@ isolateSuite();
 test("suite isolation: no real agent CLI, gh or herdr is reachable from the tests or from sandbox()", () => {
   const { env } = sandbox(), win = process.platform === "win32";
   assert.ok(["claude", "codex", "agy", "copilot", "opencode"].every((n) => REAL_CLIS.includes(n)), REAL_CLIS.join(" "));
-  for (const path of [process.env.PATH, (env as NodeJS.ProcessEnv).PATH]) for (const name of REAL_CLIS) {
+  // On Windows the variable may be spelled "Path", and only process.env itself ignores the case.
+  const copied = Object.entries(env as NodeJS.ProcessEnv).filter(([k]) => k.toUpperCase() === "PATH").map(([, v]) => v);
+  assert.equal(copied.length, 1);
+  for (const path of [process.env.PATH, ...copied]) for (const name of REAL_CLIS) {
     const dirs = (path ?? "").split(delimiter), found = (file: string) => dirs.find((d) => d && existsSync(join(d, file)));
     assert.equal(found(win ? `${name}.cmd` : name), STUB_BIN, name);
     if (win) assert.equal(found(`${name}.exe`), undefined, name);
@@ -3852,7 +3855,7 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.deepEqual(errs, process.platform === "linux" ? ["E2BIG", "ENOENT"] : process.platform === "win32" ? [] : ["ENOENT"]);
   assert.match(argvTooBig(["codex", huge], "linux")!, /128 KB/);
   assert.equal(argvTooBig(["codex", "x".repeat(100 * 1024)], "linux"), undefined);
-  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32")!, /32 KB/);
+  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
