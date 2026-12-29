@@ -4,10 +4,10 @@
  * delivery means the issue's first review of the same repo said APPROVED. A fix round (-R) reuses
  * the implementation prefix, so the "impl" row reflects only the last round under that prefix.
  */
-import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
+import { spawnSync } from "./spawn.js";
 import { agentDisplayName, argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";

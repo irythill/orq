@@ -31,7 +31,7 @@ foreground-loop or manual, from [Conductor continuation](conductor-continuation.
 - native skill install state per configured harness (`ok` / `stale` / `missing` / generic fallback for a harness with
   no documented skill folder);
 - the continuation strategy and its `orq wait` instructions;
-- the identity/event transport (herdr, tmux or plain background, plus `HERDR_PANE_ID`/`TMUX`/`ORQ_CONDUCTOR_ID`);
+- the identity/event transport (herdr, tmux or plain background, plus `HERDR_PANE_ID`/`TMUX`/`ORQ_CONDUCTOR_ID` and the resulting conductor id);
 - any unsupported capability, each with a concrete remediation (a config override to try once verified in that
   harness, or installing herdr/tmux).
 

@@ -5,6 +5,49 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.39.0] — 2026-12-29
+
+### Added
+- `orq board`'s idle detection works on macOS and Windows too (CPU reading, not only Linux's `/proc`); where CPU
+  can't be read for a running agent (e.g. a protected process on Windows) the row shows a muted "idle n/a" instead
+  of a wrong idle/not-idle guess, exposed as `idleUnknown` in `--json`. The agent runner now keeps its own CPU
+  baseline from the moment it spawns the agent, so a board that wasn't running yet still reports idle correctly on
+  its first run — whether the agent has been idle since launch, or went idle after working for a while. (#46)
+
+### Changed
+- Outside herdr, a conductor is no longer identified as `<user>@<host>`, which every conductor of a machine shared: a
+  second one was told "already yours" for the first one's issue. The id is now the herdr pane, else `ORQ_CONDUCTOR_ID`,
+  else one `orq conductor` allocates per launch, else the harness's own session (Claude Code, Codex, OpenCode, Antigravity). With none of them,
+  `orq claim` refuses every write (exit 2) and says how to get one, and `orq inbox` lists nothing but `--any`.
+  **Migration:** a claim held by `<user>@<host>` counts as another conductor's; take it with `orq claim -f <ID>`, which
+  also brings its pending inbox events. An agent opened inside a conductor's session doesn't share its id. See [Daily use](docs/daily-use.md#conductor-identity). (#122)
+- Claim records gain `agent=`, `sid=` (harness session) and `transport=`; `account=` no longer carries the agent, and
+  is `unknown` instead of a Claude folder when the conductor is not known to be Claude. Older records stay readable. (#122)
+- `orq conductor` and `orq claim --register` register the conductor in `.orquestra/.conductors` on every terminal, not
+  only in herdr. (#122)
+- Agents and test suites started by orq no longer inherit the conductor's identity (`ORQ_CONDUCTOR_*`, its harness session,
+  its herdr pane), so they can't claim, release or read events as the conductor; their own events still go to it. `orq up`
+  sets `ORQ_CONDUCTOR_ID` for the conductor's window only, not for the whole tmux session. (#122)
+
+### Fixed
+- `npm test` no longer starts the developer's own `agy`, `gh`, `herdr` or any other agent CLI, nor reads their keyring or
+  workspace: it could ask for an Antigravity login, call the network and show "CI failed" notifications. (#421)
+- `orq board`'s CPU-idle baselines (`<state>/board/cpu.json`) could be deleted for agents that were still running,
+  whenever a process table read failed or a board call was scoped to a subset of workspaces; pruning now only
+  drops a unit once its run has actually ended or its state file is gone. A small drop in an agent's CPU reading
+  (a short-lived subprocess ending) no longer resets its idle baseline by itself — only a change of 2s of CPU or
+  more, same as a rise, does. A failed or empty process table could also read as a real (and wrong) idle reset on
+  Linux, since the per-pid `/proc` read doesn't need the table at all; a missing root pid is now "no reading" on
+  every platform, matching macOS/Windows. (#46)
+- A `-T` Claude turn that ends to wait for a background subagent (the Stop hook's own `background_tasks`) is no
+  longer signalled as a finished run: `orq agent` keeps the prefix open, with no `.done`, inbox event or notice,
+  while the subagent runs, and the missing-hook watch stays quiet for it. If it is still pending past
+  `agents.<name>.subagent_wait_min` minutes (default 30, 0 = no limit), the runner signals it anyway, tentatively, as
+  `status=unconfirmed reason=subagents`; `orq wait` returns on this one right away (its own wait was already
+  bounded), unlike `reason=no-hook`, which it still holds. (#405)
+- On Windows, console windows no longer flash on the screen while agents, verifies and their notices run in the background:
+  every process orq starts, and the OpenCode `-T` plugin it generates, now hides its window by default. (#414)
+
 ## [0.38.0] — 2026-12-28
 
 ### Added

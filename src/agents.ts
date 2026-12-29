@@ -19,6 +19,7 @@
 //   tui_busy = "esc to interrupt"         # -T on herdr: regex on the screen's last lines = still working, even while herdr shows it idle
 //   list_models = "acme models"           # shell line listing the valid model ids (first word of each line): -m is checked against it
 //   no_hook_grace = 90                    # -T on herdr: seconds quiet (idle, screen and worktree unchanged) before a missing hook is signalled
+//   subagent_wait_min = 30                # -T claude: minutes a turn may stay pending on a background subagent before the runner signals anyway (0 = no limit)
 //   commit   = false                      # the agent can't run git commit: orq commits a write run's changes for it
 //   network  = false                      # the agent has no network: orq fetches origin before a write run (no fetch/pull/push for it)
 //   net      = "--allow-network"          # how to give it network for one run (orq agent --net): goes in {net}, else at the end
@@ -32,11 +33,11 @@
 // The hook (`orq agent --turn <job> <turn_hook>`) reads the turn in the agent's own shape: claude (Stop hook JSON on
 // stdin), codex (notify JSON as the last argument), opencode (<session id> <answer file> <outcome> [error], from orq's plugin) or text
 // (the answer on stdin, the session id as an argument).
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { homedir } from "node:os";
 import { parse as parseToml } from "smol-toml";
+import { spawnSync } from "./spawn.js";
 import type { Obj } from "./config.js";
 import { configDir, stateDir } from "./paths.js";
 
@@ -68,6 +69,7 @@ export interface AgentDef {
   no_review?: string; // regex: matched on the answer's first line (or all of a short one) = "nothing was reviewed" → status=fail, not a verdict
   tui_busy?: string; // regex on the last lines of a -T screen: the agent is still working (subagent, background task)
   no_hook_grace?: number; // seconds a -T screen stays quiet before a turn without its hook is signalled (default 90)
+  subagent_wait_min?: number; // minutes a -T claude turn may stay pending on a background subagent before the runner signals anyway (default 30, fractions allowed, 0 = no limit)
   list_models?: string; // shell line listing the valid model ids (first word of each line): orq agent refuses a -m not in it
 }
 

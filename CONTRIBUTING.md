@@ -7,6 +7,7 @@
 
 ## Before opening a PR
 - `npm test` passes locally (it builds with `tsc`, then runs the test suite).
+  The suite hides the real agent CLIs, `gh` and `herdr` behind stubs that fail; a test that needs one puts its own fake first on `PATH`.
 - Commits and PR text are in English. The PR title is a [Conventional Commit](https://www.conventionalcommits.org/)
   (`fix(pick): …`, `feat(agent): …`): it becomes the squash commit, and the release version is derived from it.
 - Add a line to `CHANGELOG.md` under `[Unreleased]` for any user-visible change.

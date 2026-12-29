@@ -1,9 +1,9 @@
 /** Optional task-level classification used by `orq pick`. */
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "./spawn.js";
 import { modelFor } from "./pick.js";
 import type { Obj } from "./config.js";
 import { killTree } from "./process.js";

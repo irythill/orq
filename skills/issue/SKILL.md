@@ -16,8 +16,8 @@ If an `orq` command fails with EROFS, EACCES or EPERM on orq's files, ask for pe
 On start or resume, run `orq inbox` once for anything you missed while away (finished children, CI, reviews).
 **Terminal:** the flow is the same in herdr, tmux or a plain terminal, on any OS. Children open in herdr tabs inside
 herdr (`HERDR_ENV=1`), in tmux windows inside tmux, else in the background (their screen goes to a log; the answer is
-still `<prefix>.out.md`; `-T`, the agent's own screen, needs herdr or tmux). Set `ORQ_CONDUCTOR_ID` to a fixed name per
-conductor outside herdr.
+still `<prefix>.out.md`; `-T`, the agent's own screen, needs herdr or tmux). Outside herdr, `orq conductor`
+gives the session its own id; a fixed `ORQ_CONDUCTOR_ID` per conductor, set by the user before opening it, also survives a restart.
 - **Completion signal:** in herdr, one line `[HERDR-AGENT DONE] <title> status=ok|fail ... answer: <file>` is typed into
   your pane after each child. Anywhere else no line arrives: `orq wait <prefix>` prints
   `[ORQ AGENT DONE] <title> status=ok|fail ... answer: <file>`. Treat both lines the same. Several children in parallel:
@@ -28,6 +28,11 @@ conductor outside herdr.
   prefix while the agent is open and returns the final status). Read the screen tail: clearly finished (its summary is
   there, work committed) → go on as with `status=ok`; still working, or unclear → keep waiting as usual (end your turn
   or keep looping), never ask the user to ping you and never dispatch a fix for it.
+- **`status=unconfirmed reason=subagents`** (only `-T` Claude): the child paused for a background subagent past
+  `agents.<name>.subagent_wait_min`; the answer file holds its last turn's own text, not a quiet screen. Unlike
+  `reason=no-hook`, `orq wait` already returned on this one (its own wait was bounded) — read the screen the same
+  way: clearly finished → `status=ok`; still working on the subagent, or unclear → keep waiting (`orq wait` again),
+  never a fix round for it.
 - **`status=fail rc=3 reason=quota|budget|loop`**: orq stopped the child itself; the work stays in the worktree and the
   session, and the answer says why. `quota`: the account hit the pick limits; re-pick and continue with
   `-c <other account> -R <session>`. `budget` (turns, tokens or context past `[policy.budget]`) or `loop` (the same file
@@ -60,9 +65,10 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
 
 ## 1. Read the issue
 - **First, claim it:** `orq claim -w $WS <ID>`. Exit 1 = another conductor owns it: **stop** and tell the user
-  (don't read it, don't dispatch anything). Taking it over (e.g. switching accounts) only with the user's OK:
+  (don't read it, don't dispatch anything). Exit 2 "no conductor identity" = **stop** and give the user the fix it
+  prints; never make up an `ORQ_CONDUCTOR_ID` yourself. Taking it over (e.g. switching accounts) only with the user's OK:
   `orq claim -w $WS -f <ID>`. Several conductors may share a workspace; `orq claim -w $WS -l` lists who has what,
-  with each conductor's name (its herdr workspace label, e.g. "emp: orq-cms-dsgn"; outside herdr, `ORQ_CONDUCTOR_ID`).
+  with each conductor's name (its herdr workspace label, e.g. "emp: orq-cms-dsgn"; outside herdr, the `ORQ_CONDUCTOR_ID` the user chose, else none).
 - **The user names another conductor** ("take over orq-cms-dsgn's work"): never guess a pane id. Run
   `orq claim -w $WS --from "<what they said>"` (any part of the name works). It lists that conductor's issues; exit 3 =
   the name matches more than one conductor (show the list, ask which); exit 1 = none. With the user's OK,

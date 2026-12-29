@@ -1,10 +1,12 @@
 /**
  * orq inbox — reads and acknowledges the durable conductor inbox (src/inbox.ts): the replay path for a conductor
- * that only has `ORQ_CONDUCTOR_ID` set (no herdr pane to be typed into), and a restart's catch-up.
+ * with no herdr pane to be typed into, and a restart's catch-up. A caller without an identity has no events of its own:
+ * it is refused, except for `--any` (read-only) and `ack <id>` of an event addressed to nobody.
  */
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { collectedAt } from "../ci.js";
+import { IDENTITY_HELP } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, listUnacked, readEvent, setState, stateOf } from "../inbox.js";
 import { startCollectCi, WAIT_CI_TTL } from "./board.js";
@@ -15,10 +17,16 @@ orq inbox --any [--json] [--issue <ID>] [-w <workspace>]   unacked events for an
 orq inbox --wait [--timeout <s>] [--peek] [--issue <ID>] [-w <workspace>] [--json]   block for the next unconsumed event (exit 124 = timeout, as orq wait)
 orq inbox ack <id>... | --issue <ID> [-w <workspace>] | --all   acknowledge events (an id acks the caller's event even if not yet consumed; --issue/--all only touch CONSUMED or DELIVERED ones)`;
 
+function noIdentity(): number {
+  console.error(`orq inbox: this session has no conductor identity, so no event is addressed to it. ${IDENTITY_HELP}
+To only look at every conductor's events: orq inbox --any`);
+  return 2;
+}
+
 function show(evs: (Event & { state: string })[], json: boolean, any = false): void {
   if (json) { console.log(JSON.stringify(evs)); return; }
   if (!evs.length) { console.log("no events"); return; }
-  for (const e of evs) console.log(`${new Date(e.at).toISOString()} ${e.id} ${e.state}${e.issue ? ` issue=${e.issue}` : ""}${any ? ` owner=${e.owner}` : ""} ${e.line}`);
+  for (const e of evs) console.log(`${new Date(e.at).toISOString()} ${e.id} ${e.state}${e.issue ? ` issue=${e.issue}` : ""}${any ? ` owner=${e.owner || "(nobody)"}` : ""} ${e.line}`);
 }
 
 /** `me`'s events, optionally narrowed by issue and/or workspace — the same set the plain listing shows (no
@@ -52,12 +60,13 @@ async function ack(argv: string[]): Promise<number> {
       const e = readEvent(id);
       if (!e) { console.error(`${id}: no such event`); return 1; }
       const owner = effectiveOwner(e);
-      if (owner !== me) { console.error(`${id}: owned by ${owner || "(nobody)"}, not ${me}`); return 1; }
+      if (owner && owner !== me) { console.error(`${id}: owned by ${owner}, not ${me || "this session (no conductor identity)"}`); return 1; }
       setState(id, "acked");
     }
     console.log(`acked: ${ids.join(" ")}`);
     return 0;
   }
+  if (!me) return noIdentity();
   // CONSUMED (a reader printed it) or DELIVERED (herdr typed it into the pane, handed over without ever going
   // through a reader): never a merely pending event. Matches ackIssue's implicit ack (src/inbox.ts).
   const evs = matching(me, issue, ws).filter((e) => (hasState(e.id, "consumed") || hasState(e.id, "delivered")) && !hasState(e.id, "acked"));
@@ -93,6 +102,7 @@ export async function inbox(argv: string[]): Promise<number> {
     return 0;
   }
   const { me } = conductorIdentity();
+  if (!me) return noIdentity();
   const mine = (unconsumedOnly: boolean) => matching(me, issue, ws)
     .filter((e) => !hasState(e.id, "acked") && (!unconsumedOnly || !hasState(e.id, "consumed")))
     .sort((a, b) => a.at - b.at)

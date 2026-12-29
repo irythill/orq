@@ -5,10 +5,10 @@
 //               touched. A harness with no documented skill folder gets generated workflow instructions.
 //   workspace   <folder>/.orquestra, .worktrees, ORQ.md map and entry points for issue, status and setup
 //   environment what orq found: git, terminal host, memory cap, keyring, the shell's completion line
-import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "./spawn.js";
 import { getPath, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
 import { backend } from "./keyring.js";

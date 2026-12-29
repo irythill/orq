@@ -2,8 +2,8 @@
 // Manager on Windows) through @napi-rs/keyring. orq only reads; it never writes or refreshes someone else's login.
 // The native module may not load (a platform without a prebuilt binary, a broken install): then the OS's own CLI where
 // there is one (Linux secret-tool, macOS security), else nothing. $ORQ_KEYRING = native | cli | off forces a backend.
-import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { spawnSync } from "./spawn.js";
 
 export type Backend = "native" | "cli" | "none";
 interface Entry { getPassword(): string | null }

@@ -7,6 +7,8 @@
  *   <stateDir()>/inbox/<id>.consumed         a reader printed it (`orq wait`, `orq inbox`)
  *   <stateDir()>/inbox/<id>.acked            the conductor acted on it
  *   <stateDir()>/inbox/<id>.superseded       a later event of the same run exists (hides a tentative `unconfirmed`)
+ * An event of a run launched without an identity has owner "": it goes to the issue's claim owner if there is one, else to
+ * nobody. No reader consumes it as its own; `orq wait` on the run, `orq inbox --any` and `orq inbox ack <id>` reach it.
  * No global lock: every write is its own exclusive file, so concurrent writers of the same event produce one and
  * concurrent writers of different events lose none. No herdr call is made from here — only file reads.
  */
@@ -87,6 +89,14 @@ export function writeEvent(e: Omit<Event, "id" | "at"> & { token: string }): Eve
     if (final) createExclusive(markerFile(id, "superseded"), "");
   }
   return ev;
+}
+
+/** Marks a run's own tentative `unconfirmed` `done` event superseded directly, without a newer final write to
+ *  compare against: the run went back to working (e.g. a claude turn clearing an earlier `.done` because a
+ *  subagent is running again), so that tentative event is stale on its own. */
+export function supersedeTentativeDone(prefix: string, token: string): void {
+  const id = eventId("done", prefix, token, "unconfirmed");
+  if (existsSync(eventFile(id))) createExclusive(markerFile(id, "superseded"), "");
 }
 
 /** Persists one CI/review news item (src/ci.ts's `collectCi`), under its own deterministic id (`ciEventId`).
@@ -173,8 +183,9 @@ export function effectiveOwner(e: Event): string {
   return followHandoff(claimed ?? e.owner);
 }
 
-/** `me`'s events, oldest first, excluding superseded tentative ones. */
+/** `me`'s events, oldest first, excluding superseded tentative ones. None without an identity. */
 export function eventsFor(me: string, issue?: string): Event[] {
+  if (!me) return [];
   return allEvents().filter((e) => effectiveOwner(e) === me && (!issue || e.issue === issue) && !isSuperseded(e))
     .sort((a, b) => a.at - b.at);
 }
@@ -191,8 +202,9 @@ export function listUnacked(wss: string[], issue?: string): Listed[] {
  *  transport, herdr, typed them into the conductor's pane — handed over even though nothing in that flow ever calls
  *  `orq inbox`/`orq wait` to consume them; without this a herdr conductor would never ack anything). A merely
  *  pending event is never touched. The implicit ack when `orq agent`/`orq verify` start on that issue again, or
- *  `orq claim -r` releases it. Returns how many. */
+ *  `orq claim -r` releases it. Without an identity (`me` "") it acks none. Returns how many. */
 export function ackIssue(ws: string, issue: string, me: string): number {
+  if (!me) return 0;
   const evs = allEvents().filter((e) => e.ws === ws && e.issue === issue && effectiveOwner(e) === me
     && (hasState(e.id, "consumed") || hasState(e.id, "delivered")) && !hasState(e.id, "acked"));
   for (const e of evs) setState(e.id, "acked");

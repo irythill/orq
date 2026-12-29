@@ -2,10 +2,10 @@
 // install falls behind its own lockfile, or the worktree's lockfile was edited locally, the worktree silently runs
 // with dependencies that don't match what its own lockfile asks for. This module lets `orq agent` catch that before
 // dispatch, and `orq deps` record what it actually installed against.
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { spawnSync } from "./spawn.js";
 
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
 const MARKER = ".orq-deps-lock.json";

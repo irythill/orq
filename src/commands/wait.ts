@@ -17,9 +17,13 @@ const read = (f: string) => { try { return readFileSync(f, "utf8"); } catch { re
 
 const runnerAlive = (prefix: string) => { const pid = Number(read(`${prefix}.pid`)); return Boolean(pid) && alive(pid); };
 
-/** A tentative .done whose agent is still open: not finished yet. */
-export const tentative = (prefix: string) =>
-  doneStatus(read(`${prefix}.done`) ?? "") === "unconfirmed" && runnerAlive(prefix);
+/** A tentative .done whose agent is still open: not finished yet. `reason=subagents` (the bound on how long a turn
+ *  may wait on a background subagent) is the one unconfirmed status that is not held: its wait was already bounded
+ *  by the runner, so it is reported right away (exit 1, not held) — `reason=no-hook` still is. */
+export const tentative = (prefix: string) => {
+  const done = read(`${prefix}.done`) ?? "";
+  return doneStatus(done) === "unconfirmed" && !/\breason=subagents\b/.test(done) && runnerAlive(prefix);
+};
 
 /** The harness-neutral "[ORQ AGENT DONE] ..." line for a run's `.done` content: what `orq wait` prints, and the
  *  same text `orq agent`/`orq verify`/`orq baseline` persist as their inbox event's `line` (src/inbox.ts) — so a
