@@ -9484,7 +9484,8 @@ test("run guard: session_turns accumulates over -R runs on the same prefix (firs
   for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
   Object.assign(env, { ORQ_TERMINAL: "plain", ORQ_GUARD_TICK_S: "5" });
   const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, content: [] } });
-  const script = (ids: string[]) => ids.map((id) => `console.log(${JSON.stringify(line(id))});`).join("\n") + "\n";
+  const result = JSON.stringify({ type: "result", result: "done", is_error: false, session_id: "S1" });
+  const script = (ids: string[]) => [...ids.map((id) => line(id)), result].map((l) => `console.log(${JSON.stringify(l)});`).join("\n") + "\n";
   const first = join(root, "first.mjs");
   writeFileSync(first, script(["m1", "m2", "m3"]));
   const resumed = join(root, "resumed.mjs");
@@ -9587,6 +9588,18 @@ test("agent -R context band: context soft and session turns soft together ask fo
   // Turns alone, past soft, with context still under its own soft: no message at all (turns never fires alone).
   meter({ context: 100_000, turns: 999, session_turns: 999 });
   assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  // Exact limits: context == soft and turns == soft together fire; one turn short of soft keeps -R.
+  meter({ context: 300_000, turns: 50 });
+  assert.match(followUpWarnings(O, P, "s-1", b).join("\n"), /--fresh "context"/);
+  meter({ context: 300_000, turns: 49 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /keep -R/);
+  assert.doesNotMatch(msg, /--fresh/);
+  // Context == hard fires the hard message whatever the turns.
+  meter({ context: 600_000, turns: 0 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /--fresh "context"/);
+  assert.doesNotMatch(msg, /turns/);
   // Context at hard: today's message, unaffected by how many turns the session has.
   meter({ context: 650_000, turns: 999 });
   msg = followUpWarnings(O, P, "s-1", b).join("\n");
@@ -9605,6 +9618,26 @@ test("agent -R context band: context soft and session turns soft together ask fo
   writeFileSync(`${O}.id`, "s-2\n");
   meter({ context: 313_000, turns: 64 });
   assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  // But that other session's meter and .guard being ignored doesn't mean s-1 gets no reading at all: its own Claude
+  // transcript (independent of which session the prefix's saved files belong to) still gives a context and a turns
+  // count, and the warning uses those, with no "previous run:" from s-2's .guard.
+  const oldClaude = process.env.CLAUDE_CONFIG_DIR, cdir = join(dir, "claude");
+  mkdirSync(join(cdir, "projects", "-repo"), { recursive: true });
+  const turn = (id: string) => JSON.stringify({ type: "assistant", message: { id, content: [] } });
+  const last = JSON.stringify({ type: "assistant", message: { id: "t54", content: [],
+    usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 350_000, output_tokens: 1 } } });
+  const lines = [...Array.from({ length: 54 }, (_, i) => turn(`t${i}`)), last]; // 55 turns >= policy.budget.turns soft (50)
+  writeFileSync(join(cdir, "projects", "-repo", "s-1.jsonl"), lines.join("\n") + "\n");
+  process.env.CLAUDE_CONFIG_DIR = cdir;
+  try {
+    msg = followUpWarnings(O, P, "s-1", b).join("\n");
+    assert.match(msg, /55 turns/);
+    assert.match(msg, /~350k tokens of context/);
+    assert.match(msg, /--fresh "context"/);
+    assert.doesNotMatch(msg, /previous run:/);
+  } finally {
+    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
+  }
   rmSync(dir, { recursive: true, force: true });
 });
 
