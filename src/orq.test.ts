@@ -8014,6 +8014,14 @@ test("board idle: the later baseline wins — a fresher cpu.json entry is kept, 
     assert.equal(r1.status, 0, r1.stderr);
     const a1 = JSON.parse(r1.stdout).agents.find((x: { unit: string }) => x.unit === "board-newer");
     assert.equal(a1.state, "running");
+    // runner-newer: cpu.json's stale entry alone would read as 90 min idle, but the runner saw work 5 min ago.
+    writeFileSync(join(st, "runner-newer.json"), JSON.stringify({ prefix: pre("A-2"), pid: process.pid, status: "running",
+      at: new Date(now - 90 * 60_000).toISOString(), childPid: child2.pid, cpuBase: { pid: child2.pid, ticks: 0, at: now - 5 * 60_000 } }));
+    writeFileSync(join(board, "cpu.json"), JSON.stringify({ "runner-newer": { ticks: 0, at: now - 90 * 60_000 } }));
+    const r2 = run("board", "--json", "-w", ws);
+    assert.equal(r2.status, 0, r2.stderr);
+    const a2 = JSON.parse(r2.stdout).agents.find((x: { unit: string }) => x.unit === "runner-newer");
+    assert.equal(a2.state, "running");
   } finally { child1.kill("SIGKILL"); child2.kill("SIGKILL"); }
 });
 
