@@ -8,6 +8,7 @@ import { basename, join, resolve } from "node:path";
 import { spawnSync } from "../spawn.js";
 import { installer, recordDepsLock } from "../deps-check.js";
 import { acquire, release } from "../lock.js";
+import { pwdEnv } from "../process.js";
 
 export const USAGE = "orq deps -r <main repo> -b <base> -w <worktree>   link node_modules into a worktree (exit 3 = ask the user)";
 
@@ -46,7 +47,7 @@ export async function deps(argv: string[]): Promise<number> {
       git(R, "merge", "-q", "--ff-only", `origin/${B}`);
       const cmd = installer(R);
       console.log(`${"installing dependencies in"} ${basename(R)} (${cmd.join(" ")})...`);
-      const r = spawnSync(cmd[0], cmd.slice(1), { cwd: R, stdio: "ignore", shell: process.platform === "win32" });
+      const r = spawnSync(cmd[0], cmd.slice(1), { cwd: R, env: pwdEnv(process.env, R), stdio: "ignore", shell: process.platform === "win32" });
       if (r.status !== 0) { console.error(`${cmd.join(" ")}: exit ${r.status}`); return 1; }
     }
     recordDepsLock(R);

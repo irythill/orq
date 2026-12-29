@@ -24,7 +24,7 @@ import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContex
 import { homedir } from "node:os";
 import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
@@ -1709,7 +1709,7 @@ async function runJob(file: string): Promise<number> {
   // A review tool exits non-zero on findings: an ok_exit code is a verdict (rc stays in .done), not a failure.
   let verdict = rc === 0 || (j.okExit ?? []).includes(rc);
   if (j.filter && verdict) {
-    const f = spawnSync("sh", ["-c", j.filter], { cwd: j.dir, input: readFileSync(`${O}.out.md`, "utf8"), encoding: "utf8", maxBuffer: 1 << 30 });
+    const f = spawnSync("sh", ["-c", j.filter], { cwd: j.dir, env: pwdEnv(process.env, j.dir), input: readFileSync(`${O}.out.md`, "utf8"), encoding: "utf8", maxBuffer: 1 << 30 });
     if (f.status === 0) writeFileSync(`${O}.out.md`, f.stdout);
     else { appendFileSync(`${O}.log`, `[orq agent] filter failed (exit ${f.status}): ${f.stderr}\n`); verdict = false; }
   }

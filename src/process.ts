@@ -6,7 +6,21 @@
  * watchdog.
  */
 import { getPriority, setPriority } from "node:os";
+import { resolve as resolvePath } from "node:path";
 import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "./spawn.js";
+
+/** `env` with `PWD` (whatever its spelling: `Pwd`, `pwd`...) set to `folder`, resolved: OpenCode and other tools
+ *  trust `PWD` over the process's real working directory, so a stale one inherited from the caller's shell would
+ *  make a command look like it ran somewhere else (GH-420). On win32, env vars are case-insensitive, so every key
+ *  spelled `PWD` is dropped first, leaving exactly one; elsewhere only `PWD` itself is touched (`Pwd` is a
+ *  different variable there). Never mutates `env`. */
+export function pwdEnv(env: NodeJS.ProcessEnv, folder: string, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const out = { ...env };
+  if (platform === "win32") for (const k of Object.keys(out)) if (k.toLowerCase() === "pwd") delete out[k];
+  else delete out.PWD;
+  out.PWD = resolvePath(folder);
+  return out;
+}
 
 export type MemMode = "auto" | "kernel" | "watchdog" | "off";
 
@@ -237,11 +251,12 @@ const gb = (b: number) => `${(b / 2 ** 30).toFixed(1)} GB`;
 /** Run `cmd args` with stdio inherited, under the cap; resolves to the exit code (137 = killed for memory). */
 export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise<number> {
   const mode = resolveMode(o.mode ?? "auto", o.cap);
+  const env = o.cwd ? pwdEnv(o.env ?? process.env, o.cwd) : o.env;
   if (mode === "kernel") {
     const sd = ["--user", "--scope", "-q", ...noExp(), ...(o.unit ? [`--unit=${o.unit}`] : []), "-p", `MemoryMax=${o.cap}`,
       ...(o.swap !== undefined ? ["-p", `MemorySwapMax=${o.swap}`] : []), ...priorityProps(o.priority), "--", cmd, ...args];
     let c: ChildProcess;
-    try { c = spawn("systemd-run", sd, { stdio: o.stdio ?? "inherit", cwd: o.cwd, env: o.env }); } catch (e) { return startFailed(e, o); }
+    try { c = spawn("systemd-run", sd, { stdio: o.stdio ?? "inherit", cwd: o.cwd, env }); } catch (e) { return startFailed(e, o); }
     applyPriority(c.pid, o.priority); // --scope execs the command in this same process
     o.onSpawn?.(c);
     return timedWait(c, o);
@@ -253,7 +268,7 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   let child: ChildProcess;
   try {
     child = spawn(q ? winQuote(cmd) : cmd, q ? args.map(winQuote) : args,
-      { stdio: o.stdio ?? "inherit", cwd: o.cwd, env: o.env, detached: !win && !o.tty, shell });
+      { stdio: o.stdio ?? "inherit", cwd: o.cwd, env, detached: !win && !o.tty, shell });
   } catch (e) { return startFailed(e, o); }
   applyPriority(child.pid, o.priority);
   o.onSpawn?.(child);
