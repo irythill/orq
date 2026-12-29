@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.39.1] — 2026-12-29
+
 ### Fixed
 - Every agent, test suite and dependency install orq starts in its own folder (`cwd` set) now gets a `PWD` matching
   that folder, instead of the caller's own (stale) one it used to inherit — some tools (OpenCode among them) trust
