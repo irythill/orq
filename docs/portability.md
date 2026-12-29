@@ -145,6 +145,18 @@ turn. If the screen cannot be read, the start check only warns and never fails t
 Running agents are tracked by orq itself (a state file per run: pid, prefix, start, cap), not by systemd unit names.
 `orq setup` suggests a cap from total RAM and the number of parallel tasks.
 
+### Board — CPU idle detection
+
+| OS | CPU reading for `orq board`'s idle check |
+|---|---|
+| Linux | `/proc/<pid>/stat` (utime+stime) per process in the agent's tree |
+| macOS | `ps -o time=` (the same process-table call used for memory) |
+| Windows | CIM's `KernelModeTime + UserModeTime` (the same call used for memory); a protected process can leave these unreadable — shown as "idle n/a", never a wrong idle guess |
+
+The agent runner keeps its own baseline from the moment it spawns the agent (src/cpu.ts, shared with the board), so
+idle is reported correctly on the very first `orq board` run too, even if no board was watching when the agent
+actually went idle.
+
 ### QuotaSource and keyring
 Built-in sources: `claude`, `codex`, `antigravity`, `copilot`, `command`, `false`, `none` (done in step 2). Credentials
 in the OS keyring are read through `@napi-rs/keyring` (Secret Service, macOS Keychain, Windows Credential Manager),

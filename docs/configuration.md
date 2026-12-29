@@ -85,6 +85,7 @@ retention_days = 60                      # orq gc: an issue folder with no claim
 
 [ui]
 board_retention_hours = 24                # ended agents older than this leave board snapshots and are eligible for `orq gc`; values <= 0 or invalid use 24
+board_idle_min = 30                       # `orq board`: a running agent with <2s of CPU over this many minutes shows as idle; values <= 0 or invalid use 30
 
 [policy]
 child_mcp = []                           # MCP server names children may use; built-in agents disable every other configured server
