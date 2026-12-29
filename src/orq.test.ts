@@ -3815,7 +3815,7 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
 test("process: pwdEnv sets PWD to the resolved folder, dropping every other spelling only on win32", async () => {
   const { pwdEnv } = await import("./process.js");
   const linux = pwdEnv({ PWD: "/old", OTHER: "x" }, "/repo", "linux");
-  assert.deepEqual(linux, { PWD: "/repo", OTHER: "x" });
+  assert.deepEqual(linux, { PWD: resolve("/repo"), OTHER: "x" });
   const win = pwdEnv({ Pwd: "C:\\old", pwd: "C:\\also-old", PWD: "C:\\old-too", OTHER: "x" }, "C:\\repo", "win32");
   assert.deepEqual(Object.keys(win).filter((k) => k.toLowerCase() === "pwd"), ["PWD"]);
   assert.equal(win.PWD, resolve("C:\\repo"));
