@@ -28,6 +28,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   sets `ORQ_CONDUCTOR_ID` for the conductor's window only, not for the whole tmux session. (#122)
 
 ### Fixed
+- `npm test` no longer starts the developer's own `agy`, `gh`, `herdr` or any other agent CLI, nor reads their keyring or
+  workspace: it could ask for an Antigravity login, call the network and show "CI failed" notifications. (#421)
 - `orq board`'s CPU-idle baselines (`<state>/board/cpu.json`) could be deleted for agents that were still running,
   whenever a process table read failed or a board call was scoped to a subset of workspaces; pruning now only
   drops a unit once its run has actually ended or its state file is gone. A small drop in an agent's CPU reading
