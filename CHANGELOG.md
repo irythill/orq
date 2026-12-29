@@ -5,6 +5,14 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Changed
+- `orq agent -R`'s context warning now also fires when the session's turns are past `policy.budget.turns`'s soft limit,
+  not only at the `policy.budget.context` hard limit: it asks for a fresh agent (`--fresh "context"`, the same pick and
+  a summary) just as the hard limit does, showing both readings, both limits and the previous run's last `.guard`
+  lines. Session turns are now tracked across `-R` runs on the same prefix (`session_turns` in `<prefix>.meter.json`,
+  the larger of what was saved and the session's own Claude transcript), so a short fix round no longer makes a long
+  session look short. (#352)
+
 ## [0.39.1] — 2026-12-29
 
 ### Fixed
