@@ -16,6 +16,7 @@ import { spawnSync } from "../spawn.js";
 import { agentDef, agentDisplayName, missingBinary, onPath } from "../agents.js";
 import { writeAtomic } from "../fsutil.js";
 import { banner, infoLines } from "../banner.js";
+import { resolveConductor, workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { capabilities, strategy, strategyText } from "../harness.js";
 import { configuredHarnesses, environment, installSkills, prepareWorkspace, skillRoots } from "../install.js";
@@ -88,7 +89,7 @@ async function interactive(preset?: Answers["preset"]): Promise<number> {
     const agents: Answers["agents"] = {};
     for (const n of found) {
       if (await yes(`Smoke-test ${n}? (costs a few tokens)`)) {
-        const r = spawnSync(CLIS[n].test, { shell: true, encoding: "utf8", timeout: 120_000 });
+        const r = spawnSync(CLIS[n].test, { shell: true, encoding: "utf8", timeout: 120_000, env: workerEnv(process.env, process.env.HERDR_PANE_ID) });
         const ok = r.status === 0;
         console.log(ok ? "  ok" : "  failed — probably not logged in");
         if (!ok && !(await yes(`Keep ${n} anyway?`))) continue;
@@ -211,6 +212,7 @@ function check(ws: string): string[] {
   out.push(`Identity/event transport: ${host}`);
   out.push(`  HERDR_PANE_ID=${process.env.HERDR_PANE_ID ?? "-"} TMUX=${process.env.TMUX ? "set" : "-"} ` +
     `HERDR_ENV=${process.env.HERDR_ENV ?? "-"} ORQ_CONDUCTOR_ID=${process.env.ORQ_CONDUCTOR_ID ?? "-"}`);
+  out.push(`  conductor id: ${resolveConductor(process.env, false).id || "none here (`orq conductor` gives its session one, or set ORQ_CONDUCTOR_ID)"}`);
 
   out.push("Support levels — worker / conductor launch / unattended continuation (per configured harness)");
   for (const agent of configuredHarnesses(cfg)) {

@@ -73,7 +73,7 @@ function resolveText(v: string | undefined): string {
 /** A true append (one write(), no read-modify-write) so two conductors commenting at once never lose an entry. */
 function appendLog(ws: string, id: string, text: string): void {
   const { me, name } = conductorIdentity();
-  const entry = `## ${new Date().toISOString()} — ${name || me}\n${text}\n\n`;
+  const entry = `## ${new Date().toISOString()} — ${name || me || "unknown"}\n${text}\n\n`;
   appendFileSync(logFile(ws, id), entry, "utf8");
 }
 

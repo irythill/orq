@@ -55,7 +55,7 @@ tentative `unconfirmed`, or a runner that died without writing `.done`; kind `do
 repeating status line while a turn is active; kind `progress` — see [configuration](configuration.md)), is
 persisted under `<state>/inbox/` as an immutable event addressed to the identity recorded when the run was launched
 or, for CI/review, the issue's recorded owner, even if not alive right now
-(`ORQ_CONDUCTOR_ID`, a herdr pane id, or `<user>@<host>`) — independent of herdr, and still there after a restart.
+(see [Conductor identity](#conductor-identity)) — independent of herdr, and still there after a restart.
 A `progress` event is never a completion, but it still ends a one-shot wait that is only ever woken by returning:
 `orq wait` prints it inline for the prefixes it waits on (marking it consumed) and, without `--any`, keeps
 waiting for a real completion; with `--any`, it returns exit 124 right after printing one if nothing else
@@ -97,6 +97,10 @@ time, while a retried or concurrent collection of the very same transition reuse
 The issue's current claim owner (if any) always receives its pending events, and `orq handoff` redirects follow
 through too: a claim takeover (`orq claim -f`) or a handoff retargets pending events to the new owner at once: the
 previous owner stops seeing them, the new one does.
+
+A run launched by a session with no identity records none: its events go to the issue's claim owner, else to nobody.
+`orq wait <prefix>` still reports the run, `orq inbox --any` lists such an event as `owner=(nobody)`, and anyone can ack
+it by id. `orq inbox` itself, `--wait` and `ack --issue`/`--all` exit 2 in such a session.
 
 `orq gc` removes acked or superseded inbox events past [`gc.retention_days`](configuration.md); `orq board` shows a
 compact INBOX section (pending/delivered/consumed per owner, newest failure) when any are unacked, and `orq notice`
@@ -156,9 +160,48 @@ account chosen, or a session started outside `orq conductor`), every account kee
 A running child is stopped by `orq agent`'s own quota guard at the same limit its account was picked under, so it
 never drains an account past what `orq pick` promised the conductor.
 
-With several conductors, give each a fixed name (`export ORQ_CONDUCTOR_ID=<name>`; in herdr, the workspace label is
-used) so `orq claim` can tell them apart: the Claude session is named `conductor-<workspace>:<name>`, and
-`orq claim -l` ends each line with that `session=`, so conductors can message each other.
+With several conductors, give each a fixed name (`ORQ_CONDUCTOR_ID`, below; in herdr, the workspace label is used): the
+Claude session is named `conductor-<workspace>:<name>`, and `orq claim -l` ends each line with that `session=`, so
+conductors can message each other.
+
+### Conductor identity
+Claims and inbox events belong to a conductor id, the first of:
+1. the herdr pane (`HERDR_PANE_ID`);
+2. `ORQ_CONDUCTOR_ID`. `orq conductor` sets it to a new unique id when you didn't: two launches never share one, and it is
+   not shown as a name;
+3. the harness's own session, for an agent opened without `orq conductor`: Claude Code (`CLAUDE_CODE_SESSION_ID`), Codex
+   (`CODEX_THREAD_ID`), OpenCode (`OPENCODE_SESSION_ID`) and Antigravity (`ANTIGRAVITY_CONVERSATION_ID`). If several are set
+   and `ORQ_CONDUCTOR_AGENT` doesn't say which one conducts, none is used.
+
+Outside herdr, the id `orq conductor` passes on, yours or its own, belongs to the session it opened: the first one to run
+an orq command that uses that id. Another agent opened inside it falls to its own session (3) or to none, unless you set
+another `ORQ_CONDUCTOR_ID` there. If the agent inside uses the id first, the outer one is refused instead: the id is never
+shared, and reopening with `orq conductor` gives a new one. Sessions are told apart by what the harness sets for its
+commands, so two that set nothing (a custom agent inside another, or a harness version without the variable) look the
+same: give the inner one its own `ORQ_CONDUCTOR_ID`. Claude Code keeps the id across `/clear`; in Codex, OpenCode and Antigravity a new
+conversation in the same window is another session, so reopen it with `orq conductor` to conduct from a clean one. The
+agents and test suites orq starts get no conductor identity at all. Inside herdr the pane is the identity, for every agent
+opened by hand in it.
+
+With none, `orq claim` refuses to claim, take over, release or register (exit 2, nothing changed); `-l`, `--from` without
+`-f` and `-r <ID> --any` still work. Open the session with `orq conductor`, or set a fixed name, different per conductor:
+```bash
+export ORQ_CONDUCTOR_ID=api-team            # bash, zsh
+```
+```powershell
+$env:ORQ_CONDUCTOR_ID = "api-team"          # PowerShell
+```
+A fixed name also keeps your claims across restarts. An allocated id ends with its session: a new `orq conductor` (even
+`-r`) is another conductor and takes the old claims with `orq claim -f <ID>`.
+
+**Coming from an older orq:** claims made outside herdr without `ORQ_CONDUCTOR_ID` are owned by `<user>@<host>`, which
+no session is any more. While alive (24 h) they are refused like anyone else's; `orq claim -f <ID>` takes one over, with
+its pending events. Events of issues nobody claims stay listed in `orq inbox --any`.
+
+`.orquestra/<ID>/owner`, and `.orquestra/.conductors/` for each conductor opened, hold one line:
+`pane=<id> kind=<herdr|id> account=<account> at=<time> agent=<agent> sid=<harness session> transport=<herdr:pane|tmux:pane|plain> name=<name>`.
+What cannot be told is `unknown`; `account` is only read from Claude's config for a Claude conductor.
+
 Variants:
 - **herdr:** run `herdr` (the server runs as a service), then the same `orq conductor` in a pane (`herdr-conductor` still works).
 - **tmux:** run `orq conductor` in a pane; children open as tmux windows.

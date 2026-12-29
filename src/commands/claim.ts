@@ -1,13 +1,15 @@
 // orq claim — owner of each issue among conductors of the same workspace (port of herdr-claim).
-// .orquestra/<ID>/owner = "pane=<conductor id> kind=<k> account=<a> at=<iso> name=<what the user calls it>". Another
-// conductor is refused while the owner is alive; a dead owner is taken over automatically.
-//   name: the herdr workspace's label (the sidebar name, e.g. "emp: orq-cms-dsgn"), else ORQ_CONDUCTOR_ID. It is the
-//   last field and may hold spaces. `--from <name>` finds a conductor's issues by any part of that name (or its pane).
-//   conductor id: HERDR_PANE_ID (alive = `herdr agent get` answers) or ORQ_CONDUCTOR_ID (alive = claimed or refreshed
-//   in the last ORQ_CLAIM_TTL_H hours, default 24 — any conductor, any terminal); neither → <user>@<host>.
+// .orquestra/<ID>/owner and .orquestra/.conductors/* hold one record each (format and identity: src/conductor-id.ts).
+// Another conductor is refused while the owner is alive; a dead owner is taken over automatically.
+//   name: the herdr workspace's label (the sidebar name, e.g. "emp: orq-cms-dsgn"), else the ORQ_CONDUCTOR_ID the user
+//   chose. `--from <name>` finds a conductor's issues by any part of that name (or its id).
+//   alive: in herdr, `herdr agent get` answers; elsewhere, claimed or refreshed in the last ORQ_CLAIM_TTL_H hours
+//   (default 24).
+// Without an identity, everything that writes in the caller's name is refused (exit 2). An owner recorded as
+// <user>@<host> by an older orq is just another conductor: refused while alive, taken over with -f.
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { homedir, hostname, userInfo } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { conductorMeta, conductorRecord, IDENTITY_HELP, registrationFile, resolveConductor } from "../conductor-id.js";
 import { execFile, spawnSync } from "../spawn.js";
 import { writeAtomic } from "../fsutil.js";
 import { ackIssue } from "../inbox.js";
@@ -18,18 +20,17 @@ export const USAGE = `orq claim [-w <workspace>] <ID> | -f <ID> | -r <ID> [--any
   -r <ID> --any   explicitly release a claim held by another pane or conductor
 orq claim [-w <workspace>] --from <name> [-f]   a conductor's issues by its name (part of it is enough); -f takes them all`;
 
-/** Who is running this conductor: `me` identifies it (HERDR_PANE_ID, else ORQ_CONDUCTOR_ID, else user@host); `name` is
- *  what the user calls it (the herdr workspace label while the pane is alive, else ORQ_CONDUCTOR_ID, else ""). Used
- *  for claim ownership and as the author of `orq issue` log entries. */
-export function conductorIdentity(): { me: string; name: string } {
-  const kind = process.env.HERDR_PANE_ID ? "herdr" : "id";
-  const me = process.env.HERDR_PANE_ID || process.env.ORQ_CONDUCTOR_ID || `${userInfo().username}@${hostname()}`;
-  const name = (kind === "herdr" ? herdrName(me) : "") || process.env.ORQ_CONDUCTOR_ID || "";
-  return { me, name };
+/** Who is running this conductor: `me` identifies it (see src/conductor-id.ts), "" when nothing does — callers must
+ *  handle that, never replace it with a shared id. `name` is what the user calls it (the herdr workspace label while
+ *  the pane is alive, else the ORQ_CONDUCTOR_ID they chose, else ""). Used for claim ownership, to address inbox events
+ *  and as the author of `orq issue` log entries. `bind`: see resolveConductor. */
+export function conductorIdentity(env: NodeJS.ProcessEnv = process.env, bind = true): { me: string; name: string; kind: "herdr" | "id" } {
+  const { id, kind, chosen } = resolveConductor(env, bind);
+  return { me: id, name: (kind === "herdr" ? herdrName(id) : "") || chosen, kind };
 }
 
 /** The Claude session name of a conductor of `ws` (what ListAgents shows): conductor-<workspace folder>, plus
- *  :<name> (its herdr label or ORQ_CONDUCTOR_ID, slugged) so several conductors on one workspace can be told apart. */
+ *  :<name> (its herdr label or chosen ORQ_CONDUCTOR_ID, slugged) so several conductors on one workspace can be told apart. */
 export function sessionName(ws: string, name = ""): string {
   const slug = name.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
   return `conductor-${basename(ws)}${slug ? `:${slug}` : ""}`;
@@ -104,6 +105,21 @@ export function aliveOwner(text: string): boolean {
   return Date.now() - Date.parse(field(text, "at")) < ttl;
 }
 
+/** The agent herdr detects in `pane`, or "". */
+const herdrAgent = (pane: string): string => String(herdrList(["agent", "get", pane])?.agent?.agent ?? "");
+
+/** Records the conductor described by `env` in .orquestra/.conductors, on any backend. False without an identity.
+ *  `launch`: called by `orq conductor` for an agent not started yet; `session` is the one it resumes, if any. */
+export function registerConductor(ws: string, env: NodeJS.ProcessEnv = process.env, launch?: { session: string }): boolean {
+  const { me, name, kind } = conductorIdentity(env, !launch);
+  if (!me) return false;
+  if (kind === "herdr") rmSync(handoffFile(me), { force: true }); // this pane is a live conductor again: drop a stale `orq handoff` redirect out of it
+  const meta = conductorMeta(env, herdrAgent);
+  writeAtomic(join(ws, ".orquestra", ".conductors", registrationFile(me, kind)),
+    conductorRecord(me, kind, launch?.session ? { ...meta, sid: launch.session } : meta, name || (kind === "herdr" ? me : "")));
+  return true;
+}
+
 /** Manages issue ownership and serializes changes with the claims lock. */
 export async function claim(argv: string[]): Promise<number> {
   let ws = process.cwd(), mode = "claim", id: string | undefined, from: string | undefined, anyOwner = false;
@@ -133,23 +149,17 @@ export async function claim(argv: string[]): Promise<number> {
     }
     return 0;
   }
-  const { me, name: myName } = anyOwner ? { me: "", name: "" } : conductorIdentity();
-  const kind = process.env.HERDR_PANE_ID ? "herdr" : "id";
-  const account = process.env.ORQ_CONDUCTOR_AGENT && process.env.ORQ_CONDUCTOR_AGENT !== "claude"
-    ? `${process.env.ORQ_CONDUCTOR_AGENT}:${process.env.ORQ_CONDUCTOR_ACCOUNT || "default"}`
-    : basename(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"));
-  const ownerLine = () => `pane=${me} kind=${kind} account=${account} at=${new Date().toISOString()}`
-    + (myName ? ` name=${myName}` : "") + "\n";
-  if (mode === "register") {
-    if (kind !== "herdr") return 0;
-    rmSync(handoffFile(me), { force: true }); // this pane is a live conductor again: drop a stale `orq handoff` redirect out of it
-    const dir = join(O, ".conductors"); mkdirSync(dir, { recursive: true });
-    writeAtomic(join(dir, me.replace(/[^A-Za-z0-9_-]/g, "_")),
-      `pane=${me} kind=herdr account=${account} at=${new Date().toISOString()} name=${myName || me}\n`);
-    return 0;
+  if (from === "") { console.error(USAGE); return 2; }
+  if (from === undefined && mode !== "register" && !id) { console.error("give the issue ID"); return 2; }
+  const readOnly = from !== undefined && mode !== "force";
+  if (!readOnly && !anyOwner && !resolveConductor().id) {
+    console.error(`orq claim: this session has no conductor identity, so nothing was changed. ${IDENTITY_HELP}`);
+    return 2;
   }
+  if (mode === "register") { registerConductor(ws); return 0; }
+  const { me, name: myName, kind } = anyOwner ? { me: "", name: "", kind: "id" as const } : conductorIdentity(process.env, !readOnly);
+  const ownerLine = () => conductorRecord(me, kind, conductorMeta(process.env, herdrAgent), myName);
   if (from !== undefined) {
-    if (!from) { console.error(USAGE); return 2; }
     const q = from.toLowerCase();
     const liveNames = herdrNames(); // one herdr lookup for every issue being searched, not one per issue
     const hits = (existsSync(O) ? readdirSync(O).filter((x) => !x.startsWith(".")) : []).flatMap((d) => {
@@ -176,7 +186,7 @@ export async function claim(argv: string[]): Promise<number> {
     console.log(`taken over: ${hits.map((h) => h.id).join(" ")} (now ${myName || me})`);
     return 0;
   }
-  if (!id) { console.error("give the issue ID"); return 2; }
+  if (!id) return 2;
   mkdirSync(join(O, id), { recursive: true });
   const F = join(O, id, "owner");
   await acquire("claims", process.pid, `claim ${id}`); // one claim at a time

@@ -23,6 +23,7 @@ import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
+import { accountLabel } from "../conductor-id.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 import { collectProgress, inactivityMs, type Progress, type ProgressAgent } from "../progress.js";
@@ -312,7 +313,7 @@ async function conductors(wss: string[]): Promise<Conductor[]> {
       const t = read(join(O, id, "owner")).trim();
       if (!t) continue;
       const who = field(t, "pane"), at = Date.parse(field(t, "at")) || 0;
-      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: field(t, "account"), alive: false, issues: [], at, name: nameOf(t) };
+      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: accountLabel(t), alive: false, issues: [], at, name: nameOf(t) };
       if (!c.name) c.name = nameOf(t);
       try {
         const x = cachedRounds(ws, id, max);

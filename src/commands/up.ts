@@ -44,7 +44,6 @@ export function plan(workspace: string, args: string[], commandPath = cliPath): 
   const commands = [
     ["new-session", "-d", "-s", session, "-n", "conductor", "-c", workspace, conductor],
     ["set-environment", "-t", session, "ORQ_TERMINAL", "tmux"],
-    ["set-environment", "-t", session, "ORQ_CONDUCTOR_ID", session],
     ["set-option", "-t", session, "@orq_ws", workspace],
     ["set-option", "-t", session, "@orq_session", session],
     ["set-option", "-t", session, "status-interval", "15"],
