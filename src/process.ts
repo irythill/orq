@@ -5,8 +5,9 @@
  * and kills the whole tree above the cap; "off" applies no cap. "auto" = kernel when available, else
  * watchdog.
  */
+import { lstatSync } from "node:fs";
 import { getPriority, setPriority } from "node:os";
-import { resolve as resolvePath } from "node:path";
+import { extname, resolve as resolvePath } from "node:path";
 import { type ChildProcess, execFile, spawn, spawnSync, type StdioOptions } from "./spawn.js";
 
 /** `env` with `PWD` (whatever its spelling: `Pwd`, `pwd`...) set to `folder`, resolved: OpenCode and other tools
@@ -227,7 +228,7 @@ export interface RunOpts {
   cap?: number; swap?: number; mode?: MemMode; unit?: string; intervalMs?: number; timeoutMs?: number; cwd?: string; priority?: Priority;
   stdio?: StdioOptions; env?: NodeJS.ProcessEnv; onSpawn?: (c: ChildProcess) => void;
   onTimeout?: () => void;
-  quote?: boolean; // Windows shell (.cmd shims): quote each argument instead of passing a command line as is
+  quote?: boolean; // Windows: keep each argument intact (a native program starts without a shell, a .cmd shim gets quoted arguments) instead of passing a command line as is
   tty?: boolean; // an interactive screen (-T): stays in the terminal's session; the watchdog kills its tree pid by pid
   onError?: (e: NodeJS.ErrnoException) => void; // the command could not start (E2BIG, ENOENT, EACCES...): rc is SPAWN_FAILED
 }
@@ -246,6 +247,32 @@ function startFailed(e: unknown, o: RunOpts): Promise<number> {
 /** cmd.exe quoting for one argument (only used when Windows needs a shell). */
 export const winQuote = (a: string) => /[\s"&|<>^%()]/.test(a) || a === "" ? `"${a.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"` : a;
 
+/**
+ * Full path of the first PATH/PATHEXT match for a bare command name on Windows, or undefined (no match, or `cmd` is
+ * already a path). `env` and `cwd` are the ones the child will get.
+ */
+export function resolveCommand(cmd: string, env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string | undefined {
+  if (!cmd || /[\\/:]/.test(cmd)) return undefined;
+  // Of two spellings of a name (Path, PATH), Node gives the child the first in sort order.
+  const get = (name: string) => env[Object.keys(env).sort().find((k) => k.toUpperCase() === name) ?? name];
+  const exts = (get("PATHEXT") || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  const names = [...(extname(cmd) ? [cmd] : []), ...exts.map((e) => cmd + e)];
+  for (const d of (get("PATH") ?? "").replace(/"/g, "").split(";")) if (d)
+    for (const n of names) {
+      const file = resolvePath(cwd, d, n);
+      // lstat: existsSync is false for the Microsoft Store's app aliases, which do start.
+      try { if (!lstatSync(file).isDirectory()) return file; } catch { /* not here */ }
+    }
+  return undefined;
+}
+
+/**
+ * Does Windows start `cmd` through cmd.exe? `ext` is the extension of what resolveCommand found (undefined = nothing).
+ * A path other than an .exe always does. Shared by runCapped and `orq agent`'s size check, so they can't disagree.
+ */
+export const viaCmdExe = (cmd: string, ext?: string): boolean =>
+  !/\.exe$/i.test(cmd) && (/[\\/:]/.test(cmd) || !/^\.(exe|com)$/i.test(ext ?? ""));
+
 const gb = (b: number) => `${(b / 2 ** 30).toFixed(1)} GB`;
 
 /** Run `cmd args` with stdio inherited, under the cap; resolves to the exit code (137 = killed for memory). */
@@ -263,11 +290,14 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   }
   const win = process.platform === "win32";
   // Own process group on Linux/macOS, so the whole tree can be killed at once (not for a screen: it needs the terminal).
-  // Windows: a shell only for .cmd/.bat shims (npx, claude…); an .exe runs directly (paths with spaces stay intact).
-  const shell = win && !/\.exe$/i.test(cmd), q = shell && o.quote;
+  // Windows: with `quote`, a shell only for what is not a native program (.cmd/.bat shims: npx, claude…); without it,
+  // for everything but an explicit .exe.
+  const found = win && o.quote ? resolveCommand(cmd, env, o.cwd) : undefined;
+  const shell = win && viaCmdExe(cmd, found && extname(found)), q = shell && o.quote;
+  const file = found && !shell && !/\.exe$/i.test(cmd) ? found : cmd;
   let child: ChildProcess;
   try {
-    child = spawn(q ? winQuote(cmd) : cmd, q ? args.map(winQuote) : args,
+    child = spawn(q ? winQuote(cmd) : file, q ? args.map(winQuote) : args,
       { stdio: o.stdio ?? "inherit", cwd: o.cwd, env, detached: !win && !o.tty, shell });
   } catch (e) { return startFailed(e, o); }
   applyPriority(child.pid, o.priority);
