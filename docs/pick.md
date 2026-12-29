@@ -115,8 +115,9 @@ Other agents get no readings (nothing is guessed), and a reading the stream does
 | the same tool error N times in a row (numbers ignored, so a tsc error at a moved line matches) | `same_error = 6` | stop, `reason=loop error=<message> count=<n>` |
 | N turns with no change in the worktree (write runs) | `no_progress_turns = 150` | stop, `reason=loop turns=<n>` |
 | a follow-up (`-R`) that names many files the run never touched | `scope_new_files = 6` | warning at launch: a separate agent may fit better |
-| `-R` on a session whose last turn re-sent more than the `context` soft limit | (the `context` soft limit) | note at launch: keep `-R` |
-| `-R` on a session whose last turn re-sent more than the `context` hard limit | (the `context` hard limit) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary |
+| `-R` on a session whose last turn re-sent more than the `context` soft limit, with the session's turns (saved `session_turns`/`turns`, or its transcript, whichever is larger) still below the `turns` soft limit | (the `context` soft limit) | note at launch: keep `-R` |
+| `-R` on a session whose last turn re-sent more than the `context` soft limit AND whose turns are at or past the `turns` soft limit too | (the `context` and `turns` soft limits) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary — same as the context hard limit below, with both readings and the previous run's last `.guard` lines shown |
+| `-R` on a session whose last turn re-sent more than the `context` hard limit | (the `context` hard limit) | warning at launch: start a fresh agent with `--fresh "context"`, the same pick and a summary, whatever the turns |
 
 A `reason=loop` stop also adds `dirty=yes|no`: whether the worktree still has uncommitted changes at the cut. `cmd`
 and `error` are single-line, truncated, and percent-encoded if they contain whitespace (same `key=value` rule as the
@@ -129,7 +130,10 @@ line carries the same fields as written, still percent-encoded — a raw space t
 A stop is `status=fail rc=3 reason=budget|loop`: the work stays in the worktree and the session, `<prefix>.out.md`
 says why and with which readings, and `<prefix>.guard` logs every warning and stop. Re-plan rather than repeat the same
 instructions with `-R`. `orq board` shows each run's turns, tokens and context (`412t 1.2M 180k ctx`) and its latest
-warning; `<prefix>.meter.json` keeps the readings. `0` turns one check off, `policy.guard = false` all of them;
+warning; `<prefix>.meter.json` keeps the readings. `turns` there is always this run's own; a resumed (`-R`) run also
+saves `session_turns`, this run's turns added to the session's turns before it — the reading the `-R` turns-and-context
+warning above judges against `policy.budget.turns`, so a long session still reads as long after a short fix round.
+`0` turns one check off, `policy.guard = false` all of them;
 `[policy.budget.impl]`, `[policy.budget.review]` (read only runs) and `[policy.budget.<level>]` (`orq agent --level <level>`)
 override the base values.
 

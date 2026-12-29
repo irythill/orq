@@ -163,10 +163,13 @@ export function judge(m: Meter, b: Budget, warned: Set<string>, write: boolean):
   return { warn };
 }
 
-/** The meter as saved in <prefix>.meter.json (and the board's state file): readings, top edited files, warnings. */
-export function snapshot(m: Meter, warnings: string[]): Obj {
+/** The meter as saved in <prefix>.meter.json (and the board's state file): readings, top edited files, warnings.
+ *  `priorTurns`, when given (a `-R` run only, src/commands/agent.ts priorSessionTurns), is this run's turns added to
+ *  the session's turns before it; the field is left out when there is nothing to add (a session's first run). */
+export function snapshot(m: Meter, warnings: string[], priorTurns?: number): Obj {
   const top = Object.entries(m.edits).sort((x, y) => y[1] - x[1]).slice(0, 20);
   return { turns: m.turns, ...(m.tokens !== undefined ? { tokens: m.tokens } : {}), ...(m.context !== undefined ? { context: m.context } : {}),
+    ...(priorTurns ? { session_turns: priorTurns + m.turns } : {}),
     edits: Object.fromEntries(top), ...(warnings.length ? { warnings } : {}) };
 }
 
@@ -223,8 +226,19 @@ export function newScope(followUp: string, earlier: string, edited: string[]): s
 }
 
 /** The meter a previous run on the prefix saved, if any. */
-export function readMeter(prefix: string): (Obj & { context?: number; edits?: Record<string, number> }) | undefined {
+export function readMeter(prefix: string): (Obj & { turns?: number; session_turns?: number; context?: number; edits?: Record<string, number> }) | undefined {
   try { return JSON.parse(readFileSync(`${prefix}.meter.json`, "utf8")) as Obj; } catch { return undefined; }
+}
+
+/** The turns in a whole Claude transcript, counted the same way `feed` counts a run's own stream (a repeated
+ *  message id is one turn) — the session-turns reading `-R` warns on, for a session with no `.meter.json` of its own
+ *  (its account, or `orq agent`'s own prefix, changed between runs) or one a short follow-up run would undercount. */
+export function transcriptTurns(file: string): number {
+  const m = newMeter();
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch { return 0; }
+  for (const l of text.split("\n")) feed(m, l);
+  return m.turns;
 }
 
 /**

@@ -9479,6 +9479,36 @@ setInterval(() => {}, 1000);\n`);
   assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 7);
 });
 
+test("run guard: session_turns accumulates over -R runs on the same prefix (first run's turns plus the follow-up's)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  Object.assign(env, { ORQ_TERMINAL: "plain", ORQ_GUARD_TICK_S: "5" });
+  const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, content: [] } });
+  const script = (ids: string[]) => ids.map((id) => `console.log(${JSON.stringify(line(id))});`).join("\n") + "\n";
+  const first = join(root, "first.mjs");
+  writeFileSync(first, script(["m1", "m2", "m3"]));
+  const resumed = join(root, "resumed.mjs");
+  writeFileSync(resumed, script(["m4", "m5"]));
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { fake: { run: `'${process.execPath}' '${first}'`, resume: `'${process.execPath}' '${resumed}' [-R {session}]`,
+      write: "", format: "claude", mem_max: "off" } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "fix it\n");
+  const O = join(root, "out", "impl-x");
+  const r = run("agent", "-a", "fake", "-t", "fix", "-d", join(root, "w"), "-o", O, "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 3);
+  assert.equal(existsSync(`${O}.meter.json`) && "session_turns" in JSON.parse(readFileSync(`${O}.meter.json`, "utf8")), false); // a first run: nothing to add yet
+  const f = run("agent", "-a", "fake", "-t", "fix", "-d", join(root, "w"), "-o", O, "-R", "S1", "--", join(root, "p.md"));
+  assert.equal(f.status, 0, f.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  const meter = JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number; session_turns: number };
+  assert.equal(meter.turns, 2); // this run's own turns
+  assert.equal(meter.session_turns, 5); // the first run's 3 plus this run's 2
+});
+
 test("run guard: a subagent's turns count, but its context is not the session's", async () => {
   const { feed, newMeter } = await import("./run-guard.js");
   const mt = newMeter(), u = (n: number) => ({ input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: n, output_tokens: 1 });
@@ -9533,6 +9563,73 @@ test("agent -R context band: soft keeps -R, hard asks for a fresh agent", async 
   assert.match(at(313_000), /keep -R/);
   assert.doesNotMatch(at(313_000), /--fresh/);
   assert.match(at(650_000), /--fresh "context"/);
+});
+
+test("agent -R context band: context soft and session turns soft together ask for a fresh agent too", async () => {
+  const { followUpWarnings } = await import("./commands/agent.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ctx-turns-")), O = join(dir, "impl-api"), P = join(dir, "fix-1.md");
+  writeFileSync(P, "1. fix it\n");
+  const b = { context: [300_000, 600_000], turns: [50, 100], scope_new_files: 0 } as never;
+  const meter = (fields: object) => writeFileSync(`${O}.meter.json`, JSON.stringify(fields));
+  // Context soft, turns below its own soft: the plain "keep -R" message, same as with no turns budget at all.
+  meter({ context: 313_000, turns: 10 });
+  assert.match(followUpWarnings(O, P, "s-1", b).join("\n"), /keep -R/);
+  // Context soft AND session turns at/above its soft: a fresh-agent warning naming both readings.
+  meter({ context: 313_000, turns: 64 });
+  let msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /64 turns/);
+  assert.match(msg, /policy\.budget\.turns soft 50/);
+  assert.match(msg, /--fresh "context"/);
+  // session_turns (accumulated over -R runs) wins over the last run's own turns when it is the larger reading.
+  meter({ context: 313_000, turns: 5, session_turns: 70 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /70 turns/);
+  // Turns alone, past soft, with context still under its own soft: no message at all (turns never fires alone).
+  meter({ context: 100_000, turns: 999, session_turns: 999 });
+  assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  // Context at hard: today's message, unaffected by how many turns the session has.
+  meter({ context: 650_000, turns: 999 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /--fresh "context"/);
+  assert.doesNotMatch(msg, /turns/);
+  // policy.budget.turns off (soft 0): the combined warning never fires, even past both limits.
+  const bOff = { context: [300_000, 600_000], turns: [0, 0], scope_new_files: 0 } as never;
+  meter({ context: 313_000, turns: 999 });
+  assert.match(followUpWarnings(O, P, "s-1", bOff).join("\n"), /keep -R/);
+  // The previous run's guard warn/stop lines (no timestamp, capped, last 3) are folded into the fresh-agent warning.
+  writeFileSync(`${O}.guard`, "2024-01-01T00:00:00.000Z warn turns=60 >= 50 (soft)\n2024-01-01T00:00:05.000Z stop reason=loop foo edited 5 times\n");
+  meter({ context: 313_000, turns: 64 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /previous run: warn turns=60 >= 50 \(soft\) \| stop reason=loop foo edited 5 times/);
+  // A saved meter from a different, still-recorded session on the same prefix is ignored entirely.
+  writeFileSync(`${O}.id`, "s-2\n");
+  meter({ context: 313_000, turns: 64 });
+  assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("agent -R context band: priorSessionTurns prefers session_turns, falls back to turns, and a transcript's own count can beat both", async () => {
+  const { priorSessionTurns } = await import("./commands/agent.js");
+  const { transcriptTurns } = await import("./run-guard.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-prior-turns-")), O = join(dir, "impl-api");
+  writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 12 }));
+  assert.equal(priorSessionTurns(O, "s-1"), 12);
+  writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 12, session_turns: 40 }));
+  assert.equal(priorSessionTurns(O, "s-1"), 40);
+  const oldClaude = process.env.CLAUDE_CONFIG_DIR;
+  const cdir = join(dir, "claude");
+  mkdirSync(join(cdir, "projects", "-repo"), { recursive: true });
+  writeFileSync(join(cdir, "projects", "-repo", "s-1.jsonl"), readFileSync(join(GUARD_FIX, "budget.jsonl"), "utf8"));
+  process.env.CLAUDE_CONFIG_DIR = cdir;
+  try {
+    assert.equal(transcriptTurns(join(cdir, "projects", "-repo", "s-1.jsonl")), 3); // budget.jsonl: msg_0..msg_2, a repeated id is one turn
+    assert.equal(priorSessionTurns(O, "s-1"), 40); // the saved session_turns (40) still beats the transcript's own count (3)
+    writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 1, session_turns: 1 }));
+    assert.equal(priorSessionTurns(O, "s-1"), 3); // now the transcript's count is the larger reading
+  } finally {
+    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("enabled: pick skips a disabled agent or account, with the reason", () => {
