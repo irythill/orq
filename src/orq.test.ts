@@ -3520,7 +3520,7 @@ test("runTests: a suite runs without the conductor's identity", async () => {
 test("runTests: a suite gets PWD matching the worktree it runs in, not the caller's stale one (#420)", async () => {
   const { runTests } = await import("./testrun.js");
   const root = mkdtempSync(join(tmpdir(), "orq-suite-pwd-")), file = join(root, "suite.mjs"), old = process.env.PWD;
-  writeFileSync(file, 'require("fs").writeFileSync("pwd.txt", process.env.PWD || "");');
+  writeFileSync(file, 'import { writeFileSync } from "node:fs";\nwriteFileSync("pwd.txt", process.env.PWD || "");\n');
   process.env.PWD = join(tmpdir(), "a-stale-caller-folder-that-does-not-match");
   try {
     const r = await runTests(root, ["node", file], { mode: "off" }, { say: () => {}, slots: 1, cleanup: [] }, 30_000);
