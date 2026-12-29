@@ -4007,8 +4007,10 @@ test("conductor: a second launch under the same chosen ORQ_CONDUCTOR_ID is refus
   const pidFile = join(root, "hangs.pid");
   // Claims nothing; just keeps the conductor process (and the pid its registration carries) alive until killed —
   // its own pid is written out so the test can be sure it (and not just the orq conductor wrapper) is gone after.
-  writeFileSync(hangs, `require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-setInterval(() => {}, 1000);`);
+  // Ends by itself after 30s as a last resort, in case the explicit kill below never reaches it.
+  writeFileSync(hangs, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {}, 30_000);`);
   writeFileSync(exits, "console.log(\"ok\");");
   assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
   let configN = 0;
@@ -4020,21 +4022,30 @@ setInterval(() => {}, 1000);`);
   // stdio ignored: a pipe held open by the fake agent (a grandchild `first` doesn't itself own) would otherwise
   // keep `first`'s stdio streams from ever closing, hanging the "close" wait below forever (#122).
   const first = spawn(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws, stdio: "ignore" });
+  // Attached right away: once `first` has already exited, "exit" never fires for a listener added later (it may
+  // have already by the time the registration/pid-file wait below returns). Bounded, so a hang here fails the
+  // test loudly instead of blocking the whole suite.
+  let timer: NodeJS.Timeout;
+  const exited = Promise.race([new Promise((res) => first.on("exit", res)),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000); })]);
   try {
-    for (let i = 0; !existsSync(regFile) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; !(existsSync(regFile) && existsSync(pidFile)) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
     assert.ok(existsSync(regFile), "the first conductor registered before blocking on its agent");
+    assert.ok(existsSync(pidFile), "the fake agent wrote its own pid before blocking");
     const second = spawnSync(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws, encoding: "utf8" });
     assert.equal(second.status, 2);
     assert.match(second.stderr, /already held by/);
   } finally {
-    // Bounded: a hang here must fail the test loudly, never block the whole suite.
-    const exited = Promise.race([new Promise((res) => first.on("exit", res)),
-      new Promise((_, rej) => setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000))]);
     first.kill();
-    await exited;
-    // The fake agent is a grandchild of this test, not a direct child: killing `first` alone doesn't reach it.
-    const hangPid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined;
-    if (hangPid) try { process.kill(hangPid, "SIGKILL"); } catch { /* already gone */ }
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer!);
+      // The fake agent is a grandchild of this test, not a direct child: killing `first` alone doesn't reach it.
+      // Nested so it runs even when `exited` above rejected (the wait timed out) — no process may outlive the test.
+      const hangPid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined;
+      if (hangPid) try { process.kill(hangPid, "SIGKILL"); } catch { /* already gone */ }
+    }
   }
   // The holder is gone: a restart is accepted, not blocked by its now-dead registration.
   const restarted = spawnSync(process.execPath, [CLI, "conductor"],
@@ -8051,25 +8062,41 @@ console.log(JSON.stringify({ id: process.env.ORQ_CONDUCTOR_ID, name: process.arg
 
 test("claim: an owner whose recorded process is still running is refused; only a gone one is confirmed dead (#122)", async () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), fake = join(root, "fake.mjs");
-  // Claims X-1, then blocks: this conductor's own process (named by its claim's proc=) stays alive until killed.
+  const pidFile = join(root, "fake.pid");
+  // Claims X-1, then blocks: this conductor's own process (named by its claim's proc=) stays alive until killed —
+  // its own pid is written out so the test can be sure it (and not just the orq conductor wrapper) is gone after.
   writeFileSync(fake, `import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 const r = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "claim", "-w", ${JSON.stringify(ws)}, "X-1"], { encoding: "utf8" });
 process.stdout.write(r.stdout);
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 setInterval(() => {}, 1000);`);
   assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
   const config = join(root, "conductor.json");
   writeFileSync(config, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } }));
   const owner = join(ws, ".orquestra", "X-1", "owner");
   const first = spawn(process.execPath, [CLI, "conductor"], { env: { ...env, ORQ_CONFIG: config }, cwd: ws, stdio: "ignore" });
+  // Attached right away: once `first` has already exited, "close" never fires for a listener added later. Bounded,
+  // so a hang here fails the test loudly instead of blocking the whole suite.
+  let timer: NodeJS.Timeout;
+  const exited = Promise.race([new Promise((res) => first.on("close", res)),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000); })]);
   try {
     for (let i = 0; !existsSync(owner) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
     assert.ok(existsSync(owner), "the conductor claimed X-1 before blocking");
     const second = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: "b" }, encoding: "utf8" });
     assert.equal(second.status, 1); assert.match(second.stdout, /owned by another conductor/);
   } finally {
-    const exited = new Promise((res) => first.on("close", res));
     first.kill();
-    await exited;
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer!);
+      // The fake agent is a grandchild of this test, not a direct child: killing `first` alone doesn't reach it.
+      // Nested so it runs even when `exited` above rejected (the wait timed out) — no process may outlive the test.
+      const fakePid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined;
+      if (fakePid) try { process.kill(fakePid, "SIGKILL"); } catch { /* already gone */ }
+    }
   }
 });
 
