@@ -1,17 +1,18 @@
 // orq handoff — moves a conductor whose Claude account is running out to a new herdr space on the account with the most
 // room. Meant for a timer (setup/orq-handoff.timer), so a long issue survives the 5h window without the user around.
-//   conductors   alive herdr owners and registrations in .orquestra/.conductors
+//   conductors   alive herdr owners and registrations in .orquestra/.conductors (kind=id ones have no pane to move)
 //   trigger      5h at or over conductor.handoff_at (default 85), or week at policy.quota_week: it can still answer
 //   target       among accounts under handoff_at, not blocked and under conductor.max_per_account (default 2)
 //                conductors: fewest conductors first, then the lowest tighter window; none left = notify the user
 //   move         new space → herdr-conductor, wait for idle, owners rewritten, children's notices redirected (notify in
 //                src/testrun.ts), then the new conductor resumes from .orquestra/ and the old one is told to stop.
 // The old space stays open: it may hold context, and the user closes it. Waits on a trust dialog = no move, notifies.
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { seedClaudeTrust } from "../claude-trust.js";
+import { claudeAccountOf, conductorRecord, registrationFile, UNKNOWN } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { acquire, release } from "../lock.js";
@@ -109,7 +110,7 @@ export function owners(ws: string) {
     if (!existsSync(f)) continue;
     const t = readFileSync(f, "utf8").trim(), pane = field(t, "pane");
     if ((field(t, "kind") || "herdr") !== "herdr" || !aliveOwner(t)) continue;
-    const c = by.get(pane) ?? { pane, dirBase: field(t, "account"), name: nameOf(t), issues: [] };
+    const c = by.get(pane) ?? { pane, dirBase: claudeAccountOf(t), name: nameOf(t), issues: [] };
     c.issues.push(id); by.set(pane, c);
   }
   const regs = join(O, ".conductors");
@@ -117,8 +118,8 @@ export function owners(ws: string) {
     const f = join(regs, file), t = readFileSync(f, "utf8").trim(), pane = field(t, "pane");
     if (!pane || (field(t, "kind") || "herdr") !== "herdr") continue;
     if (!aliveOwner(t)) continue;
-    const c = by.get(pane) ?? { pane, dirBase: field(t, "account"), name: nameOf(t), issues: [] };
-    if (!c.dirBase) c.dirBase = field(t, "account");
+    const c = by.get(pane) ?? { pane, dirBase: claudeAccountOf(t), name: nameOf(t), issues: [] };
+    if (!c.dirBase) c.dirBase = claudeAccountOf(t);
     if (!c.name) c.name = nameOf(t);
     by.set(pane, c);
   }
@@ -152,16 +153,15 @@ async function move(ws: string, c: ReturnType<typeof owners>[number], to: string
       if (context) writeFileSync(contextPath, `${context}\n`);
     } catch { /* Failed or malformed reads do not interrupt the handoff. */ }
   }
+  const record = () => conductorRecord(pane, "herdr", { agent: "claude", account: basename(dir), sid: UNKNOWN, transport: `herdr:${pane}` }, label);
   await acquire("claims", process.pid, `handoff ${c.pane}`);
   try {
-    for (const id of c.issues) writeAtomic(join(ws, ".orquestra", id, "owner"),
-      `pane=${pane} kind=herdr account=${basename(dir)} at=${new Date().toISOString()} name=${label}\n`);
+    for (const id of c.issues) writeAtomic(join(ws, ".orquestra", id, "owner"), record());
     writeAtomic(handoffFile(c.pane), pane);
     rmSync(handoffFile(pane), { force: true }); // the new pane is live: a leftover redirect out of it would make a cycle
     const regs = join(ws, ".orquestra", ".conductors"); mkdirSync(regs, { recursive: true });
-    writeAtomic(join(regs, pane.replace(/[^A-Za-z0-9_-]/g, "_")),
-      `pane=${pane} kind=herdr account=${basename(dir)} at=${new Date().toISOString()} name=${label}\n`);
-    rmSync(join(regs, c.pane.replace(/[^A-Za-z0-9_-]/g, "_")), { force: true });
+    writeAtomic(join(regs, registrationFile(pane, "herdr")), record());
+    rmSync(join(regs, registrationFile(c.pane, "herdr")), { force: true });
   } finally { release("claims", process.pid); }
   const ids = c.issues.join(" ");
   const fullPrompt = handoffPrompt(c.issues, existsSync(contextPath) ? contextPath : undefined);

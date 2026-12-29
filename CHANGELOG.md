@@ -12,6 +12,21 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   baseline from the moment it spawns the agent, so a board that wasn't running yet still reports idle correctly on
   its first run — whether the agent has been idle since launch, or went idle after working for a while. (#46)
 
+### Changed
+- Outside herdr, a conductor is no longer identified as `<user>@<host>`, which every conductor of a machine shared: a
+  second one was told "already yours" for the first one's issue. The id is now the herdr pane, else `ORQ_CONDUCTOR_ID`,
+  else one `orq conductor` allocates per launch, else the harness's own session (Claude Code, Codex, OpenCode, Antigravity). With none of them,
+  `orq claim` refuses every write (exit 2) and says how to get one, and `orq inbox` lists nothing but `--any`.
+  **Migration:** a claim held by `<user>@<host>` counts as another conductor's; take it with `orq claim -f <ID>`, which
+  also brings its pending inbox events. An agent opened inside a conductor's session doesn't share its id. See [Daily use](docs/daily-use.md#conductor-identity). (#122)
+- Claim records gain `agent=`, `sid=` (harness session) and `transport=`; `account=` no longer carries the agent, and
+  is `unknown` instead of a Claude folder when the conductor is not known to be Claude. Older records stay readable. (#122)
+- `orq conductor` and `orq claim --register` register the conductor in `.orquestra/.conductors` on every terminal, not
+  only in herdr. (#122)
+- Agents and test suites started by orq no longer inherit the conductor's identity (`ORQ_CONDUCTOR_*`, its harness session,
+  its herdr pane), so they can't claim, release or read events as the conductor; their own events still go to it. `orq up`
+  sets `ORQ_CONDUCTOR_ID` for the conductor's window only, not for the whole tmux session. (#122)
+
 ### Fixed
 - `orq board`'s CPU-idle baselines (`<state>/board/cpu.json`) could be deleted for agents that were still running,
   whenever a process table read failed or a board call was scoped to a subset of workspaces; pruning now only
@@ -26,6 +41,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   `agents.<name>.subagent_wait_min` minutes (default 30, 0 = no limit), the runner signals it anyway, tentatively, as
   `status=unconfirmed reason=subagents`; `orq wait` returns on this one right away (its own wait was already
   bounded), unlike `reason=no-hook`, which it still holds. (#405)
+- On Windows, console windows no longer flash on the screen while agents, verifies and their notices run in the background:
+  every process orq starts, and the OpenCode `-T` plugin it generates, now hides its window by default. (#414)
 
 ## [0.38.0] — 2026-12-28
 

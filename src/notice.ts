@@ -6,10 +6,10 @@
  * and a desktop notification if allowed); successes stay quiet. `orq board` reads the same log to
  * show failures that were not delivered or not yet acknowledged.
  */
-import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn, spawnSync } from "./spawn.js";
 import { getPath, loadConfig } from "./config.js";
 import { allEvents, hasState, isSuperseded, setState } from "./inbox.js";
 import { handoffFile, issueOf, stateDir } from "./paths.js";

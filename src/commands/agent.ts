@@ -1,6 +1,5 @@
 /** Launches agents, tracks their sessions and results, and enforces run and TUI lifecycle limits. */
 import { agentSwitch } from "../enabled.js";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -11,6 +10,7 @@ import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
 import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
+import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "../claude-trust.js";
@@ -22,6 +22,7 @@ import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
+import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
 import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
@@ -86,8 +87,8 @@ function inheritedRetry(): { tried: string[]; left: number } | undefined {
 
 /** This run's owner (src/inbox.ts): the conductor launching it, except an automatic review retry (retryReview,
  *  below), a detached relaunch whose own conductorIdentity() would be meaningless — it keeps ORQ_REVIEW_RETRY_OWNER,
- *  the identity of the run it replaces. */
-const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER || conductorIdentity().me;
+ *  the identity of the run it replaces. "" (no identity) leaves the run's events unaddressed (src/inbox.ts). */
+const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER ?? conductorIdentity().me;
 
 /** Starting work on prefix `O` again: ack this conductor's already-consumed inbox events for its issue (never
  *  unconsumed ones — an unread failure from another front must stay). A no-op outside the issue flow. */
@@ -652,7 +653,7 @@ function liveSiblingReview(O: string): string | undefined {
 }
 
 /** OpenCode (v2) plugin for -T: when the main session's run ends, its last answer goes to `orq agent --turn`. */
-function opencodePlugin(O: string, hook: string[]): string {
+export function opencodePlugin(O: string, hook: string[]): string {
   return `// orq agent -T end of turn (generated)
 import { writeFileSync } from "fs"; import { spawn } from "child_process";
 export default {
@@ -672,7 +673,7 @@ export default {
         } else if (e.type.startsWith("session.execution.") && e.type !== "session.execution.started") {
           const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? d.error?.data?.message ?? (typeof d.error === "string" ? d.error : d.error ? JSON.stringify(d.error) : "");
           writeFileSync(f, (text.get(id)?.parts ?? []).filter((x) => x !== undefined).join("\\n"));
-          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore" }).unref();
+          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
         }
       }
     })().catch(() => {});
@@ -1290,6 +1291,14 @@ function blockAccount(acct: string, why: string): void {
   spawnSync(process.execPath, [CLI, "block", acct, "--quota", "--reason", `quota guard: ${why}`], { stdio: "ignore", timeout: 30_000 });
 }
 
+/** The agent's environment: the runner's without the conductor's identity, plus the agent's own settings. The runner keeps
+ *  the identity for what it does on the conductor's behalf (the review retry); notices and events use the job's fields. */
+export function childEnv(j: Pick<Job, "env" | "unset" | "cap" | "parent">, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...workerEnv(base, j.parent), ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? base.NODE_OPTIONS, heapMB(j.cap)) };
+  for (const k of j.unset) delete env[k];
+  return env;
+}
+
 /** The files of a run that move to <prefix>.try<n> when it is retried (the relaunch writes its own .diff and .prompt.md). */
 const TRY_FILES = [".out.md", ".log", ".run.sh", ".job.json", ".id", ".refs"];
 
@@ -1478,8 +1487,7 @@ async function runJob(file: string): Promise<number> {
     };
     if (!pre()) rc = 2;
     else {
-      const env: NodeJS.ProcessEnv = { ...process.env, ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, heapMB(j.cap)) };
-      for (const k of j.unset) delete env[k];
+      const env = childEnv(j);
       // Ctrl+C belongs to the agent (it reaches us too, as part of the terminal's foreground group). The screen going
       // away (tab or tmux server closed) still ends the agent and cleans up.
       let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, cpuWatch: { clear: () => void } | undefined;
@@ -1606,8 +1614,7 @@ async function runJob(file: string): Promise<number> {
   let spawnErr: NodeJS.ErrnoException | undefined;
   if (!pre()) rc = 2;
   else {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, heapMB(j.cap)) };
-    for (const k of j.unset) delete env[k];
+    const env = childEnv(j);
     const kmode = resolveMode(j.mode, j.cap);
     let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined,
       progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve(), cpuWatch: { clear: () => void } | undefined;

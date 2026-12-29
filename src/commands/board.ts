@@ -1,9 +1,9 @@
 /** Renders the live orchestration board from orq's state files and cached quota/CI data. */
-import { execFile, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from "node:fs";
 import { freemem, homedir, totalmem } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFile, spawn } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { colorMode } from "../banner.js";
 import { collectCi, collectedAt, type CiEntry, loadCache as loadCiCache } from "../ci.js";
@@ -24,6 +24,7 @@ import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
+import { accountLabel } from "../conductor-id.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 import { collectProgress, inactivityMs, type Progress, type ProgressAgent } from "../progress.js";
@@ -89,7 +90,7 @@ async function frontReviews(folders: ReturnType<typeof frontFolders>): Promise<B
     if (cached) return cached;
     const head = new Promise<string>((res) => {
       if (!existsSync(join(worktree, ".git"))) { res(""); return; }
-      execFile("git", ["-C", worktree, "rev-parse", "--verify", "HEAD"], { timeout: 5000, windowsHide: true }, (err, stdout) => res(err ? "" : stdout.trim()));
+      execFile("git", ["-C", worktree, "rev-parse", "--verify", "HEAD"], { timeout: 5000 }, (err, stdout) => res(err ? "" : stdout.trim()));
     });
     heads.set(worktree, head);
     return head;
@@ -307,7 +308,7 @@ export async function progressAgentRows(now = Date.now(), workspaces?: string[])
 
 const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
 const herdrAlive = (id: string) => new Promise<boolean>((res) =>
-  execFile("herdr", ["agent", "get", id], { timeout: 5000, windowsHide: true }, (e) => res(!e)));
+  execFile("herdr", ["agent", "get", id], { timeout: 5000 }, (e) => res(!e)));
 
 const roundsCache = new Map<string, { sig: string; x: Metrics | undefined }>();
 function cachedRounds(ws: string, id: string, max: number): Metrics | undefined {
@@ -327,7 +328,7 @@ async function conductors(wss: string[]): Promise<Conductor[]> {
       const t = read(join(O, id, "owner")).trim();
       if (!t) continue;
       const who = field(t, "pane"), at = Date.parse(field(t, "at")) || 0;
-      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: field(t, "account"), alive: false, issues: [], at, name: nameOf(t) };
+      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: accountLabel(t), alive: false, issues: [], at, name: nameOf(t) };
       if (!c.name) c.name = nameOf(t);
       try {
         const x = cachedRounds(ws, id, max);
@@ -401,7 +402,7 @@ function startCollect(): void {
   const lock = join(qdir(), "quota.pid");
   if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
-  const c = spawn(process.execPath, [CLI, "board", "--collect-quota"], { detached: true, stdio: "ignore", windowsHide: true });
+  const c = spawn(process.execPath, [CLI, "board", "--collect-quota"], { detached: true, stdio: "ignore" });
   if (c.pid) writeAtomic(lock, String(c.pid));
   c.unref();
 }
@@ -420,7 +421,7 @@ export function startCollectCi(wss: string[]): void {
   if (collecting(lock)) return;
   mkdirSync(qdir(), { recursive: true });
   const c = spawn(process.execPath, [CLI, "board", ...wss.flatMap((w) => ["-w", w]), "--collect-ci"],
-    { detached: true, stdio: "ignore", windowsHide: true });
+    { detached: true, stdio: "ignore" });
   if (c.pid) writeAtomic(lock, String(c.pid));
   c.unref();
 }

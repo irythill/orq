@@ -4,9 +4,9 @@
 // Review accepts --count auto|1|2 (default 1); a requested second pick follows review policy and keeps the first pick if unavailable.
 // `orq pick fix --same <file>`: the implementer's saved pick, effort one level up (no choice, nothing recorded).
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { isCommitBase, missingBinary } from "../agents.js";
 import { DEFAULTS, loadConfig, merge, type Obj } from "../config.js";
 import { acctKey, asArgs, coolingDown, escalate, parseQuota, modelFor, parseWindows, pick as choose, pickSecondReview, secondReview, type PickInput, type ReviewCount } from "../pick.js";

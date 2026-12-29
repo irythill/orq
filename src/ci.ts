@@ -8,10 +8,10 @@
  * owning conductor, gated by `${state}:${head SHA}` so a repeat collection of the same commit doesn't
  * re-notify, but a new still-red commit does.
  */
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { spawnSync } from "./spawn.js";
 import { aliveOwner } from "./commands/claim.js";
 import { writeAtomic } from "./fsutil.js";
 import { persistCiEvent } from "./inbox.js";

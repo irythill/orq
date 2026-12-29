@@ -1,7 +1,7 @@
 /** Detect direct child repositories and maintain the repository table in a workspace map. */
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "./spawn.js";
 import { detectByConfig } from "./testrun.js";
 
 export interface WorkspaceRepo {

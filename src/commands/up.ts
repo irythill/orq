@@ -1,9 +1,9 @@
 /** Opens a conductor workspace in a tmux session, leaving tmux as an optional terminal backend. */
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { ALIASES, onPath } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
@@ -44,7 +44,6 @@ export function plan(workspace: string, args: string[], commandPath = cliPath): 
   const commands = [
     ["new-session", "-d", "-s", session, "-n", "conductor", "-c", workspace, conductor],
     ["set-environment", "-t", session, "ORQ_TERMINAL", "tmux"],
-    ["set-environment", "-t", session, "ORQ_CONDUCTOR_ID", session],
     ["set-option", "-t", session, "@orq_ws", workspace],
     ["set-option", "-t", session, "@orq_session", session],
     ["set-option", "-t", session, "status-interval", "15"],

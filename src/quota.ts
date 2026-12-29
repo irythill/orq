@@ -1,9 +1,9 @@
 /** Collects and formats quota readings from configured sources for `orq pick` and the board. */
-import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { execFile, spawnSync } from "./spawn.js";
 import { claudeAccounts } from "./accounts.js";
 import { loadConfig, type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
@@ -315,7 +315,7 @@ export function configuredModels(cfg: Obj, name: string): string[] {
 /** agy's `/quota` in print mode, as JSON; rejects with agy's own message when it can't answer (no login, no agy). */
 function agyQuotaJson(): Promise<{ status?: string; response?: string; command?: { data?: { groups?: AgyGroup[] } } }> {
   return new Promise((res, rej) => execFile("agy", ["-p", "/quota", "--output-format", "json"],
-    { encoding: "utf8", timeout: 30_000, cwd: tmpdir(), windowsHide: true }, (err, out) => {
+    { encoding: "utf8", timeout: 30_000, cwd: tmpdir() }, (err, out) => {
       try { return res(JSON.parse(out)); } catch { /* not JSON: fall through to the error */ }
       rej(new Error((err?.message ?? out).trim().split("\n")[0] || "no output"));
     }));

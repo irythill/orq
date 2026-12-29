@@ -5,15 +5,16 @@
  * A command with no {report} is judged by its exit code only. Also holds the background job both
  * share: launch on a TerminalHost, queue, .pid/.done, notify.
  */
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { createWriteStream, existsSync, lstatSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync,
   type WriteStream } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "./spawn.js";
 import { conductorIdentity } from "./commands/claim.js";
 import { answerPath, formatDoneLine } from "./commands/wait.js";
+import { workerEnv } from "./conductor-id.js";
 import { type Obj } from "./config.js";
 import { writeAtomic } from "./fsutil.js";
 import { persistDone, persistProgress, supersedeProgress, writeDone } from "./inbox.js";
@@ -175,7 +176,7 @@ export function testCap(cfg: Obj): { cap?: number; mode: MemMode } {
   return { cap: parseSize(process.env.VERIFY_MEM_MAX || String(mach.test_mem_max ?? "off")), mode: (mach.mem_enforce as MemMode | undefined) ?? "auto" };
 }
 
-/** Run argv in `dir` under the cap; its output goes to the screen and log (unless !show). Resolves to the exit code. */
+/** Run argv in `dir` under the cap, without the conductor's identity (a suite may run orq itself); its output goes to the screen and log (unless !show). Resolves to the exit code. */
 export function runTests(dir: string, argv: string[], cap: { cap?: number; mode: MemMode }, c: Ctx, timeoutMs: number, show = true): Promise<{ code: number; timedOut: boolean; output: string[] }> {
   const [tool, ...args] = argv, bin = localBin(dir, tool);
   const [cmd, rest] = tool === "node" ? [process.execPath, args] : bin ? [process.execPath, [bin, ...args]]
@@ -183,7 +184,7 @@ export function runTests(dir: string, argv: string[], cap: { cap?: number; mode:
   const output: string[] = [];
   let timedOut = false;
   return runCapped(cmd, rest, {
-    ...cap, timeoutMs, onTimeout: () => { timedOut = true; }, cwd: dir, quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
+    ...cap, timeoutMs, onTimeout: () => { timedOut = true; }, cwd: dir, env: workerEnv(process.env, c.parent), quote: true, stdio: show ? ["ignore", "pipe", "pipe"] : "ignore",
     onSpawn: (p) => {
       c.child = p.pid;
       if (show) for (const s of [p.stdout, p.stderr]) s?.setEncoding("utf8").on("data", (d: string) => { for (const l of d.replace(/\r?\n$/, "").split(/\r?\n/)) { output.push(l); if (output.length > 20) output.shift(); c.say(l); } });
@@ -380,7 +381,7 @@ export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeA
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
 }
 
-export interface Ctx { say: (l: string) => void; slots: number; child?: number; cleanup: (() => void)[] }
+export interface Ctx { say: (l: string) => void; slots: number; parent?: string; child?: number; cleanup: (() => void)[] }
 
 /**
  * Run `body` as the job's runner: holds a slot in the "verify" queue (label shown by orq board), writes <out>.pid
@@ -396,7 +397,7 @@ export async function inJob(j: TestJob, label: string, slots: number, body: (c: 
   // generic fallback (testProgress, src/progress.ts, reads the same fallback from a run's .log).
   let lastActivityAt: number | undefined, lastActivity = "test output", progressSeq = 0;
   const say = (l: string) => { lastActivityAt = Date.now(); lastActivity = logActivity(l) ?? lastActivity; sayRaw(l); };
-  const c: Ctx = { say, slots, cleanup: [] };
+  const c: Ctx = { say, slots, parent: j.parent, cleanup: [] };
   let st = "fail", ended = false;
   const finish = () => {
     if (ended) return;
