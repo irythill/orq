@@ -4,9 +4,9 @@
 //   plain  a detached background process; its screen output goes to <state dir>/agents/<run>.log
 // auto = herdr inside a herdr pane (HERDR_PANE_ID), else tmux inside tmux (TMUX), else plain.
 // The agent's own screen (-T) needs herdr or tmux; follow-ups are typed into it while it is open.
-import { spawn, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, openSync } from "node:fs";
 import { join } from "node:path";
+import { spawn, spawnSync } from "./spawn.js";
 import type { Obj } from "./config.js";
 import { stateDir } from "./paths.js";
 
@@ -65,7 +65,7 @@ export function launch(host: Host, l: Launch): string {
   }
   mkdirSync(join(stateDir(), "agents"), { recursive: true });
   const fd = openSync(join(stateDir(), "agents", `${l.id}.log`), "a");
-  const c = spawn(l.argv[0], l.argv.slice(1), { cwd: l.dir, detached: true, stdio: ["ignore", fd, fd], windowsHide: true });
+  const c = spawn(l.argv[0], l.argv.slice(1), { cwd: l.dir, detached: true, stdio: ["ignore", fd, fd] });
   c.unref();
   closeSync(fd);
   return `pid:${c.pid}`;

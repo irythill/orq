@@ -3,9 +3,9 @@
 // fast-forward + ONE install there. One install per repo at a time (orq lock); the second waits, then only links.
 // Windows: a directory junction (no admin rights needed); elsewhere a symlink.
 //   orq deps -r <main repo> -b <base> -w <worktree>     exit 0 = linked · 3 = main repo dirty or not on <base>: ASK THE USER
-import { spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, lstatSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { installer, recordDepsLock } from "../deps-check.js";
 import { acquire, release } from "../lock.js";
 

@@ -13,8 +13,8 @@
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
 // Same protocol as orq agent: `orq wait <prefix>`, or "[HERDR-AGENT DONE] verify <repo> ..." in the conductor's herdr pane.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
 import { basename, dirname, join, resolve } from "node:path";
+import { spawnSync } from "../spawn.js";
 import { conductorIdentity } from "./claim.js";
 import { getPath, loadConfig } from "../config.js";
 import { ackIssue } from "../inbox.js";

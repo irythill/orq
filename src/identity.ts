@@ -1,11 +1,11 @@
 // Who is logged in behind an agent or account name — only to tell that the login CHANGED. `orq block` records it, and a
 // block made for one login is dropped once another is there (a new account has its own quota). Ids are short hashes of
 // something stable per login (never the secret itself); undefined = cannot tell, so the block stays until its date.
-import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { spawnSync } from "./spawn.js";
 import { claudeAccounts } from "./accounts.js";
 import { agyToken, minimaxKey } from "./quota.js";
 

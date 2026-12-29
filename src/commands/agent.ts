@@ -1,6 +1,5 @@
 /** Launches agents, tracks their sessions and results, and enforces run and TUI lifecycle limits. */
 import { agentSwitch } from "../enabled.js";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -22,6 +21,7 @@ import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
 import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
 import { homedir } from "node:os";
+import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
 import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
@@ -651,7 +651,7 @@ function liveSiblingReview(O: string): string | undefined {
 }
 
 /** OpenCode (v2) plugin for -T: when the main session's run ends, its last answer goes to `orq agent --turn`. */
-function opencodePlugin(O: string, hook: string[]): string {
+export function opencodePlugin(O: string, hook: string[]): string {
   return `// orq agent -T end of turn (generated)
 import { writeFileSync } from "fs"; import { spawn } from "child_process";
 export default {
@@ -671,7 +671,7 @@ export default {
         } else if (e.type.startsWith("session.execution.") && e.type !== "session.execution.started") {
           const f = ${JSON.stringify(`${O}.turn.md`)}, err = d.error?.message ?? d.error?.data?.message ?? (typeof d.error === "string" ? d.error : d.error ? JSON.stringify(d.error) : "");
           writeFileSync(f, (text.get(id)?.parts ?? []).filter((x) => x !== undefined).join("\\n"));
-          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore" }).unref();
+          spawn(${JSON.stringify(hook[0])}, [...${JSON.stringify(hook.slice(1))}, id, f, e.type.slice(18), String(err)], { detached: true, stdio: "ignore", windowsHide: true }).unref();
         }
       }
     })().catch(() => {});

@@ -1,13 +1,15 @@
 import { request as httpRequest } from "node:http";
 import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
-import { execFile, spawn, spawnSync } from "node:child_process";
+import childProcess, { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { runInNewContext } from "node:vm";
 import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
@@ -9930,4 +9932,91 @@ test("orq claim -r: acks by the issue's current claim owner (read before the own
     const { hasState } = await import("./inbox.js");
     assert.equal(hasState(other.id, "acked"), false);
   });
+});
+
+test("spawn: only src/spawn.ts imports child_process, and the generated OpenCode plugin hides its window (#414)", async () => {
+  const src = fileURLToPath(new URL("../src/", import.meta.url));
+  // agent.ts writes this import into the OpenCode plugin, which runs outside orq and can't import src/spawn.ts.
+  const generated = 'return `// orq agent -T end of turn (generated)\nimport { writeFileSync } from "fs"; import { spawn } from "child_process";\n';
+  // The quoted module name alone covers static, dynamic, require and re-export forms, whatever the line breaks.
+  const names = /(["'`])(?:node:)?child_process\1/;
+  for (const form of ['import { spawn } from "node:child_process"', "await import('child_process')", "require(`node:child_process`)"]) assert.match(form, names);
+  const files = readdirSync(src, { recursive: true, encoding: "utf8" }).map((f) => f.replaceAll("\\", "/"))
+    .filter((f) => f.endsWith(".ts") && !f.endsWith(".test.ts") && !f.startsWith("fixtures/"));
+  const importers = files.filter((f) => {
+    const text = readFileSync(join(src, f), "utf8").replaceAll("\r\n", "\n");
+    if (f !== "commands/agent.ts") return names.test(text);
+    assert.equal(text.split(generated).length, 2, "the OpenCode plugin's import changed: update `generated`");
+    return names.test(text.replace(generated, ""));
+  });
+  assert.deepEqual(importers, ["spawn.ts"], "import spawn/execFile from src/spawn.ts instead of node:child_process");
+
+  const { opencodePlugin } = await import("./commands/agent.js");
+  const calls = opencodePlugin("/x/impl", ["node", "cli.js"]).split("\n").filter((l) => /\bspawn\(/.test(l));
+  assert.equal(calls.length, 1);
+  assert.match(calls[0], /\{ detached: true, stdio: "ignore", windowsHide: true \}/);
+});
+
+test("spawn: the wrappers default windowsHide in every call shape and otherwise pass the call through (#414)", async (t) => {
+  const w = await import("./spawn.js");
+  const cb = () => {}, hide = { windowsHide: true };
+  const fns = ["spawn", "spawnSync", "execFile", "execFileSync"] as const;
+  const seen: unknown[][] = [];
+  const mocks = fns.map((n) => t.mock.method(childProcess, n, ((...a: unknown[]) => { seen.push(a); return n; }) as never));
+  syncBuiltinESMExports();
+  try {
+    for (const n of fns) {
+      const call = (...a: unknown[]) => {
+        seen.length = 0;
+        assert.equal((w[n] as unknown as (...x: unknown[]) => unknown)(...a), n);
+        return seen[0];
+      };
+      assert.deepEqual(call("x"), ["x", undefined, hide]);
+      assert.deepEqual(call("x", ["a"]), ["x", ["a"], hide]);
+      assert.deepEqual(call("x", { cwd: "d" }), ["x", { cwd: "d", ...hide }]);
+      assert.deepEqual(call("x", undefined, { cwd: "d" }), ["x", undefined, { cwd: "d", ...hide }]);
+      assert.deepEqual(call("x", ["a"], { windowsHide: undefined }), ["x", ["a"], hide]);
+      assert.deepEqual(call("x", ["a"], { windowsHide: false }), ["x", ["a"], { windowsHide: false }]);
+      assert.deepEqual(call("x", { windowsHide: false }), ["x", { windowsHide: false }]);
+      const options = { stdio: "inherit" };
+      assert.deepEqual(call("x", [], options), ["x", [], { stdio: "inherit", ...hide }]);
+      assert.deepEqual(options, { stdio: "inherit" }); // the caller's object is not changed
+    }
+    const file = (...a: unknown[]) => { seen.length = 0; (w.execFile as unknown as (...x: unknown[]) => unknown)(...a); return seen[0]; };
+    assert.deepEqual(file("x", cb), ["x", hide, cb]);
+    assert.deepEqual(file("x", ["a"], cb), ["x", ["a"], hide, cb]);
+    assert.deepEqual(file("x", { cwd: "d" }, cb), ["x", { cwd: "d", ...hide }, cb]);
+    assert.deepEqual(file("x", ["a"], { windowsHide: false }, cb), ["x", ["a"], { windowsHide: false }, cb]);
+    assert.deepEqual(file("x", ["a"], null, cb), ["x", ["a"], hide, cb]);
+  } finally {
+    for (const m of mocks) m.mock.restore();
+    syncBuiltinESMExports();
+  }
+  // Node accepts the rewritten calls.
+  const missing = "orq-no-such-binary-414";
+  assert.equal((w.spawnSync(missing).error as NodeJS.ErrnoException).code, "ENOENT");
+  assert.equal(await new Promise((res) => w.spawn(missing).on("error", (e: NodeJS.ErrnoException) => res(e.code))), "ENOENT");
+  assert.equal(await new Promise((res) => w.execFile(missing, (e) => res(e?.code))), "ENOENT");
+  assert.equal(w.execFileSync(process.execPath, ["-p", "1"], { encoding: "utf8" }).trim(), "1");
+  assert.equal((await promisify(w.execFile)(process.execPath, ["-p", "1"])).stdout.trim(), "1");
+});
+
+test("spawn: a child of a detached parent without a console gets no visible window (#414)", { skip: process.platform !== "win32" }, async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-window-")), script = join(root, "parent.mjs"), out = join(root, "out.json");
+  // Exit code 10 = hidden, 11 = visible: it works the same for every stdio.
+  const probe = `$t = Add-Type -PassThru -Name W -Namespace Orq -MemberDefinition '
+[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);'
+if ($t::IsWindowVisible($t::GetConsoleWindow())) { exit 11 } else { exit 10 }`;
+  const args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(probe, "utf16le").toString("base64")];
+  writeFileSync(script, `import { writeFileSync } from "node:fs";
+import { spawnSync } from ${JSON.stringify(new URL("./spawn.js", import.meta.url).href)};
+const codes = ["pipe", "ignore", "inherit"].map((stdio) => spawnSync("powershell", ${JSON.stringify(args)}, { stdio }).status);
+writeFileSync(${JSON.stringify(out)}, JSON.stringify(codes));
+`);
+  try {
+    const parent = spawn(process.execPath, [script], { detached: true, windowsHide: true, stdio: "ignore" });
+    assert.equal(await new Promise((res, rej) => parent.on("error", rej).on("exit", res)), 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [10, 10, 10]);
+  } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });

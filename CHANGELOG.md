@@ -12,6 +12,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   `agents.<name>.subagent_wait_min` minutes (default 30, 0 = no limit), the runner signals it anyway, tentatively, as
   `status=unconfirmed reason=subagents`; `orq wait` returns on this one right away (its own wait was already
   bounded), unlike `reason=no-hook`, which it still holds. (#405)
+- On Windows, console windows no longer flash on the screen while agents, verifies and their notices run in the background:
+  every process orq starts, and the OpenCode `-T` plugin it generates, now hides its window by default. (#414)
 
 ## [0.38.0] — 2026-12-28
 

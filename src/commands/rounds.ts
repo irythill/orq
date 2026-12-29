@@ -4,11 +4,11 @@
 // orq rounds <ID> --invalid <review> [<n>...] [--why <text>]  marks findings of review-<...>.out.md or review2-<...>.out.md wrong
 //   (orq stats counts them against the reviewer); without numbers, lists that review's findings with their numbers
 // orq rounds <ID> --severity <review> <n> <severity> [--why <text>]  overrides one finding's effective severity; without n, lists findings
-import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnSync } from "../spawn.js";
 import { getPath, loadConfig } from "../config.js";
 import { buildPrompt, evidence, latestDiagnosis, recommendation } from "../diagnose.js";
 import { expand } from "../paths.js";

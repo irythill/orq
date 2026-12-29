@@ -1,10 +1,10 @@
 /** Serves a read only local web view of the board snapshot. */
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawn, spawnSync, type ChildProcess } from "../spawn.js";
 import type { Snapshot } from "./board.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { FORMATS } from "../agents.js";
@@ -704,7 +704,7 @@ function commandText(args: string[]): string { return `orq ${args.map((x, i) => 
 /** Starts the CLI in a separate process group with output directed to its launch log. */
 function spawnCli(args: string[], cwd: string | undefined, logFd: number): ChildProcess {
   const cli = fileURLToPath(new URL("../cli.js", import.meta.url));
-  return spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: ["ignore", logFd, logFd], windowsHide: true });
+  return spawn(process.execPath, [cli, ...args], { cwd, detached: true, stdio: ["ignore", logFd, logFd] });
 }
 
 /** Identifies new or replaced artifacts even when a resume reuses an existing prefix. */
@@ -1120,7 +1120,7 @@ export function createDashServer(options: DashServerOptions): Server {
 function launch(url: string): void {
   const command = process.platform === "darwin" ? "open" : process.platform === "win32" ? "cmd" : "xdg-open";
   const args = process.platform === "win32" ? ["/c", "start", "", url] : [url];
-  try { const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true }); child.on("error", () => {}); child.unref(); } catch { /* best effort */ }
+  try { const child = spawn(command, args, { detached: true, stdio: "ignore" }); child.on("error", () => {}); child.unref(); } catch { /* best effort */ }
 }
 
 export async function dash(argv: string[]): Promise<number> {
