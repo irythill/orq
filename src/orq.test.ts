@@ -3517,6 +3517,21 @@ test("runTests: a suite runs without the conductor's identity", async () => {
   }
 });
 
+test("runTests: a suite gets PWD matching the worktree it runs in, not the caller's stale one (#420)", async () => {
+  const { runTests } = await import("./testrun.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-suite-pwd-")), file = join(root, "suite.mjs"), old = process.env.PWD;
+  writeFileSync(file, 'import { writeFileSync } from "node:fs";\nwriteFileSync("pwd.txt", process.env.PWD || "");\n');
+  process.env.PWD = join(tmpdir(), "a-stale-caller-folder-that-does-not-match");
+  try {
+    const r = await runTests(root, ["node", file], { mode: "off" }, { say: () => {}, slots: 1, cleanup: [] }, 30_000);
+    assert.equal(r.code, 0);
+    assert.equal(realpathSync(readFileSync(join(root, "pwd.txt"), "utf8")), realpathSync(root));
+  } finally {
+    if (old === undefined) delete process.env.PWD; else process.env.PWD = old;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("conductor metadata: provider-aware, unknown when it cannot be told", () => {
   const work = join("accounts", "work");
   assert.deepEqual(conductorMeta({ CLAUDE_CODE_SESSION_ID: "s1", CLAUDE_CONFIG_DIR: work }),
@@ -3795,6 +3810,38 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
     for (let i = 0; alive && i < 50; i++) { try { process.kill(a.pid, 0); await new Promise((r) => setTimeout(r, 100)); } catch { alive = false; } }
     assert.equal(alive, false, "grandchild process must be gone");
   } finally { if (a.pid > 0) try { process.kill(a.pid); } catch { /* already gone */ } }
+});
+
+test("process: pwdEnv sets PWD to the resolved folder, dropping every other spelling only on win32", async () => {
+  const { pwdEnv } = await import("./process.js");
+  const linux = pwdEnv({ PWD: "/old", OTHER: "x" }, "/repo", "linux");
+  assert.deepEqual(linux, { PWD: resolve("/repo"), OTHER: "x" });
+  const win = pwdEnv({ Pwd: "C:\\old", pwd: "C:\\also-old", PWD: "C:\\old-too", OTHER: "x" }, "C:\\repo", "win32");
+  assert.deepEqual(Object.keys(win).filter((k) => k.toLowerCase() === "pwd"), ["PWD"]);
+  assert.equal(win.PWD, resolve("C:\\repo"));
+  assert.equal(win.OTHER, "x");
+  // Linux leaves a differently-cased variable alone: it isn't PWD there.
+  const linuxCased = pwdEnv({ Pwd: "kept" }, "/repo", "linux");
+  assert.equal(linuxCased.Pwd, "kept");
+  assert.equal(linuxCased.PWD, resolve("/repo"));
+  // Relative folders resolve against the real cwd, and the input is never mutated.
+  const input = { PWD: "/old" };
+  const relative = pwdEnv(input, "sub/dir", "linux");
+  assert.equal(relative.PWD, resolve("sub/dir"));
+  assert.deepEqual(input, { PWD: "/old" });
+});
+
+test("process: runCapped sets PWD to the child's cwd, and leaves it alone with no cwd", async () => {
+  const { runCapped } = await import("./process.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-pwd-")), out = join(root, "pwd.txt");
+  try {
+    const script = `require("fs").writeFileSync(${JSON.stringify(out)}, process.env.PWD || "")`;
+    await runCapped(process.execPath, ["-e", script], { mode: "off", cwd: root, env: { ...process.env, PWD: "/stale/caller/pwd" } });
+    assert.equal(realpathSync(readFileSync(out, "utf8")), realpathSync(root));
+    rmSync(out, { force: true });
+    await runCapped(process.execPath, ["-e", script], { mode: "off", env: { ...process.env, PWD: "/stale/caller/pwd" } });
+    assert.equal(readFileSync(out, "utf8"), "/stale/caller/pwd");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("testrun: test timeout defaults, validates and accepts fractions and off", async () => {
@@ -4538,6 +4585,34 @@ process.stdin.on("data", (d) => { buf += d; let i; while ((i = buf.search(/[\\r\
     assert.notEqual(readFileSync(`${O}.pane`, "utf8").trim().slice(5), pane);
     assert.equal(run("wait", "--timeout", "30", O).status, 0);
     assert.equal(readFileSync(`${O}.out.md`, "utf8"), "ANSWER 1 third");
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); }
+});
+
+test("agent -T: a fake screen agent gets PWD matching the folder it runs in, not the caller's stale one (#420)", { skip: !hasTmux && "no tmux" }, async () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "AGENT", "HERDR_AGENT_TUI"]) delete (env as Record<string, string | undefined>)[k];
+  const sock = join(root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env }).status, 0);
+  try {
+    Object.assign(env, { TMUX: `${sock},0,0`, ORQ_TERMINAL: "tmux", HERDR_CLOSE_DELAY: "0", PWD: join(tmpdir(), "a-stale-caller-folder-that-does-not-match") });
+    const fake = join(root, "fake-tui-pwd.mjs");
+    writeFileSync(fake, `import { spawnSync } from "node:child_process";
+const hook = JSON.parse(process.argv[2]), sid = process.argv[3];
+spawnSync(hook[0], [...hook.slice(1), sid], { input: process.env.PWD || "" });
+setInterval(() => {}, 30000);\n`);
+    mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+    const tpl = `'${process.execPath}' '${fake}' {hook_json} {session}`;
+    writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+      run: "true", tui: tpl, turn_hook: "text", session: "uuid", mem_max: "off" } } }));
+    mkdirSync(join(root, "w"));
+    writeFileSync(join(root, "p.md"), "first\n");
+    const O = join(root, "out", "x");
+    const r = run("agent", "-a", "fake", "-T", "-t", "screen", "-d", join(root, "w"), "-o", O, "--", join(root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    const w = run("wait", "--timeout", "30", O);
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.equal(realpathSync(readFileSync(`${O}.out.md`, "utf8")), realpathSync(join(root, "w")));
+    spawnSync("tmux", ["-S", sock, "send-keys", "-t", readFileSync(`${O}.pane`, "utf8").trim().slice(5), "C-c"]);
   } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); }
 });
 
@@ -7520,6 +7595,18 @@ test("conductor: custom interactive CLI receives literal argv, instructions, acc
   assert.deepEqual(JSON.parse(resumed.stdout.trim().split(/\r?\n/).at(-1)!).argv.slice(0, 2), ["--resume", "session-1"]);
 });
 
+test("conductor: gets PWD matching the workspace it runs in, not the caller's stale one (#420)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log(process.env.PWD || "");`);
+  assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
+  const config = join(root, "conductor.json");
+  writeFileSync(config, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } }));
+  const r = spawnSync(process.execPath, [CLI, "conductor"],
+    { env: { ...env, ORQ_CONFIG: config, PWD: join(tmpdir(), "a-stale-caller-folder-that-does-not-match") }, cwd: ws, encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(realpathSync(r.stdout.trim().split(/\r?\n/).at(-1)!), realpathSync(ws));
+});
+
 test("pick: shared and headroom follow the configured or active conductor, with explicit overrides", () => {
   const agents = Object.fromEntries(["codex", "claude"].map((name) => [name,
     { roles: ["impl"], quota: [name], models: { impl: { default: "m" } } }]));
@@ -8683,6 +8770,30 @@ test("stats: pairs second reviews and counts only valid, effective heavy finding
       if (oldOrqConfig === undefined) delete process.env.ORQ_CONFIG; else process.env.ORQ_CONFIG = oldOrqConfig;
     }
   } finally { rmSync(ws, { recursive: true, force: true }); }
+});
+
+test("orq agent: a headless agent gets PWD matching the folder it runs in, not the caller's stale one (#420), new and resumed", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  (env as Record<string, string>).ORQ_TERMINAL = "plain";
+  (env as Record<string, string>).PWD = join(tmpdir(), "a-stale-caller-folder-that-does-not-match");
+  const repo = join(root, "repo");
+  mkdirSync(repo, { recursive: true });
+  const fake = join(root, "fake.mjs");
+  writeFileSync(fake, `console.log(process.env.PWD || "");\n`);
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, resume: `'${process.execPath}' '${fake}' [-R {session}]`, mem_max: "off" } } }));
+  writeFileSync(join(root, "p.md"), "hello\n");
+  const O = join(root, "out", "x");
+  const r = run("agent", "-a", "fake", "-t", "t", "-d", repo, "-o", O, "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal(realpathSync(readFileSync(`${O}.out.md`, "utf8").trim()), realpathSync(repo));
+  const f = run("agent", "-a", "fake", "-t", "t", "-d", repo, "-o", O, "-R", "S1", "--", join(root, "p.md"));
+  assert.equal(f.status, 0, f.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal(realpathSync(readFileSync(`${O}.out.md`, "utf8").trim()), realpathSync(repo));
 });
 
 test("orq agent -R: a follow-up is marked escalated only when its effort actually tops the round it followed (#272)", () => {

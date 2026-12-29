@@ -20,6 +20,7 @@ import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { ackIssue } from "../inbox.js";
 import { ackPrefix } from "../notice.js";
+import { pwdEnv } from "../process.js";
 import { falsePassClaims } from "../run-guard.js";
 import { type Ctx, dropWorktree, expandCmd, git, inJob, isTestFile, launchJob, linkModules, runSuite, type TestCmd, testCap, testCommand, testTimeoutMin, type TestJob, today }
   from "../testrun.js";
@@ -252,7 +253,7 @@ function runDesignMetrics(cfg: Record<string, unknown>, repo: string, wt: string
     return;
   }
   const argv = expandCmd(command, files, "");
-  const result = argv.length ? spawnSync(argv[0], argv.slice(1), { cwd: wt, env: workerEnv(process.env, process.env.HERDR_PANE_ID), encoding: "utf8", maxBuffer: 1 << 27 }) : undefined;
+  const result = argv.length ? spawnSync(argv[0], argv.slice(1), { cwd: wt, env: pwdEnv(workerEnv(process.env, process.env.HERDR_PANE_ID), wt), encoding: "utf8", maxBuffer: 1 << 27 }) : undefined;
   const output = [result?.stdout?.trimEnd(), result?.stderr?.trimEnd()].filter(Boolean).join("\n");
   const status = result?.error ? `error: ${result.error.message}` : `exit ${result?.status ?? 1}`;
   save([...prefix, "", `## Report (${status})`, output || "No output."].join("\n") + "\n");
