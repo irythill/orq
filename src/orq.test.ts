@@ -3365,26 +3365,33 @@ test("claim --from -f: an issue that changed hands between listing and the lock 
   const { acquire, release, status } = await import("./lock.js");
   const { spawn } = await import("node:child_process");
   const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  let child: ReturnType<typeof spawn> | undefined, timer: NodeJS.Timeout | undefined;
   try {
     // Holds the "claims" lock itself first, so the child below has listed `hits` (unlocked) and is now queued
     // behind it — the exact window rule 5 is about.
     await acquire("claims", process.pid, "test-hold", 1, undefined, 20);
-    const child = spawn(process.execPath, [CLI, "claim", "-w", root, "--from", "design", "-f"],
+    child = spawn(process.execPath, [CLI, "claim", "-w", root, "--from", "design", "-f"],
       { env: { ...env, HERDR_PANE_ID: "", ORQ_CONDUCTOR_ID: "c" } });
     let out = "";
     child.stdout!.on("data", (d) => out += d);
-    for (let i = 0; i < 200 && !status("claims").waiters.some((w) => w.pid === child.pid); i++) await new Promise((r) => setTimeout(r, 20));
-    assert.ok(status("claims").waiters.some((w) => w.pid === child.pid), "the child must be queued, hits already listed, before we move X-3");
+    // Bounded, right away: a failed assertion below must never leave the lock held and the child queued forever.
+    const closed = Promise.race([new Promise<number>((res) => child!.on("close", (code) => res(code ?? -1))),
+      new Promise<number>((_, rej) => { timer = setTimeout(() => rej(new Error("child did not close")), 15_000); })]);
+    for (let i = 0; i < 200 && !status("claims").waiters.some((w) => w.pid === child!.pid); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(status("claims").waiters.some((w) => w.pid === child!.pid), "the child must be queued, hits already listed, before we move X-3");
     // X-3 changes hands while the child is queued: another conductor takes it over, same as a genuine race would.
     writeFileSync(join(root, ".orquestra", "X-3", "owner"), `pane=other kind=id account=x at=${new Date().toISOString()} name=other\n`);
     release("claims", process.pid);
-    const code = await new Promise<number>((res) => child.on("close", res));
+    const code = await closed;
     assert.equal(code, 0);
     assert.match(out, /taken over: X-2/);
     assert.match(out, /skipped \(changed hands since listed\): X-3/);
     assert.match(readFileSync(join(root, ".orquestra", "X-2", "owner"), "utf8"), /^pane=c /m);
     assert.match(readFileSync(join(root, ".orquestra", "X-3", "owner"), "utf8"), /^pane=other /m, "left exactly as the other conductor set it");
   } finally {
+    if (timer) clearTimeout(timer);
+    release("claims", process.pid); // no-op if the lock was already released above
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
   }
 });
@@ -3972,15 +3979,23 @@ test("claim: two conductors racing for a dead owner's issue — exactly one wins
   const { root, env } = sandbox(), ws = join(root, "ws");
   mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
   writeFileSync(join(ws, ".orquestra", "X-1", "owner"), "pane=ghost kind=id account=x\n"); // no at=: dead at once
+  const kids: ReturnType<typeof spawn>[] = [];
+  // Bounded, right away: neither child may be left running (or the suite hanging on it) past this test.
   const as = (who: string) => new Promise<number>((res, rej) => {
     const kid = spawn(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: who } });
-    kid.on("close", (code) => (code === null ? rej(new Error("signalled")) : res(code)));
+    kids.push(kid);
+    const timer = setTimeout(() => rej(new Error(`claim ${who} did not close`)), 15_000);
+    kid.on("close", (code) => { clearTimeout(timer); code === null ? rej(new Error("signalled")) : res(code); });
   });
-  const [b, c] = await Promise.all([as("b"), as("c")]);
-  assert.deepEqual([b, c].sort(), [0, 1], "exactly one of the two racing claims wins");
-  const owner = /pane=(\S+)/.exec(readFileSync(join(ws, ".orquestra", "X-1", "owner"), "utf8"))?.[1];
-  assert.ok(owner === "b" || owner === "c");
-  assert.equal(b === 0 ? "b" : "c", owner);
+  try {
+    const [b, c] = await Promise.all([as("b"), as("c")]);
+    assert.deepEqual([b, c].sort(), [0, 1], "exactly one of the two racing claims wins");
+    const owner = /pane=(\S+)/.exec(readFileSync(join(ws, ".orquestra", "X-1", "owner"), "utf8"))?.[1];
+    assert.ok(owner === "b" || owner === "c");
+    assert.equal(b === 0 ? "b" : "c", owner);
+  } finally {
+    for (const kid of kids) if (kid.exitCode === null && kid.signalCode === null) kid.kill();
+  }
 });
 
 test("lease: claim -l, board and gc agree about an owner that is unknown but not yet takeoverable, without herdr (#122)", async () => {
@@ -8063,14 +8078,14 @@ console.log(JSON.stringify({ id: process.env.ORQ_CONDUCTOR_ID, name: process.arg
 test("claim: an owner whose recorded process is still running is refused; only a gone one is confirmed dead (#122)", async () => {
   const { root, env, run } = sandbox(), ws = join(root, "ws"), fake = join(root, "fake.mjs");
   const pidFile = join(root, "fake.pid");
-  // Claims X-1, then blocks: this conductor's own process (named by its claim's proc=) stays alive until killed —
-  // its own pid is written out so the test can be sure it (and not just the orq conductor wrapper) is gone after.
+  // Writes its own pid before claiming anything, so it is never missed by a test that only waits for the owner
+  // file; claims X-1, then blocks, ending by itself after 30s as a last resort if nothing kills it first.
   writeFileSync(fake, `import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 const r = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "claim", "-w", ${JSON.stringify(ws)}, "X-1"], { encoding: "utf8" });
 process.stdout.write(r.stdout);
-writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
-setInterval(() => {}, 1000);`);
+setTimeout(() => {}, 30_000);`);
   assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
   const config = join(root, "conductor.json");
   writeFileSync(config, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } }));
@@ -8082,8 +8097,9 @@ setInterval(() => {}, 1000);`);
   const exited = Promise.race([new Promise((res) => first.on("close", res)),
     new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000); })]);
   try {
-    for (let i = 0; !existsSync(owner) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    for (let i = 0; !(existsSync(owner) && existsSync(pidFile)) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
     assert.ok(existsSync(owner), "the conductor claimed X-1 before blocking");
+    assert.ok(existsSync(pidFile), "the fake agent wrote its own pid before blocking");
     const second = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: "b" }, encoding: "utf8" });
     assert.equal(second.status, 1); assert.match(second.stdout, /owned by another conductor/);
   } finally {
