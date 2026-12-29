@@ -8,14 +8,17 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ### Changed
 - Outside herdr, a conductor is no longer identified as `<user>@<host>`, which every conductor of a machine shared: a
   second one was told "already yours" for the first one's issue. The id is now the herdr pane, else `ORQ_CONDUCTOR_ID`,
-  else one `orq conductor` allocates per launch, else the harness's own session (Claude Code, Codex). With none of them,
+  else one `orq conductor` allocates per launch, else the harness's own session (Claude Code, Codex, OpenCode, Antigravity). With none of them,
   `orq claim` refuses every write (exit 2) and says how to get one, and `orq inbox` lists nothing but `--any`.
   **Migration:** a claim held by `<user>@<host>` counts as another conductor's; take it with `orq claim -f <ID>`, which
-  also brings its pending inbox events. See [Daily use](docs/daily-use.md#conductor-identity). (#122)
+  also brings its pending inbox events. An agent opened inside a conductor's session doesn't share its id. See [Daily use](docs/daily-use.md#conductor-identity). (#122)
 - Claim records gain `agent=`, `sid=` (harness session) and `transport=`; `account=` no longer carries the agent, and
   is `unknown` instead of a Claude folder when the conductor is not known to be Claude. Older records stay readable. (#122)
 - `orq conductor` and `orq claim --register` register the conductor in `.orquestra/.conductors` on every terminal, not
   only in herdr. (#122)
+- Agents and test suites started by orq no longer inherit the conductor's identity (`ORQ_CONDUCTOR_*`, its harness session,
+  its herdr pane), so they can't claim, release or read events as the conductor; their own events still go to it. `orq up`
+  sets `ORQ_CONDUCTOR_ID` for the conductor's window only, not for the whole tmux session. (#122)
 
 ### Fixed
 - A `-T` Claude turn that ends to wait for a background subagent (the Stop hook's own `background_tasks`) is no

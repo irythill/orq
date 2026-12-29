@@ -10,6 +10,7 @@ import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
 import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
+import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "../claude-trust.js";
@@ -1289,6 +1290,14 @@ function blockAccount(acct: string, why: string): void {
   spawnSync(process.execPath, [CLI, "block", acct, "--quota", "--reason", `quota guard: ${why}`], { stdio: "ignore", timeout: 30_000 });
 }
 
+/** The agent's environment: the runner's without the conductor's identity, plus the agent's own settings. The runner keeps
+ *  the identity for what it does on the conductor's behalf (the review retry); notices and events use the job's fields. */
+export function childEnv(j: Pick<Job, "env" | "unset" | "cap" | "parent">, base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...workerEnv(base, j.parent), ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? base.NODE_OPTIONS, heapMB(j.cap)) };
+  for (const k of j.unset) delete env[k];
+  return env;
+}
+
 /** The files of a run that move to <prefix>.try<n> when it is retried (the relaunch writes its own .diff and .prompt.md). */
 const TRY_FILES = [".out.md", ".log", ".run.sh", ".job.json", ".id", ".refs"];
 
@@ -1449,8 +1458,7 @@ async function runJob(file: string): Promise<number> {
     };
     if (!pre()) rc = 2;
     else {
-      const env: NodeJS.ProcessEnv = { ...process.env, ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, heapMB(j.cap)) };
-      for (const k of j.unset) delete env[k];
+      const env = childEnv(j);
       // Ctrl+C belongs to the agent (it reaches us too, as part of the terminal's foreground group). The screen going
       // away (tab or tmux server closed) still ends the agent and cleans up.
       let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined;
@@ -1576,8 +1584,7 @@ async function runJob(file: string): Promise<number> {
   let spawnErr: NodeJS.ErrnoException | undefined;
   if (!pre()) rc = 2;
   else {
-    const env: NodeJS.ProcessEnv = { ...process.env, ...j.env, NODE_OPTIONS: withHeap(j.env.NODE_OPTIONS ?? process.env.NODE_OPTIONS, heapMB(j.cap)) };
-    for (const k of j.unset) delete env[k];
+    const env = childEnv(j);
     const kmode = resolveMode(j.mode, j.cap);
     let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined,
       progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve();

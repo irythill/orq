@@ -167,7 +167,7 @@ export async function conductor(argv: string[]): Promise<number> {
   const file = instructionsFile(ws, process.env);
   if (!existsSync(file)) { console.error(`${"conductor instructions not found"}: ${file}`); return 2; }
 
-  const { name } = conductorIdentity();
+  const { name } = conductorIdentity(conductorEnv(process.env), false);
   let command;
   try { command = launch(cfg, a, ws, file, name); }
   catch (e) { console.error((e as Error).message); return 1; }
@@ -181,6 +181,6 @@ export async function conductor(argv: string[]): Promise<number> {
 
   process.chdir(ws);
   // The agent's session exists only once it starts, except a resumed one.
-  try { registerConductor(ws, env, a.resume); } catch { /* best effort */ }
+  try { registerConductor(ws, env, { session: a.resume }); } catch { /* best effort */ }
   return runCapped(command.argv[0], command.argv.slice(1), { mode: "off", env, cwd: ws, quote: true, tty: true });
 }

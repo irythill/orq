@@ -21,7 +21,7 @@ import { setTomlString } from "./toml-set.js";
 import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
-import { CLAIM_GRACE_MS, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
+import { CLAIM_GRACE_MS, childEnv, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
 import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
@@ -98,8 +98,9 @@ test("agent child title keeps the task title by default and sanitizes a configur
 });
 
 /** What identifies a conductor: the tests may themselves run inside one. */
-const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_ALLOCATED_ID", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
-  "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "TMUX_PANE"];
+const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_LAUNCH", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
+  "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
+  "COPILOT_AGENT_SESSION_ID", "TMUX_PANE"];
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "orq-test-"));
@@ -1133,6 +1134,7 @@ test("orq up parses workspace and conductor arguments and makes tmux-safe sessio
   assert.equal(p.session, "orq-project-name");
   assert.match(p.commands[0].join(" "), /ORQ_TERMINAL=tmux/);
   assert.match(p.commands[0].join(" "), /ORQ_CONDUCTOR_ID=orq-project-name/);
+  assert.doesNotMatch(p.commands.slice(1).join("\n"), /ORQ_CONDUCTOR_ID/, "an agent opened in another window is not the conductor");
   assert.match(p.commands.join("\n"), /status-interval.*15/);
   assert.match(p.commands.join("\n"), /status-right/);
   assert.match(p.commands.join("\n"), /@orq_ws/);
@@ -3335,12 +3337,105 @@ test("conductor identity: orq conductor allocates a unique id, replaces an inher
   const a = conductorEnv({ CLAUDE_CODE_SESSION_ID: "outer" }), b = conductorEnv({});
   assert.notEqual(a.ORQ_CONDUCTOR_ID, b.ORQ_CONDUCTOR_ID);
   assert.equal(a.CLAUDE_CODE_SESSION_ID, undefined);
-  assert.equal(resolveConductor(a).id, a.ORQ_CONDUCTOR_ID);
-  assert.equal(resolveConductor(a).chosen, "");
+  assert.equal(resolveConductor(a, false).id, a.ORQ_CONDUCTOR_ID);
+  assert.equal(resolveConductor(a, false).chosen, "");
   assert.notEqual(conductorEnv(a).ORQ_CONDUCTOR_ID, a.ORQ_CONDUCTOR_ID, "a nested launch is another conductor");
   assert.equal(conductorEnv({ ORQ_CONDUCTOR_ID: "team" }).ORQ_CONDUCTOR_ID, "team");
-  assert.equal(resolveConductor({ ...a, ORQ_CONDUCTOR_ID: "team" }).chosen, "team");
+  assert.equal(resolveConductor({ ...a, ORQ_CONDUCTOR_ID: "team" }, false).chosen, "team");
+  const team = conductorEnv({ ORQ_CONDUCTOR_ID: "team" });
+  assert.equal(resolveConductor(team, false).chosen, "team");
+  assert.notEqual(conductorEnv(team).ORQ_CONDUCTOR_ID, "team", "nor does a nested launch take the outer one's chosen name");
   assert.equal(conductorEnv({ ...a, HERDR_PANE_ID: "w1:p1" }).ORQ_CONDUCTOR_ID, undefined);
+});
+
+test("conductor identity: a session opened inside a conductor never resolves to it", async () => {
+  await withInboxState(() => {
+    for (const given of [undefined, "team"]) {
+      const launched = (agent: string) => conductorEnv({ ORQ_CONDUCTOR_AGENT: agent, ORQ_CONDUCTOR_ACCOUNT: "work", ...(given ? { ORQ_CONDUCTOR_ID: given } : {}) });
+      const id = (env: NodeJS.ProcessEnv) => resolveConductor(env).id;
+      const claude = launched("claude"), own = { ...claude, CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1" };
+      assert.equal(id({ ...own, CODEX_THREAD_ID: "t0" }), "codex-t0", "nested, before the conductor's first command");
+      assert.equal(id(own), claude.ORQ_CONDUCTOR_ID);
+      assert.equal(id({ ...own, CLAUDE_CODE_SESSION_ID: "s2" }), claude.ORQ_CONDUCTOR_ID, "/clear changes the session, not the process");
+      assert.equal(id({ ...own, CODEX_THREAD_ID: "t1" }), "codex-t1");
+      assert.equal(id({ ...own, COPILOT_AGENT_SESSION_ID: "c1" }), "");
+      assert.equal(id({ ...own, CLAUDE_PID: "11", CLAUDE_CODE_SESSION_ID: "s3" }), "claude-s3");
+      assert.equal(id({ ...own, CODEX_THREAD_ID: "t1", ORQ_CONDUCTOR_ID: "mine" }), "mine", "an id set inside is that session's");
+      const { agent, account } = conductorMeta({ ...own, CODEX_THREAD_ID: "t1" });
+      assert.deepEqual([agent, account], ["codex", "unknown"]);
+
+      const codex = launched("codex");
+      assert.equal(id({ ...codex, CODEX_THREAD_ID: "t1" }), codex.ORQ_CONDUCTOR_ID);
+      assert.equal(id({ ...codex, CODEX_THREAD_ID: "t2" }), "codex-t2");
+      const custom = launched("custom");
+      assert.equal(id(custom), custom.ORQ_CONDUCTOR_ID);
+      assert.equal(id({ ...custom, CLAUDE_PID: "12", CLAUDE_CODE_SESSION_ID: "s4" }), "claude-s4");
+    }
+  });
+});
+
+test("claim and inbox: a session nested in a conductor neither owns its issues nor consumes its events", async () => {
+  const { root, env } = sandbox();
+  const conductor = conductorEnv({ ...env, ORQ_CONDUCTOR_AGENT: "claude" });
+  const as = (extra: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [CLI, ...args],
+    { env: { ...conductor, CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1", ...extra }, cwd: root, encoding: "utf8" });
+  assert.equal(as({}, "claim", "-w", root, "GH-1").status, 0);
+  const ev = await withInboxState(async () => {
+    process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    const { writeEvent } = await import("./inbox.js");
+    return writeEvent({ kind: "done", owner: conductor.ORQ_CONDUCTOR_ID!, title: "t", status: "ok", loud: false, line: "l", ws: root, issue: "GH-1", token: "tok" });
+  });
+  for (const nested of [{ CODEX_THREAD_ID: "t1" }, { CLAUDE_PID: "11", CLAUDE_CODE_SESSION_ID: "s2" }]) {
+    const claimed = as(nested, "claim", "-w", root, "GH-1");
+    assert.equal(claimed.status, 1); assert.match(claimed.stdout, /owned by another conductor/);
+    assert.equal(as(nested, "claim", "-w", root, "-r", "GH-1").status, 1);
+    assert.deepEqual(JSON.parse(as(nested, "inbox", "--json").stdout), []);
+  }
+  assert.deepEqual(JSON.parse(as({}, "inbox", "--json").stdout).map((e: { id: string; state: string }) => [e.id, e.state]), [[ev.id, "pending"]]);
+});
+
+test("agent: both runners start the child without the conductor's identity", () => {
+  const conductor = { ...conductorEnv({ ORQ_CONDUCTOR_ID: "team", ORQ_CONDUCTOR_AGENT: "claude", ORQ_CONDUCTOR_ACCOUNT: "work" }),
+    CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1", ORQ_REVIEW_RETRY_OWNER: "team", KEPT: "yes" };
+  const job = { env: { CLAUDE_CONFIG_DIR: "work" }, unset: ["DROPPED"], parent: "w1:p1" };
+  const child = childEnv(job, { ...conductor, DROPPED: "x", HERDR_PANE_ID: "w1:p1" });
+  assert.deepEqual(resolveConductor(child), { id: "", kind: "id", chosen: "" });
+  assert.deepEqual([child.KEPT, child.CLAUDE_CONFIG_DIR, child.DROPPED, child.ORQ_CONDUCTOR_AGENT, child.ORQ_CONDUCTOR_ACCOUNT, child.ORQ_REVIEW_RETRY_OWNER],
+    ["yes", "work", undefined, undefined, undefined, undefined]);
+  assert.equal(childEnv(job, { ...conductor, HERDR_PANE_ID: "w1:p2" }).HERDR_PANE_ID, "w1:p2", "a pane of its own stays");
+});
+
+test("agent end-to-end: the child has no conductor identity and its event still reaches the conductor", async () => {
+  const { root, env } = sandbox(), repo = join(root, "repo"), O = join(root, ".orquestra", "GH-1", "impl"), fake = join(root, "env.mjs");
+  mkdirSync(repo, { recursive: true });
+  writeFileSync(fake, 'console.log("ids=" + JSON.stringify(Object.keys(process.env).filter((k) => /^ORQ_CONDUCTOR_|^CLAUDE_(PID|CODE_SESSION_ID)$/.test(k))));\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME, "orq", "config.json"), JSON.stringify({ agents: { fake: {
+    run: `'${process.execPath}' '${fake}'`, readonly: "ro", write: "w", mem_max: "off" } } }));
+  writeFileSync(join(root, "p.md"), "hi\n");
+  const conductor: NodeJS.ProcessEnv = { ...conductorEnv({ ...env, ORQ_CONDUCTOR_AGENT: "claude", ORQ_TERMINAL: "plain" }), CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1" };
+  const orq = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env: conductor, cwd: root, encoding: "utf8" });
+  const started = orq("agent", "-a", "fake", "-t", "p", "-d", repo, "-o", O, "--", join(root, "p.md"));
+  assert.equal(started.status, 0, started.stderr);
+  const waited = orq("wait", "--timeout", "60", O);
+  assert.equal(waited.status, 0, waited.stdout + waited.stderr);
+  assert.match(readFileSync(`${O}.out.md`, "utf8"), /ids=\[\]/);
+  const events = JSON.parse(orq("inbox", "--json").stdout) as { owner: string; prefix: string }[];
+  assert.deepEqual(events.map((e) => [e.owner, e.prefix]), [[conductor.ORQ_CONDUCTOR_ID, O]]);
+});
+
+test("runTests: a suite runs without the conductor's identity", async () => {
+  const { runTests } = await import("./testrun.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-suite-")), file = join(root, "suite.mjs"), old = process.env.ORQ_CONDUCTOR_ID;
+  writeFileSync(file, 'import { writeFileSync } from "node:fs";\nwriteFileSync("id.txt", process.env.ORQ_CONDUCTOR_ID ?? "none");\n');
+  process.env.ORQ_CONDUCTOR_ID = "team";
+  try {
+    const r = await runTests(root, ["node", file], { mode: "off" }, { say: () => {}, slots: 1, cleanup: [] }, 30_000);
+    assert.equal(r.code, 0); assert.equal(readFileSync(join(root, "id.txt"), "utf8"), "none");
+  } finally {
+    if (old === undefined) delete process.env.ORQ_CONDUCTOR_ID; else process.env.ORQ_CONDUCTOR_ID = old;
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("conductor metadata: provider-aware, unknown when it cannot be told", () => {

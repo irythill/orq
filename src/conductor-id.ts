@@ -3,66 +3,122 @@
  * (`.orquestra/<ID>/owner`) and registration (`.orquestra/.conductors/*`) records. Everything here is read from an
  * environment passed in, so `orq conductor` can describe the agent it is about to start with that agent's own.
  *   identity   HERDR_PANE_ID, else ORQ_CONDUCTOR_ID, else the harness's own session; none of them = no identity.
+ *              An id `orq conductor` passed on counts only for the session it started, not for one opened inside.
  *              Never `<user>@<host>`: every conductor of a machine would share it.
  *   record     "pane=<id> kind=<herdr|id> account=<a> at=<iso> agent=<a> sid=<harness session> transport=<address>
  *              name=<what the user calls it>": one line, `name` last because it may hold spaces. Records written before
  *              `agent`, `sid` and `transport` existed stay valid; readers get "" for those.
  */
 import { createHash, randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
+import { createExclusive } from "./fsutil.js";
+import { stateDir } from "./paths.js";
 
 type Env = NodeJS.ProcessEnv;
 
 /** Written for metadata that cannot be told, instead of a guess. */
 export const UNKNOWN = "unknown";
 
-/** The variable each harness sets, in the commands it runs, to its own session id. Only documented or verified ones:
- *  Codex's is `CODEX_THREAD_ID_ENV_VAR` in openai/codex, codex-rs/protocol/src/shell_environment.rs. */
-const SESSION_VARS: Record<string, string> = { claude: "CLAUDE_CODE_SESSION_ID", codex: "CODEX_THREAD_ID" };
+/** What each harness puts in the environment of the commands it runs. `session` is its session id; `holder` tells one
+ *  running session from another. Only variables found in the harness's documentation, source or binary:
+ *  code.claude.com/docs/en/env-vars, openai/codex codex-rs/protocol/src/shell_environment.rs, anomalyco/opencode
+ *  packages/core/src/tool/plugin/shell.ts, and the agy and copilot executables (copilot's is not confirmed to reach every
+ *  command, so it only tells that copilot is there). Claude's session id changes on /clear, its pid does not. */
+const HARNESSES: Record<string, { session?: string; holder: string[] }> = {
+  claude: { session: "CLAUDE_CODE_SESSION_ID", holder: ["CLAUDE_PID", "CLAUDE_CODE_SESSION_ID"] },
+  codex: { session: "CODEX_THREAD_ID", holder: ["CODEX_THREAD_ID"] },
+  opencode: { session: "OPENCODE_SESSION_ID", holder: ["OPENCODE_SESSION_ID"] },
+  antigravity: { session: "ANTIGRAVITY_CONVERSATION_ID", holder: ["ANTIGRAVITY_CONVERSATION_ID"] },
+  copilot: { holder: ["COPILOT_AGENT_SESSION_ID"] },
+};
+const HARNESS_VARS = [...new Set(Object.values(HARNESSES).flatMap((h) => h.holder))];
 
-/** Holds the id `orq conductor` allocated. While ORQ_CONDUCTOR_ID equals it, that id is not a name the user chose. */
-const ALLOCATED = "ORQ_CONDUCTOR_ALLOCATED_ID";
+/** "<key> <id>", set by `orq conductor` for the agent it starts: everything started inside that agent inherits it with
+ *  ORQ_CONDUCTOR_ID, so the id alone doesn't prove who is asking. See `holdsLaunch`. */
+const LAUNCH = "ORQ_CONDUCTOR_LAUNCH";
 
 export interface ConductorId {
   id: string; // "" = no identity
   kind: "herdr" | "id";
-  chosen: string; // ORQ_CONDUCTOR_ID as the user wrote it; "" when unset or allocated by orq
+  chosen: string; // ORQ_CONDUCTOR_ID as the user wrote it; "" when unset, allocated by orq or another session's
 }
 
 /** A value fit for a space-separated record. */
 const token = (s: string) => s.trim().replace(/\s+/g, "_");
 
-/** The conductor's agent: the one `orq conductor` started, else the only harness whose session is in the environment.
- *  "" when nothing tells, or when two harnesses are nested and neither can be known to be the inner one. */
-function agentOf(env: Env): string {
-  if (env.ORQ_CONDUCTOR_AGENT) return env.ORQ_CONDUCTOR_AGENT;
-  const seen = Object.keys(SESSION_VARS).filter((a) => env[SESSION_VARS[a]]);
-  return seen.length === 1 ? seen[0] : "";
+function launchOf(env: Env): { key: string; id: string } | undefined {
+  const m = /^([\w-]+) (.+)$/s.exec(env[LAUNCH] ?? "");
+  return m ? { key: m[1], id: m[2] } : undefined;
 }
 
-/** The session of the conductor's own harness; one inherited from another harness does not count. */
-function sessionOf(env: Env, agent: string): string {
-  return (Object.hasOwn(SESSION_VARS, agent) && env[SESSION_VARS[agent]]) || "";
+const holderFile = (key: string) => join(stateDir(), "conductors", key);
+const readHolder = (key: string): string | undefined => { try { return readFileSync(holderFile(key), "utf8"); } catch { return undefined; } };
+
+/** The harness sessions visible in `env`, as "<agent>:<holder value>". */
+function visibleSessions(env: Env): string[] {
+  return Object.entries(HARNESSES).flatMap(([agent, h]) => {
+    const value = h.holder.map((v) => env[v]).find(Boolean);
+    return value ? [`${agent}:${token(value)}`] : [];
+  });
+}
+const harnessOf = (session: string) => session.slice(0, session.indexOf(":"));
+
+/** Whether `env` belongs to the very session `orq conductor` started, not to one opened inside it. The first session to
+ *  ask holds the launch (written to <state>/conductors/<key> unless `bind` is false); a different one never does, so two
+ *  sessions can't share the id. A harness other than the launched one can't be first when the launched one is known. */
+function holdsLaunch(env: Env, key: string, bind: boolean): boolean {
+  const seen = visibleSessions(env), agent = env.ORQ_CONDUCTOR_AGENT ?? "", known = Object.hasOwn(HARNESSES, agent);
+  if (!seen.length && known) return true; // a harness version that sets nothing; one nested in it would be seen
+  const mine = seen.join(" "), holder = readHolder(key);
+  if (holder !== undefined) return holder === mine;
+  if (seen.length > 1 || (known && harnessOf(seen[0]) !== agent)) return false;
+  if (!bind) return true;
+  try { return createExclusive(holderFile(key), mine) || readHolder(key) === mine; } catch { return false; }
 }
 
-/** Resolves the conductor's identity from `env`, without calling herdr. */
-export function resolveConductor(env: Env = process.env): ConductorId {
-  const set = env.ORQ_CONDUCTOR_ID?.trim() ?? "";
-  const chosen = set && set !== env[ALLOCATED] ? set : "";
+/** The session behind `env`: its agent and harness session id ("" = can't tell), and whether the ORQ_CONDUCTOR_* values
+ *  of an `orq conductor` launch are its own. With several harnesses visible, the outer one is left out when known. */
+function sessionIn(env: Env, bind: boolean): { agent: string; session: string; own: boolean } {
+  const launch = launchOf(env), own = !launch || holdsLaunch(env, launch.key, bind);
+  let agent = own ? env.ORQ_CONDUCTOR_AGENT ?? "" : "";
+  if (!agent) {
+    const outer = own || !launch ? undefined : readHolder(launch.key)?.split(" ");
+    const seen = visibleSessions(env).filter((s) => own || (outer ? !outer.includes(s) : harnessOf(s) !== env.ORQ_CONDUCTOR_AGENT));
+    if (seen.length === 1) agent = harnessOf(seen[0]);
+  }
+  const variable = Object.hasOwn(HARNESSES, agent) ? HARNESSES[agent].session : undefined;
+  return { agent, session: (variable && env[variable]) || "", own };
+}
+
+/** Resolves the conductor's identity from `env`, without calling herdr. `bind` false only looks: see `holdsLaunch`. */
+export function resolveConductor(env: Env = process.env, bind = true): ConductorId {
+  const launch = launchOf(env), given = env.ORQ_CONDUCTOR_ID?.trim() ?? "";
+  const { agent, session, own } = sessionIn(env, bind);
+  const set = given && (own || given !== launch?.id) ? given : "";
+  const chosen = launch && set === `orq-${launch.key}` ? "" : set;
   if (env.HERDR_PANE_ID) return { id: env.HERDR_PANE_ID, kind: "herdr", chosen };
-  if (set) return { id: token(set), kind: "id", chosen };
-  const agent = agentOf(env), session = sessionOf(env, agent);
-  return { id: session ? token(`${agent}-${session}`) : "", kind: "id", chosen };
+  return { id: set ? token(set) : session ? token(`${agent}-${session}`) : "", kind: "id", chosen };
 }
 
-/** Prepares the environment of an agent `orq conductor` starts: an id of its own unless herdr or the user gives one
- *  (one allocated for an outer conductor is replaced), and no session id inherited from the harness it runs inside. */
+/** Prepares the environment of an agent `orq conductor` starts: the id the user chose or, outside herdr, a new one, tied
+ *  to this launch. An id inherited from an outer conductor and the outer harness's variables are dropped. */
 export function conductorEnv(env: Env): Env {
+  const out = { ...env }, key = randomUUID();
+  if (out.ORQ_CONDUCTOR_ID?.trim() === launchOf(env)?.id) delete out.ORQ_CONDUCTOR_ID;
+  for (const v of [LAUNCH, ...HARNESS_VARS]) delete out[v];
+  if (!out.ORQ_CONDUCTOR_ID?.trim() && !out.HERDR_PANE_ID) out.ORQ_CONDUCTOR_ID = `orq-${key}`;
+  if (out.ORQ_CONDUCTOR_ID?.trim()) out[LAUNCH] = `${key} ${out.ORQ_CONDUCTOR_ID.trim()}`;
+  return out;
+}
+
+/** The environment for what a conductor's run starts (an agent, a test suite), without anything that resolves to the
+ *  conductor: its id, its harness session and, when the run has no pane of its own, its herdr pane. */
+export function workerEnv(env: Env, conductorPane = ""): Env {
   const out = { ...env };
-  for (const v of Object.values(SESSION_VARS)) delete out[v];
-  if (!resolveConductor(out).chosen) { delete out.ORQ_CONDUCTOR_ID; delete out[ALLOCATED]; }
-  if (!resolveConductor(out).id) out.ORQ_CONDUCTOR_ID = out[ALLOCATED] = `orq-${randomUUID()}`;
+  for (const v of ["ORQ_CONDUCTOR_ID", LAUNCH, "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT", "ORQ_REVIEW_RETRY_OWNER", ...HARNESS_VARS]) delete out[v];
+  if (conductorPane && out.HERDR_PANE_ID === conductorPane) delete out.HERDR_PANE_ID;
   return out;
 }
 
@@ -71,11 +127,13 @@ export interface ConductorMeta { agent: string; account: string; sid: string; tr
 /** What is known about the conductor besides its id. `account` is the config folder's name for Claude and the account
  *  given to `orq conductor` for any other agent. `paneAgent` asks herdr what runs in a pane, only when `env` can't tell. */
 export function conductorMeta(env: Env = process.env, paneAgent: (pane: string) => string = () => ""): ConductorMeta {
-  const agent = agentOf(env) || (env.HERDR_PANE_ID ? paneAgent(env.HERDR_PANE_ID) : "");
+  const inside = sessionIn(env, false);
+  const agent = inside.agent || (env.HERDR_PANE_ID ? paneAgent(env.HERDR_PANE_ID) : "");
+  const variable = Object.hasOwn(HARNESSES, agent) ? HARNESSES[agent].session : undefined;
   const account = agent === "claude" ? basename(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"))
-    : agent && agent === env.ORQ_CONDUCTOR_AGENT ? env.ORQ_CONDUCTOR_ACCOUNT : "";
+    : agent && inside.own && agent === env.ORQ_CONDUCTOR_AGENT ? env.ORQ_CONDUCTOR_ACCOUNT : "";
   return {
-    agent: agent || UNKNOWN, account: account || UNKNOWN, sid: sessionOf(env, agent) || UNKNOWN,
+    agent: agent || UNKNOWN, account: account || UNKNOWN, sid: (variable && env[variable]) || UNKNOWN,
     transport: env.HERDR_PANE_ID ? `herdr:${env.HERDR_PANE_ID}` : env.TMUX && env.TMUX_PANE ? `tmux:${env.TMUX_PANE}` : "plain",
   };
 }

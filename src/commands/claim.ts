@@ -23,9 +23,9 @@ orq claim [-w <workspace>] --from <name> [-f]   a conductor's issues by its name
 /** Who is running this conductor: `me` identifies it (see src/conductor-id.ts), "" when nothing does — callers must
  *  handle that, never replace it with a shared id. `name` is what the user calls it (the herdr workspace label while
  *  the pane is alive, else the ORQ_CONDUCTOR_ID they chose, else ""). Used for claim ownership, to address inbox events
- *  and as the author of `orq issue` log entries. */
-export function conductorIdentity(env: NodeJS.ProcessEnv = process.env): { me: string; name: string; kind: "herdr" | "id" } {
-  const { id, kind, chosen } = resolveConductor(env);
+ *  and as the author of `orq issue` log entries. `bind`: see resolveConductor. */
+export function conductorIdentity(env: NodeJS.ProcessEnv = process.env, bind = true): { me: string; name: string; kind: "herdr" | "id" } {
+  const { id, kind, chosen } = resolveConductor(env, bind);
   return { me: id, name: (kind === "herdr" ? herdrName(id) : "") || chosen, kind };
 }
 
@@ -108,14 +108,15 @@ export function aliveOwner(text: string): boolean {
 /** The agent herdr detects in `pane`, or "". */
 const herdrAgent = (pane: string): string => String(herdrList(["agent", "get", pane])?.agent?.agent ?? "");
 
-/** Records the conductor described by `env` in .orquestra/.conductors, on any backend. False without an identity. */
-export function registerConductor(ws: string, env: NodeJS.ProcessEnv = process.env, session = ""): boolean {
-  const { me, name, kind } = conductorIdentity(env);
+/** Records the conductor described by `env` in .orquestra/.conductors, on any backend. False without an identity.
+ *  `launch`: called by `orq conductor` for an agent not started yet; `session` is the one it resumes, if any. */
+export function registerConductor(ws: string, env: NodeJS.ProcessEnv = process.env, launch?: { session: string }): boolean {
+  const { me, name, kind } = conductorIdentity(env, !launch);
   if (!me) return false;
   if (kind === "herdr") rmSync(handoffFile(me), { force: true }); // this pane is a live conductor again: drop a stale `orq handoff` redirect out of it
   const meta = conductorMeta(env, herdrAgent);
   writeAtomic(join(ws, ".orquestra", ".conductors", registrationFile(me, kind)),
-    conductorRecord(me, kind, session ? { ...meta, sid: session } : meta, name || (kind === "herdr" ? me : "")));
+    conductorRecord(me, kind, launch?.session ? { ...meta, sid: launch.session } : meta, name || (kind === "herdr" ? me : "")));
   return true;
 }
 

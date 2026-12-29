@@ -16,6 +16,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "../spawn.js";
 import { conductorIdentity } from "./claim.js";
+import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { ackIssue } from "../inbox.js";
 import { ackPrefix } from "../notice.js";
@@ -251,7 +252,7 @@ function runDesignMetrics(cfg: Record<string, unknown>, repo: string, wt: string
     return;
   }
   const argv = expandCmd(command, files, "");
-  const result = argv.length ? spawnSync(argv[0], argv.slice(1), { cwd: wt, encoding: "utf8", maxBuffer: 1 << 27 }) : undefined;
+  const result = argv.length ? spawnSync(argv[0], argv.slice(1), { cwd: wt, env: workerEnv(process.env, process.env.HERDR_PANE_ID), encoding: "utf8", maxBuffer: 1 << 27 }) : undefined;
   const output = [result?.stdout?.trimEnd(), result?.stderr?.trimEnd()].filter(Boolean).join("\n");
   const status = result?.error ? `error: ${result.error.message}` : `exit ${result?.status ?? 1}`;
   save([...prefix, "", `## Report (${status})`, output || "No output."].join("\n") + "\n");

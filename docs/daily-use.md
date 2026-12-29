@@ -169,8 +169,16 @@ Claims and inbox events belong to a conductor id, the first of:
 1. the herdr pane (`HERDR_PANE_ID`);
 2. `ORQ_CONDUCTOR_ID`. `orq conductor` sets it to a new unique id when you didn't: two launches never share one, and it is
    not shown as a name;
-3. the harness's own session, for an agent opened without `orq conductor`: Claude Code (`CLAUDE_CODE_SESSION_ID`) and
-   Codex (`CODEX_THREAD_ID`). If both are set and `ORQ_CONDUCTOR_AGENT` doesn't say which one conducts, neither is used.
+3. the harness's own session, for an agent opened without `orq conductor`: Claude Code (`CLAUDE_CODE_SESSION_ID`), Codex
+   (`CODEX_THREAD_ID`), OpenCode (`OPENCODE_SESSION_ID`) and Antigravity (`ANTIGRAVITY_CONVERSATION_ID`). If several are set
+   and `ORQ_CONDUCTOR_AGENT` doesn't say which one conducts, none is used.
+
+Outside herdr, the id `orq conductor` passes on, yours or its own, belongs to the session it opened: the first one to run
+an orq command that needs an identity. Another agent opened inside it falls to its own session (3) or to none, unless you
+set another `ORQ_CONDUCTOR_ID` there. Claude Code keeps the id across `/clear`; in Codex, OpenCode and Antigravity a new
+conversation in the same window is another session, so reopen it with `orq conductor` to conduct from a clean one. The
+agents and test suites orq starts get no conductor identity at all. Inside herdr the pane is the identity, for every agent
+opened by hand in it.
 
 With none, `orq claim` refuses to claim, take over, release or register (exit 2, nothing changed); `-l`, `--from` without
 `-f` and `-r <ID> --any` still work. Open the session with `orq conductor`, or set a fixed name, different per conductor:
