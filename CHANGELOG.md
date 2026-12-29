@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.39.0] — 2026-12-29
+
 ### Added
 - `orq board`'s idle detection works on macOS and Windows too (CPU reading, not only Linux's `/proc`); where CPU
   can't be read for a running agent (e.g. a protected process on Windows) the row shows a muted "idle n/a" instead
