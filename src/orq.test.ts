@@ -3374,6 +3374,47 @@ test("conductor identity: a session opened inside a conductor never resolves to 
   });
 });
 
+test("conductor identity: a nested session with an identity of its own never takes the launch", async () => {
+  await withInboxState(() => {
+    for (const agent of ["claude", "custom"]) for (const other of [{ ORQ_CONDUCTOR_ID: "sub" }, { HERDR_PANE_ID: "w1:p1" }]) {
+      const launched = conductorEnv({ ORQ_CONDUCTOR_AGENT: agent, ORQ_CONDUCTOR_ACCOUNT: "work" });
+      const nested = { ...launched, CLAUDE_PID: "11", CLAUDE_CODE_SESSION_ID: "s2", ...other };
+      assert.equal(resolveConductor(nested).id, Object.values(other)[0]);
+      assert.deepEqual([conductorMeta(nested).agent, conductorMeta(nested).sid], ["claude", "s2"], "its own metadata, not the conductor's");
+      const own = { ...launched, CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1" };
+      assert.equal(resolveConductor(own).id, launched.ORQ_CONDUCTOR_ID, "still free for the conductor");
+      assert.equal(resolveConductor(nested).id, Object.values(other)[0]);
+      assert.equal(resolveConductor({ ...own, CLAUDE_PID: "11" }).id, "claude-s1");
+    }
+  });
+});
+
+test("conductor identity: a launch has one holder, whichever comes first, even one whose harness shows nothing", async () => {
+  await withInboxState(() => {
+    for (const [agent, inner] of [["copilot", { COPILOT_AGENT_SESSION_ID: "c1" }], ["claude", { CLAUDE_PID: "11" }]] as const) {
+      const outerFirst = conductorEnv({ ORQ_CONDUCTOR_AGENT: agent });
+      assert.equal(resolveConductor(outerFirst).id, outerFirst.ORQ_CONDUCTOR_ID);
+      assert.equal(resolveConductor({ ...outerFirst, ...inner }).id, "");
+      assert.equal(resolveConductor(outerFirst).id, outerFirst.ORQ_CONDUCTOR_ID);
+      const innerFirst = conductorEnv({ ORQ_CONDUCTOR_AGENT: agent });
+      assert.equal(resolveConductor({ ...innerFirst, ...inner }).id, innerFirst.ORQ_CONDUCTOR_ID);
+      assert.equal(resolveConductor(innerFirst).id, "", "refused, not shared");
+    }
+  });
+});
+
+test("claim: a nested session's own claim, and a read-only listing, leave the launch to the conductor", () => {
+  const { root, env } = sandbox(), conductor = conductorEnv({ ...env, ORQ_CONDUCTOR_AGENT: "claude" });
+  const as = (extra: NodeJS.ProcessEnv, ...args: string[]) => spawnSync(process.execPath, [CLI, "claim", "-w", root, ...args],
+    { env: { ...conductor, ...extra }, cwd: root, encoding: "utf8" });
+  const nested = { CLAUDE_PID: "11", CLAUDE_CODE_SESSION_ID: "s2" };
+  assert.match(as({ ...nested, ORQ_CONDUCTOR_ID: "sub" }, "Y-1").stdout, /Y-1 is yours \(sub\)/);
+  assert.equal(as({ ...nested, HERDR_PANE_ID: "w1:p1" }, "Y-2").status, 0);
+  assert.equal(as(nested, "--from", "sub").status, 0);
+  assert.match(as({ CLAUDE_PID: "10", CLAUDE_CODE_SESSION_ID: "s1" }, "X-1").stdout, new RegExp(`X-1 is yours \\(${conductor.ORQ_CONDUCTOR_ID}\\)`));
+  assert.equal(as(nested, "X-1").status, 1);
+});
+
 test("claim and inbox: a session nested in a conductor neither owns its issues nor consumes its events", async () => {
   const { root, env } = sandbox();
   const conductor = conductorEnv({ ...env, ORQ_CONDUCTOR_AGENT: "claude" });

@@ -157,7 +157,7 @@ export async function claim(argv: string[]): Promise<number> {
     return 2;
   }
   if (mode === "register") { registerConductor(ws); return 0; }
-  const { me, name: myName, kind } = anyOwner ? { me: "", name: "", kind: "id" as const } : conductorIdentity();
+  const { me, name: myName, kind } = anyOwner ? { me: "", name: "", kind: "id" as const } : conductorIdentity(process.env, !readOnly);
   const ownerLine = () => conductorRecord(me, kind, conductorMeta(process.env, herdrAgent), myName);
   if (from !== undefined) {
     const q = from.toLowerCase();

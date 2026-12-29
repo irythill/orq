@@ -174,8 +174,11 @@ Claims and inbox events belong to a conductor id, the first of:
    and `ORQ_CONDUCTOR_AGENT` doesn't say which one conducts, none is used.
 
 Outside herdr, the id `orq conductor` passes on, yours or its own, belongs to the session it opened: the first one to run
-an orq command that needs an identity. Another agent opened inside it falls to its own session (3) or to none, unless you
-set another `ORQ_CONDUCTOR_ID` there. Claude Code keeps the id across `/clear`; in Codex, OpenCode and Antigravity a new
+an orq command that uses that id. Another agent opened inside it falls to its own session (3) or to none, unless you set
+another `ORQ_CONDUCTOR_ID` there. If the agent inside uses the id first, the outer one is refused instead: the id is never
+shared, and reopening with `orq conductor` gives a new one. Sessions are told apart by what the harness sets for its
+commands, so two that set nothing (a custom agent inside another, or a harness version without the variable) look the
+same: give the inner one its own `ORQ_CONDUCTOR_ID`. Claude Code keeps the id across `/clear`; in Codex, OpenCode and Antigravity a new
 conversation in the same window is another session, so reopen it with `orq conductor` to conduct from a clean one. The
 agents and test suites orq starts get no conductor identity at all. Inside herdr the pane is the identity, for every agent
 opened by hand in it.
