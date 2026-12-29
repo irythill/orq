@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { pwdEnv } from "./process.js";
 import { spawnSync } from "./spawn.js";
 
 const LOCKFILES = ["bun.lock", "bun.lockb", "package-lock.json", "yarn.lock", "pnpm-lock.yaml"];
@@ -166,6 +167,6 @@ export function depsMismatch(worktree: string): DepsMismatch | undefined {
 export function installLocalDeps(worktree: string): { cmd: string[]; status: number | null } {
   try { rmSync(join(worktree, "node_modules"), { force: true }); } catch { /* not a link, or already gone */ }
   const cmd = installer(worktree);
-  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: worktree, stdio: "ignore", shell: process.platform === "win32" });
+  const r = spawnSync(cmd[0], cmd.slice(1), { cwd: worktree, env: pwdEnv(process.env, worktree), stdio: "ignore", shell: process.platform === "win32" });
   return { cmd, status: r.status };
 }
