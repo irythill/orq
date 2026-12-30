@@ -11,12 +11,16 @@ import { spawnSync } from "../spawn.js";
 import { claudeAccounts } from "../accounts.js";
 import { seedClaudeTrust } from "../claude-trust.js";
 import { ALIASES, expandTemplate, expandString, onPath } from "../agents.js";
-import { conductorEnv } from "../conductor-id.js";
+import { conductorEnv, withOwnProc } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
+import { acquire, release } from "../lock.js";
 import { expand, stateDir, configDir } from "../paths.js";
 import { runCapped } from "../process.js";
-import { conductorIdentity, registerConductor, sessionName } from "./claim.js";
+import { conductorIdentity, duplicateHolder, nameOf, registerConductor, renewRegistrationAt, sessionName } from "./claim.js";
 import { instructions } from "./instructions.js";
+
+const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
+const RENEW_INTERVAL_MS = 5 * 60_000;
 
 export const USAGE = `orq conductor [agent] [account|-] [model] [-r <session>]   open the configured conductor here
   defaults: roles.conductor.agent/account/model; without config: claude
@@ -171,7 +175,7 @@ export async function conductor(argv: string[]): Promise<number> {
   let command;
   try { command = launch(cfg, a, ws, file, name); }
   catch (e) { console.error((e as Error).message); return 1; }
-  const env = conductorEnv(command.env);
+  const env = withOwnProc(conductorEnv(command.env));
   if (command.agent === "claude") seedClaudeTrust(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), [ws]);
   if (!command.argv.length || !onPath(command.argv[0])) { console.error(`orq conductor: executable not found: ${command.argv[0] ?? "(empty template)"}`); return 1; }
   await instructions([command.agent === "claude" ? "claude" : "agents", "-w", ws, "--conductor", command.agent]);
@@ -180,7 +184,23 @@ export async function conductor(argv: string[]): Promise<number> {
     spawnSync("herdr", ["pane", "rename", process.env.HERDR_PANE_ID, "conductor"], { stdio: "ignore", timeout: 5_000 });
 
   process.chdir(ws);
-  // The agent's session exists only once it starts, except a resumed one.
-  try { registerConductor(ws, env, { session: a.resume }); } catch { /* best effort */ }
+  // Rule 9: a second launch under the same CHOSEN fixed id (outside herdr) is refused while a confirmed-alive
+  // process already holds it — checked and (the agent's session exists only once it starts, except a resumed
+  // one) registered under the claims lock, which is released before the agent itself starts. The id/kind are
+  // resolved here too, before the agent runs: once it does, it binds the launch (conductor-id.ts's `holdsLaunch`),
+  // so re-resolving later from this same `env` (the agent's own wrapper, not the agent) would see no identity at
+  // all — the periodic renewal below uses what's resolved right here instead.
+  await acquire("claims", process.pid, "conductor");
+  let identity: { me: string; kind: "herdr" | "id" };
+  try {
+    const dup = duplicateHolder(ws, env);
+    if (dup) {
+      console.error(`orq conductor: ORQ_CONDUCTOR_ID ${env.ORQ_CONDUCTOR_ID} is already held by ${nameOf(dup) || field(dup, "pane")}; set another ORQ_CONDUCTOR_ID.`);
+      return 2;
+    }
+    identity = conductorIdentity(env, false);
+    try { registerConductor(ws, env, { session: a.resume }); } catch { /* best effort */ }
+  } finally { release("claims", process.pid); }
+  if (identity.me) setInterval(() => renewRegistrationAt(ws, identity.me, identity.kind), RENEW_INTERVAL_MS).unref();
   return runCapped(command.argv[0], command.argv.slice(1), { mode: "off", env, cwd: ws, quote: true, tty: true });
 }

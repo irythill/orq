@@ -10,7 +10,7 @@ import { IDENTITY_HELP } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { allEvents, type Event, effectiveOwner, hasState, isSuperseded, listUnacked, readEvent, setState, stateOf } from "../inbox.js";
 import { startCollectCi, WAIT_CI_TTL } from "./board.js";
-import { conductorIdentity } from "./claim.js";
+import { conductorIdentity, renewConductor } from "./claim.js";
 
 export const USAGE = `orq inbox [--json] [--peek] [--issue <ID>] [-w <workspace>]   the caller's events not yet acked, oldest first (marks them consumed; --peek doesn't)
 orq inbox --any [--json] [--issue <ID>] [-w <workspace>]   unacked events for any conductor in the selected workspace(s), newest first (read-only)
@@ -103,6 +103,8 @@ export async function inbox(argv: string[]): Promise<number> {
   }
   const { me } = conductorIdentity();
   if (!me) return noIdentity();
+  const renewWs = ws ?? resolve((getPath(loadConfig().cfg, "_workspace") as string | null) ?? process.cwd());
+  renewConductor(renewWs);
   const mine = (unconsumedOnly: boolean) => matching(me, issue, ws)
     .filter((e) => !hasState(e.id, "acked") && (!unconsumedOnly || !hasState(e.id, "consumed")))
     .sort((a, b) => a.at - b.at)
@@ -130,6 +132,7 @@ export async function inbox(argv: string[]): Promise<number> {
   };
   const end = timeout > 0 ? Date.now() + timeout * 1000 : Infinity;
   for (;;) {
+    renewConductor(renewWs);
     maybeCollectCi();
     const evs = mine(true);
     if (evs.length) {

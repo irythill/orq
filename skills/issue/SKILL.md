@@ -65,8 +65,11 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
 
 ## 1. Read the issue
 - **First, claim it:** `orq claim -w $WS <ID>`. Exit 1 = another conductor owns it: **stop** and tell the user
-  (don't read it, don't dispatch anything). Exit 2 "no conductor identity" = **stop** and give the user the fix it
-  prints; never make up an `ORQ_CONDUCTOR_ID` yourself. Taking it over (e.g. switching accounts) only with the user's OK:
+  (don't read it, don't dispatch anything). The message may say its status is "unknown" instead of naming it dead: that
+  owner hasn't been confirmed gone (no herdr, no process proof), only that its claim is old — it is still refused, and
+  only taken over automatically once `ORQ_CLAIM_TTL_H` has passed, same as if it were confirmed alive. Exit 2 "no
+  conductor identity" = **stop** and give the user the fix it prints; never make up an `ORQ_CONDUCTOR_ID` yourself.
+  Taking it over (e.g. switching accounts) only with the user's OK:
   `orq claim -w $WS -f <ID>`. Several conductors may share a workspace; `orq claim -w $WS -l` lists who has what,
   with each conductor's name (its herdr workspace label, e.g. "emp: orq-cms-dsgn"; outside herdr, the `ORQ_CONDUCTOR_ID` the user chose, else none).
 - **The user names another conductor** ("take over orq-cms-dsgn's work"): never guess a pane id. Run
@@ -356,8 +359,10 @@ pick; never a new `orq pick`, never `-a` alone — without `-m` the session resu
 loses the prompt cache and hands the work to a weaker model). `orq agent` enforces this across prefixes: if it says a
 finished write session already owns `$WT`, resume the named session with `-R`; do not evade the guard with a new prefix.
 If the user changes the scope enough to start a deliberate new front, pass `--fresh "<reason>"` and name the changed scope.
-Context: below the `policy.budget.context` hard limit keep `-R`, even when `orq agent` notes the soft limit. When it warns
-the session is at the hard limit, start a fresh fix on the same pick instead: `orq agent $(orq pick fix --same $O/impl-<repo>.pick) ... -o $O/impl-<repo> --fresh "context" -- $O/fix-<n>.md`,
+Context: below the `policy.budget.context` hard limit keep `-R`, even when `orq agent` notes the soft limit — unless it
+warns that the session's turns are past the `policy.budget.turns` soft limit too, which asks for a fresh agent just
+like the hard limit does. When it warns the session is at the hard limit, or at the soft limit with turns past their own
+soft limit, start a fresh fix on the same pick instead: `orq agent $(orq pick fix --same $O/impl-<repo>.pick) ... -o $O/impl-<repo> --fresh "context" -- $O/fix-<n>.md`,
 with `fix-<n>.md` opening with a summary of the work so far (the implementer's `## Decisions` and what earlier rounds fixed).
 `orq rounds $WT` lists output folders and fronts recorded for that worktree. `fix-<n>.md` = the numbered blockers + these rules: "fix these
 items at their cause, not only the line quoted: `git grep` the branch for the same pattern and fix every occurrence, listing

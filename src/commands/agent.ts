@@ -20,7 +20,7 @@ import { agyToken, claudeQuota, humanReset, learnExhausted } from "../quota.js";
 import { carrySession, guardFor, type QuotaGuard, watchQuota } from "../quota-guard.js";
 import { EFFORTS, headroomFor, limitsFor, modelFor } from "../pick.js";
 import { PICK_ROLES, roleFromPrefix, type PickRole } from "../roles.js";
-import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines } from "../run-guard.js";
+import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContext, type Meter, meterLine, newMeter, newScope, progress, readMeter, snapshot, tailLines, transcriptTurns } from "../run-guard.js";
 import { homedir } from "node:os";
 import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
@@ -30,7 +30,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTi
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
-import { conductorIdentity } from "./claim.js";
+import { conductorIdentity, renewConductor } from "./claim.js";
 import { ackIssue, persistDone, persistProgress, supersedeProgress, supersedeTentativeDone, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
 import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
@@ -55,6 +55,7 @@ export interface Job {
   tuiStartTimeoutMin?: number;
   orqCommits?: boolean; orqFetches?: boolean; scopeNote?: string; tuiBusy?: string; noHookGraceS?: number; subagentWaitMin?: number;
   quotaGuard?: QuotaGuard; budget?: Budget; retry?: Retry; role?: PickRole; model?: string; effort?: string; claim?: string;
+  priorTurns?: number; // -R only: turns the session already had before this run (followUpWarnings' reading), added to this run's own turns
   progress?: ProgressPolicy; // policy.progress, read once at launch (src/progress.ts)
   level?: string; suggestedLevel?: string; suggestedLevelReason?: string; classifierAgent?: string; classifierModel?: string;
   account?: string; // the -c account the child actually runs on, whatever the agent (quotaGuard only applies to Claude, and only with policy.quota_guard on)
@@ -183,6 +184,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (!a) { console.error("missing -a (if it came from orq pick, it found no candidate): nothing started"); return 2; }
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
+  renewConductor(cfg._workspace as string | undefined); // best effort: keeps this conductor's lease fresh on every launch
   if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
   if (process.env.ORQ_CONDUCTOR_ACCOUNT && process.env.ORQ_CONDUCTOR_ACCOUNT !== "default")
     cfg._conductorAccount = process.env.ORQ_CONDUCTOR_ACCOUNT;
@@ -315,7 +317,11 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   }
   mkdirSync(dirname(O), { recursive: true });
   const budget = budgetFor((cfg.policy ?? {}) as Obj, ro ? "review" : "impl", level || undefined);
-  if (resume && budget) for (const w of followUpWarnings(O, P, resume, budget)) console.error(`[orq agent] ${w}`);
+  let priorTurns: number | undefined;
+  if (resume && budget) {
+    for (const w of followUpWarnings(O, P, resume, budget)) console.error(`[orq agent] ${w}`);
+    priorTurns = priorSessionTurns(O, resume);
+  }
   // -b <base>: attaches `git diff origin/<base>...HEAD` (review without running git; required for Antigravity).
   // A base with no origin/<base> but naming a commit (a fix round's round-<n>.sha) attaches `<base>..HEAD`: only that round's delta.
   // An agent that can't review a commit base (agents.<name>.base_commit) gets the branch base instead: the whole branch.
@@ -490,7 +496,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
     progress: progressPolicy(cfg),
     ...levelJobFields(level, classification),
-    account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(),
+    account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(), priorTurns,
   };
   writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
   countRound?.();
@@ -516,24 +522,64 @@ export function roleOf(name: string, ro: boolean, resume: boolean): PickRole {
   return roleFromPrefix(name, ro, resume);
 }
 
-/** -R warnings: the session's context is past the soft limit (keep -R) or at the hard one (start a fresh agent),
- *  and the follow-up names many files the run never touched (a separate agent may fit better). Read before
- *  this launch overwrites the prefix's files. */
-export function followUpWarnings(O: string, P: string, session: string, b: Budget): string[] {
-  const out: string[] = [], prev = readMeter(O);
-  let ctx = typeof prev?.context === "number" ? prev.context : undefined;
-  if (ctx === undefined) {
-    for (const d of [...claudeAccounts().map((a) => a.dir), process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")]) {
-      const f = claudeTranscript(d, session);
-      if (f) { ctx = lastContext(f); break; }
-    }
+/** Where a Claude session's transcript (of this machine's accounts, then the default config dir) might be. */
+const claudeAccountDirs = (): string[] => [...claudeAccounts().map((a) => a.dir), process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude")];
+
+/** `<prefix>.id`: the session a resumed run's own files (its saved meter, `.guard`) belong to, if any was recorded yet. */
+function ownedSession(O: string): string | undefined {
+  try { return readFileSync(`${O}.id`, "utf8").trim(); } catch { return undefined; }
+}
+
+/** Session turns so far across every resumed run on `session`: the larger of the prefix's saved meter
+ *  (`session_turns`, falling back to its last run's `turns`) and the session's own Claude transcript, counted the
+ *  same way the run guard does (src/run-guard.ts feed(): a repeated message id is one turn). The saved meter only
+ *  counts when the prefix's `.id` is missing or still names this session (rule 4: a meter from another session, on
+ *  the same prefix, is never this session's turns). */
+export function priorSessionTurns(O: string, session: string): number {
+  const prev = ownedSession(O) === undefined || ownedSession(O) === session ? readMeter(O) : undefined;
+  const saved = typeof prev?.session_turns === "number" ? prev.session_turns : typeof prev?.turns === "number" ? prev.turns : 0;
+  for (const d of claudeAccountDirs()) {
+    const f = claudeTranscript(d, session);
+    if (f) return Math.max(saved, transcriptTurns(f));
   }
+  return saved;
+}
+
+/** The prefix's last few run-guard lines (warn/stop, no timestamp, each capped to a sane length), on one line, for
+ *  the -R warning below. Must run before the runner deletes `<prefix>.guard` at the start of its own run. */
+function recentGuardLines(O: string): string {
+  let text = "";
+  try { text = readFileSync(`${O}.guard`, "utf8"); } catch { return ""; }
+  const lines = text.trim().split("\n").filter(Boolean).slice(-3).map((l) => l.replace(/^\S+\s+/, "").trim().slice(0, 120));
+  return lines.length ? `; previous run: ${lines.join(" | ")}` : "";
+}
+
+/** -R warnings: the session's context is past the soft limit (keep -R) or at the hard one (start a fresh agent);
+ *  context past soft AND session turns past the `turns` soft limit also asks for a fresh agent (a resumed session
+ *  already this long and this large is unlikely to recover on its own); and the follow-up names many files the run
+ *  never touched (a separate agent may fit better). Read before this launch overwrites the prefix's files. */
+export function followUpWarnings(O: string, P: string, session: string, b: Budget): string[] {
+  const out: string[] = [], own = ownedSession(O) === undefined || ownedSession(O) === session;
+  const prev = own ? readMeter(O) : undefined;
+  let ctx = typeof prev?.context === "number" ? prev.context : undefined, transcript: string | undefined;
+  for (const d of claudeAccountDirs()) {
+    const f = claudeTranscript(d, session);
+    if (f) { transcript = f; break; }
+  }
+  if (ctx === undefined && transcript) ctx = lastContext(transcript);
+  const turns = priorSessionTurns(O, session);
   // Below the hard limit -R stays right (the cache keeps the re-send cheap); at it the resumed run would stop on budget.
-  const [soft, hard] = b.context;
+  const [soft, hard] = b.context, [turnsSoft] = b.turns ?? [];
   if (ctx !== undefined && hard > 0 && ctx >= hard)
     out.push(`session ${session} re-sends ~${kfmt(ctx)} tokens of context, at policy.budget.context hard ${kfmt(hard)}: start a fresh agent instead (same pick, --fresh "context", the fix file plus a summary of the work so far)`);
-  else if (ctx !== undefined && soft > 0 && ctx >= soft)
-    out.push(`session ${session} re-sends ~${kfmt(ctx)} tokens of context (policy.budget.context soft ${kfmt(soft)}); keep -R, a fresh agent only at the hard limit ${kfmt(hard)}`);
+  else if (ctx !== undefined && soft > 0 && ctx >= soft) {
+    if (turnsSoft > 0 && turns >= turnsSoft)
+      out.push(`session ${session} has ${turns} turns (policy.budget.turns soft ${turnsSoft}) and re-sends ~${kfmt(ctx)} tokens of context ` +
+        `(policy.budget.context soft ${kfmt(soft)}, hard ${kfmt(hard)}): start a fresh agent instead (same pick, --fresh "context", the fix file ` +
+        `plus a summary of the work so far)${own ? recentGuardLines(O) : ""}`);
+    else
+      out.push(`session ${session} re-sends ~${kfmt(ctx)} tokens of context (policy.budget.context soft ${kfmt(soft)}); keep -R, a fresh agent only at the hard limit ${kfmt(hard)}`);
+  }
   if (b.scope_new_files > 0) {
     let earlier = "";
     try { earlier = readFileSync((JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job).prompt, "utf8"); } catch { /* first run on the prefix */ }
@@ -1252,7 +1298,7 @@ function watchRun(j: Job, mt: Meter, save: (meter: Obj) => void, stop: (s: Stop)
     for (const l of r.lines) feed(mt, l);
   };
   const keep = () => {
-    const snap = snapshot(mt, warnings);
+    const snap = snapshot(mt, warnings, j.priorTurns);
     try { writeAtomic(`${O}.meter.json`, JSON.stringify(snap)); } catch { /* best effort */ }
     save({ ...snap, line: meterLine(mt) });
   };

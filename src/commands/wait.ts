@@ -9,7 +9,9 @@ import { basename, resolve } from "node:path";
 import { eventId, pendingProgressEventsByPrefix, persistDone, readEvent, setState } from "../inbox.js";
 import { alive } from "../lock.js";
 import { ackPrefix, isLoud } from "../notice.js";
+import { workspaceOfPrefix } from "../paths.js";
 import { doneStatus, readableDeniedField } from "../process.js";
+import { renewConductor } from "./claim.js";
 
 export const USAGE = "orq wait [--any] [--timeout <s>] [--answer] <prefix>...   block until child agents finish (exit 1 = one failed)";
 
@@ -110,8 +112,13 @@ export async function wait(argv: string[]): Promise<number> {
   }
   if (!pending.length || Number.isNaN(timeout)) { console.error(USAGE); return 2; }
   const end = timeout > 0 ? Date.now() + timeout * 1000 : Infinity;
+  // A long wait represents an active conductor even while it never calls claim/agent again: renew (best effort,
+  // throttled to once a minute inside renewConductor) for every workspace among the prefixes it's waiting on.
+  const renew = () => { for (const ws of new Set(pending.map(workspaceOfPrefix).filter((w): w is string => !!w))) renewConductor(ws); };
+  renew();
   let failed = false;
   for (;;) {
+    renew();
     const printedProgress = printProgress(pending);
     for (const p of [...pending]) {
       const d = doneLine(p);

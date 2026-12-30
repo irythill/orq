@@ -24,7 +24,8 @@ import { type Ev, pendingNotices, type Pending, readLog } from "../notice.js";
 import { parsePlan, type Plan } from "../plan.js";
 import { load as loadBlocks } from "./block.js";
 import { roster, type RosterEntry } from "../enabled.js";
-import { accountLabel } from "../conductor-id.js";
+import { accountLabel, registrationFile } from "../conductor-id.js";
+import { evaluateAsync } from "../lease.js";
 import { herdrNamesAsync, nameOf } from "./claim.js";
 import { setValue } from "./set.js";
 import { collectProgress, inactivityMs, type Progress, type ProgressAgent } from "../progress.js";
@@ -50,7 +51,7 @@ export interface Agent {
   meter?: { turns: number; tokens?: number; context?: number }; warning?: string; progress?: Progress; inactiveForMs?: number; role?: string; herdrState?: string;
 }
 export interface QItem { label: string; pid: number; secs: number; mem?: number }
-export interface Conductor { id: string; kind: string; account: string; alive: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
+export interface Conductor { id: string; kind: string; account: string; alive: boolean; unknown?: boolean; issues: string[]; name: string; rounds?: Record<string, Pick<Metrics, "rounds" | "max" | "level">> }
 export interface BoardPlan { workspace: string; name: string; plan: Plan }
 /** The review status of a front's current worktree HEAD. */
 export interface BoardFront extends ReviewHeads { workspace: string; name: string; worktree: string; head: string; unreviewed: boolean }
@@ -307,8 +308,10 @@ export async function progressAgentRows(now = Date.now(), workspaces?: string[])
 }
 
 const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
-const herdrAlive = (id: string) => new Promise<boolean>((res) =>
-  execFile("herdr", ["agent", "get", id], { timeout: 5000 }, (e) => res(!e)));
+
+/** The conductor's registration record for `pane`/`kind` in `ws`, if it has one. */
+const registrationOf = (ws: string, pane: string, kind: "herdr" | "id"): string | undefined =>
+  read(join(ws, ".orquestra", ".conductors", registrationFile(pane, kind))).trim() || undefined;
 
 const roundsCache = new Map<string, { sig: string; x: Metrics | undefined }>();
 function cachedRounds(ws: string, id: string, max: number): Metrics | undefined {
@@ -320,7 +323,7 @@ function cachedRounds(ws: string, id: string, max: number): Metrics | undefined 
 }
 
 async function conductors(wss: string[]): Promise<Conductor[]> {
-  const by = new Map<string, Conductor & { at: number }>();
+  const by = new Map<string, Conductor & { at: number; record: string; ws: string; takeoverable: boolean }>();
   for (const ws of wss) {
     const O = join(ws, ".orquestra");
     const max = Number((() => { try { return getPath(loadConfig(ws).cfg, "policy.max_rounds"); } catch { return undefined; } })() ?? 2);
@@ -328,27 +331,34 @@ async function conductors(wss: string[]): Promise<Conductor[]> {
       const t = read(join(O, id, "owner")).trim();
       if (!t) continue;
       const who = field(t, "pane"), at = Date.parse(field(t, "at")) || 0;
-      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: accountLabel(t), alive: false, issues: [], at, name: nameOf(t) };
+      const c = by.get(who) ?? { id: who, kind: field(t, "kind") || "herdr", account: accountLabel(t), alive: false, issues: [],
+        at, name: nameOf(t), record: t, ws, takeoverable: false };
       if (!c.name) c.name = nameOf(t);
+      // The freshest owner record across this conductor's issues decides liveness (src/lease.ts's `pickRecord`
+      // picks the later of that and the registration itself) — one renewal of either covers every issue.
+      if (at >= c.at) { c.at = at; c.record = t; c.ws = ws; }
       try {
         const x = cachedRounds(ws, id, max);
         if (x) (c.rounds ??= {})[id] = { rounds: x.rounds, max: x.max, level: x.level };
       } catch { /* unreadable issue folder: no marker */ }
-      c.issues.push(id); c.at = Math.max(c.at, at);
+      c.issues.push(id);
       by.set(who, c);
     }
   }
-  const ttl = Number(process.env.ORQ_CLAIM_TTL_H ?? 24) * 3600_000;
   const out = [...by.values()];
   // One `herdr workspace list` per refresh, shared by every conductor (not 2 spawns each), off the event
   // loop (execFile, not spawnSync) so a slow/busy herdr daemon delays only this redraw, never key handling.
   const names = out.some((c) => c.kind === "herdr") ? await herdrNamesAsync(out.filter((c) => c.kind === "herdr").map((c) => c.id)) : new Map<string, string>();
   await Promise.all(out.map(async (c) => {
-    c.alive = c.kind === "herdr" ? await herdrAlive(c.id) : Date.now() - c.at < ttl;
+    const v = await evaluateAsync(c.record, registrationOf(c.ws, c.id, c.kind as "herdr" | "id"));
+    c.alive = v.liveness === "alive";
+    c.takeoverable = v.takeoverable;
+    if (v.liveness === "unknown") c.unknown = true;
     // Alive herdr conductor: the workspace's current label (the user may have renamed it since the claim).
     if (c.alive && c.kind === "herdr") c.name = names.get(c.id) || c.name;
   }));
-  return out.filter((c) => c.alive).map(({ at: _, ...c }) => ({ ...c, issues: c.issues.sort() }));
+  // Anyone whose claim can't be taken over yet: alive, and unknown (no proof either way, but not past the TTL).
+  return out.filter((c) => !c.takeoverable).map(({ at: _, record: _record, ws: _ws, takeoverable: _tk, ...c }) => ({ ...c, issues: c.issues.sort() }));
 }
 
 // Quota: the board never waits for the network. A stale cache starts `orq board --collect-quota` detached.
@@ -631,7 +641,7 @@ export function render(s: Snapshot, theme: string, cols: number, mode = colorMod
 
   section("MASTER", "conductors");
   for (const k of s.conductors)
-    out.push(` ${c.ok}●${c.r} ${c.mut}${fit(k.name || k.id, 22)}${c.r} ${c.ink2}${fit(k.account || "-", 14)}${c.r} ${c.ink}${k.issues.map((i) => (k.rounds?.[i] ? `${i} ${mark(k.rounds[i])}` : i)).join("  ")}${c.r}`);
+    out.push(` ${k.unknown ? `${c.wrn}◌` : `${c.ok}●`}${c.r} ${c.mut}${fit(k.name || k.id, 22)}${c.r} ${c.ink2}${fit(k.account || "-", 14)}${c.r} ${c.ink}${k.issues.map((i) => (k.rounds?.[i] ? `${i} ${mark(k.rounds[i])}` : i)).join("  ")}${c.r}${k.unknown ? ` ${c.wrn}unknown${c.r}` : ""}`);
   if (!s.conductors.length) out.push(` ${c.mut}${"no claimed issues"}${c.r}`);
 
   section("PLANS", "fronts and pending decisions");

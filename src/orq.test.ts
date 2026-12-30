@@ -136,7 +136,7 @@ test("agent child title keeps the task title by default and sanitizes a configur
 });
 
 /** What identifies a conductor: the tests may themselves run inside one. */
-const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_LAUNCH", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
+const IDENTITY_VARS = ["ORQ_CONDUCTOR_ID", "ORQ_CONDUCTOR_LAUNCH", "ORQ_CONDUCTOR_PROC", "ORQ_CONDUCTOR_AGENT", "ORQ_CONDUCTOR_ACCOUNT",
   "CLAUDE_CODE_SESSION_ID", "CLAUDE_PID", "CODEX_THREAD_ID", "OPENCODE_SESSION_ID", "ANTIGRAVITY_CONVERSATION_ID",
   "COPILOT_AGENT_SESSION_ID", "TMUX_PANE"];
 
@@ -3314,7 +3314,13 @@ test("claim: claim, refuse, release, take over a stale owner", () => {
   assert.equal(r.status, 1); assert.match(r.stdout, /owned by another conductor/);
   const f = join(root, ".orquestra", "X-1", "owner");
   writeFileSync(f, "pane=a kind=id account=x at=2000-01-01T00:00:00Z\n");
-  assert.match(as("b", "X-1").stdout, /previous owner \(a\) is gone/);
+  // Rule 3: whichever of the owner record and a's own registration is fresher decides — so a's registration
+  // (written fresh by its earlier claim, above) must be aged too, or it alone would still read as alive (#122).
+  const aReg = join(root, ".orquestra", ".conductors", registrationFile("a", "id"));
+  writeFileSync(aReg, readFileSync(aReg, "utf8").replace(/ at=\S+/, " at=2000-01-01T00:00:00Z"));
+  // No proof of death (no herdr, no comparable proc) — just a lease long past ORQ_CLAIM_TTL_H: "unknown", not
+  // "dead", but still takeoverable once that TTL has passed (#122).
+  assert.match(as("b", "X-1").stdout, /previous owner \(a\) is unknown; taking over X-1/);
   assert.equal(as("a", "-r", "X-1").status, 1);
   const last = join(root, ".orquestra", "X-1", "last-owner"), releasedOwner = readFileSync(f, "utf8");
   assert.equal(as("b", "-r", "X-1").status, 0);
@@ -3338,6 +3344,58 @@ test("claim: claim, refuse, release, take over a stale owner", () => {
   void run;
 });
 
+test("duplicateHolder: looked up by the resolved, normalized id, not the raw chosen value's own whitespace (#122)", async () => {
+  const { root, env } = sandbox(), ws = root;
+  const { duplicateHolder, registerConductor } = await import("./commands/claim.js");
+  const { registrationFile } = await import("./conductor-id.js");
+  const { formatProc } = await import("./lease.js");
+  // Collapses to "my_team" once resolved (token()), but slugging the raw chosen value directly ("my   team",
+  // its internal whitespace untouched) would have looked for "my___team" instead — never finding this file.
+  const e = { ...env, HERDR_PANE_ID: "", ORQ_CONDUCTOR_ID: "my   team", ORQ_CONDUCTOR_PROC: formatProc(process.pid) };
+  assert.ok(registerConductor(ws, e));
+  assert.ok(existsSync(join(ws, ".orquestra", ".conductors", registrationFile("my_team", "id"))));
+  assert.ok(duplicateHolder(ws, e), "found by the resolved id; its proc is this same, running, unchanged process");
+});
+
+test("claim --from -f: an issue that changed hands between listing and the lock is skipped, not taken (#122)", async () => {
+  const { root, env } = sandbox();
+  const as = (who: string, ...a: string[]) => spawnSync(process.execPath, [CLI, "claim", "-w", root, ...a],
+    { env: { ...env, HERDR_PANE_ID: "", ORQ_CONDUCTOR_ID: who }, encoding: "utf8" });
+  as("design-team", "X-2"); as("design-team", "X-3");
+  const { acquire, release, status } = await import("./lock.js");
+  const { spawn } = await import("node:child_process");
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+  let child: ReturnType<typeof spawn> | undefined, timer: NodeJS.Timeout | undefined;
+  try {
+    // Holds the "claims" lock itself first, so the child below has listed `hits` (unlocked) and is now queued
+    // behind it — the exact window rule 5 is about.
+    await acquire("claims", process.pid, "test-hold", 1, undefined, 20);
+    child = spawn(process.execPath, [CLI, "claim", "-w", root, "--from", "design", "-f"],
+      { env: { ...env, HERDR_PANE_ID: "", ORQ_CONDUCTOR_ID: "c" } });
+    let out = "";
+    child.stdout!.on("data", (d) => out += d);
+    // Bounded, right away: a failed assertion below must never leave the lock held and the child queued forever.
+    const closed = Promise.race([new Promise<number>((res) => child!.on("close", (code) => res(code ?? -1))),
+      new Promise<number>((_, rej) => { timer = setTimeout(() => rej(new Error("child did not close")), 15_000); })]);
+    for (let i = 0; i < 200 && !status("claims").waiters.some((w) => w.pid === child!.pid); i++) await new Promise((r) => setTimeout(r, 20));
+    assert.ok(status("claims").waiters.some((w) => w.pid === child!.pid), "the child must be queued, hits already listed, before we move X-3");
+    // X-3 changes hands while the child is queued: another conductor takes it over, same as a genuine race would.
+    writeFileSync(join(root, ".orquestra", "X-3", "owner"), `pane=other kind=id account=x at=${new Date().toISOString()} name=other\n`);
+    release("claims", process.pid);
+    const code = await closed;
+    assert.equal(code, 0);
+    assert.match(out, /taken over: X-2/);
+    assert.match(out, /skipped \(changed hands since listed\): X-3/);
+    assert.match(readFileSync(join(root, ".orquestra", "X-2", "owner"), "utf8"), /^pane=c /m);
+    assert.match(readFileSync(join(root, ".orquestra", "X-3", "owner"), "utf8"), /^pane=other /m, "left exactly as the other conductor set it");
+  } finally {
+    if (timer) clearTimeout(timer);
+    release("claims", process.pid); // no-op if the lock was already released above
+    if (child && child.exitCode === null && child.signalCode === null) child.kill();
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+  }
+});
+
 test("claim -l / --from: the herdr workspace's current label wins over the stored name while the pane is alive", { skip: process.platform === "win32" }, () => {
   const { root, env } = sandbox(), bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
@@ -3357,6 +3415,48 @@ esac
   const from = spawnSync(process.execPath, [CLI, "claim", "-w", root, "--from", "orq-cms"], { env: testEnv, encoding: "utf8" });
   assert.equal(from.status, 0, from.stdout + from.stderr);
   assert.match(from.stdout, /X-1 "emp: orq-cms" \(alive\)/);
+});
+
+test("renewConductor: a throttled-out tick never spawns herdr — checked before anything that could (#122)", { skip: process.platform === "win32" }, async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws"), bin = join(root, "bin");
+  mkdirSync(bin, { recursive: true });
+  const calls = join(root, "herdr-calls");
+  writeFileSync(join(bin, "herdr"), `#!/bin/sh
+echo "$@" >> ${JSON.stringify(calls)}
+exit 0
+`, { mode: 0o755 });
+  const testEnv = { ...env, HERDR_PANE_ID: "w1:p1", PATH: `${bin}:${(env as Record<string, string | undefined>).PATH}` };
+  const regDir = join(ws, ".orquestra", ".conductors");
+  mkdirSync(regDir, { recursive: true });
+  const regFile = join(regDir, registrationFile("w1:p1", "herdr"));
+  const freshAt = new Date().toISOString();
+  writeFileSync(regFile, `pane=w1:p1 kind=herdr account=work at=${freshAt} agent=claude sid=s1 transport=herdr:w1:p1\n`);
+  const { renewConductor } = await import("./commands/claim.js");
+  renewConductor(ws, testEnv);
+  assert.equal(existsSync(calls), false, "a renewal within the throttle window must never spawn herdr");
+  assert.match(readFileSync(regFile, "utf8"), new RegExp(` at=${freshAt.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `), "untouched, not just un-spawned");
+});
+
+test("renewRegistrationAt: renews by id/kind resolved ahead of time, touching only `at=` — never the agent's own fields (#122)", async () => {
+  const { root } = sandbox(), ws = join(root, "ws");
+  const regDir = join(ws, ".orquestra", ".conductors");
+  mkdirSync(regDir, { recursive: true });
+  const regFile = join(regDir, registrationFile("fixed-one", "id"));
+  const stale = new Date(Date.now() - 2 * 60_000).toISOString();
+  // Written by the agent itself (claude, sid=s1), once it bound the launch — not by the `orq conductor` wrapper,
+  // which (rule 2) can no longer be re-resolved from its own now-stale env to find this registration at all.
+  const before = `pane=fixed-one kind=id account=work at=${stale} agent=claude sid=s1 transport=plain proc=4242:123@host~linux\n`;
+  writeFileSync(regFile, before);
+  const { renewRegistrationAt } = await import("./commands/claim.js");
+  renewRegistrationAt(ws, "fixed-one", "id");
+  const after = readFileSync(regFile, "utf8");
+  assert.notEqual(after, before, "at= must have moved");
+  assert.equal(after.replace(/ at=\S+/, " at=STALE"), before.replace(/ at=\S+/, " at=STALE"), "every other field untouched");
+  const atValue = /\bat=(\S+)/.exec(after)![1];
+  assert.ok(Date.now() - Date.parse(atValue) < 5_000);
+  // Throttled: a second call right away leaves it exactly as the first left it.
+  renewRegistrationAt(ws, "fixed-one", "id");
+  assert.equal(readFileSync(regFile, "utf8"), after);
 });
 
 test("conductor identity: precedence, whitespace and nested harnesses; never user@host", () => {
@@ -3425,6 +3525,40 @@ test("conductor identity: a nested session with an identity of its own never tak
       assert.equal(resolveConductor({ ...own, CLAUDE_PID: "11" }).id, "claude-s1");
     }
   });
+});
+
+test("ownProc: CLAUDE_PID is trusted only for a session that both resolves to, and holds, a Claude launch — never a nested session's, even one with its own ORQ_CONDUCTOR_ID (#122)", async () => {
+  await withInboxState(async () => {
+    const { ownProc } = await import("./conductor-id.js");
+    const launched = conductorEnv({ ORQ_CONDUCTOR_AGENT: "claude", ORQ_CONDUCTOR_ACCOUNT: "work" });
+    const own = { ...launched, CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: "s1" };
+    assert.ok(ownProc(own), "the outer Claude session trusts its own CLAUDE_PID");
+    // A nested Codex inside the same launch inherits CLAUDE_PID (Claude's), but resolves to codex, not claude.
+    assert.equal(ownProc({ ...own, CODEX_THREAD_ID: "t0" }), undefined);
+    // An agent given its own fixed ORQ_CONDUCTOR_ID inside the launch: `conductorMeta` may still call it "claude"
+    // (its own metadata is legitimately that), but it does not hold the launch, so its CLAUDE_PID (still the
+    // outer Claude's, inherited) is never trusted as this session's own process proof.
+    const nestedNamed = { ...own, ORQ_CONDUCTOR_ID: "sub" };
+    assert.equal(conductorMeta(nestedNamed).agent, "claude");
+    assert.equal(ownProc(nestedNamed), undefined);
+  });
+});
+
+test("ownProc: ORQ_CONDUCTOR_PROC (the full value `orq conductor` made) is carried verbatim, dropped only when provably stale from here (#122)", async () => {
+  const { ownProc } = await import("./conductor-id.js");
+  const { formatProc, hostToken } = await import("./lease.js");
+  // Our own pid, on our own host: comparable and running, kept as-is.
+  const mine = formatProc(process.pid)!;
+  assert.equal(ownProc({ ORQ_CONDUCTOR_PROC: mine }), mine);
+  // A pid that has already exited, on our own host: comparable, confirmed gone — dropped, not forwarded.
+  const dead = spawnSync(process.execPath, ["-e", ""]).pid!;
+  const deadProc = `${dead}:-@${hostToken()}`;
+  assert.equal(ownProc({ ORQ_CONDUCTOR_PROC: deadProc }), undefined);
+  // Same pid number, but a different host/pid-namespace token (a sandboxed descendant, e.g. a nested Codex under
+  // a container): not comparable at all, so `orq conductor`'s own value is trusted verbatim, never reinterpreted
+  // against pids that mean something else in here (#122, item 3).
+  const sandboxed = `${process.pid}:-@some-other-host~linux~sandboxns`;
+  assert.equal(ownProc({ ORQ_CONDUCTOR_PROC: sandboxed }), sandboxed);
 });
 
 test("conductor identity: a launch has one holder, whichever comes first, even one whose harness shows nothing", async () => {
@@ -3766,12 +3900,193 @@ test("orq issue relate: concurrent calls in opposite order don't deadlock (locks
   assert.match(readFileSync(join(root, ".orquestra", "LOCAL-2", "issue.md"), "utf8"), /relates: \[LOCAL-1\]/);
 });
 
-test("ownerAlive: a herdr timeout reads as alive (indeterminate), never the same as a clean 'not found'", async () => {
-  const { ownerAlive } = await import("./commands/claim.js");
-  assert.equal(ownerAlive({ status: 0 }), true); // found, running
-  assert.equal(ownerAlive({ status: 1 }), false); // clean exit, not found
-  assert.equal(ownerAlive({ status: null, error: Object.assign(new Error("timeout"), { code: "ETIMEDOUT" }) }), true); // busy herdr, not dead
-  assert.equal(ownerAlive({ status: null, error: Object.assign(new Error("boom"), { code: "ENOENT" }) }), false); // no herdr binary at all
+test("classifyHerdr: only herdr's own agent_not_found reads as dead; a timeout, server_not_running or no binary is inconclusive, never the same as 'found' or 'not found' (#122)", async () => {
+  const { classifyHerdr } = await import("./lease.js");
+  assert.equal(classifyHerdr({ status: 0 }), "found");
+  assert.equal(classifyHerdr({ status: 1, stderr: '{"error":{"code":"agent_not_found"}}' }), "not_found");
+  assert.equal(classifyHerdr({ status: 1 }), "other"); // a clean non-zero exit with no such code: inconclusive
+  assert.equal(classifyHerdr({ status: null }), "other"); // timeout
+  assert.equal(classifyHerdr({ status: 1, stderr: '{"error":{"code":"server_not_running"}}' }), "other");
+  assert.equal(classifyHerdr({ status: null, stdout: "not json" }), "other"); // unparsable, no binary, etc.
+});
+
+test("lease: judge over the boundaries of rules 4 and 5 — herdr answers, a comparable proc (pid reuse, host mismatch, unknown start), and the lease/TTL boundaries, including legacy records with no proc= at all (#122)", async () => {
+  const { judge } = await import("./lease.js");
+  const now = Date.now();
+  const at = (ms: number) => `pane=a kind=id account=x at=${new Date(now - ms).toISOString()}`;
+  const fresh = at(0), justUnderLease = at(14 * 60_000), justOverLease = at(16 * 60_000), pastTtl = at(25 * 3600_000);
+  const future = `pane=a kind=id account=x at=${new Date(now + 20 * 60_000).toISOString()}`, noAt = "pane=a kind=id account=x";
+  // A live or clean herdr answer settles it outright, whatever the record's age.
+  assert.deepEqual(judge(pastTtl, "found", undefined, now), { liveness: "alive", takeoverable: false });
+  assert.deepEqual(judge(fresh, "not_found", undefined, now), { liveness: "dead", takeoverable: true });
+  // "other" (timeout, server_not_running, no binary, unparsable): inconclusive, falls through to proc/lease.
+  assert.equal(judge(fresh, "other", undefined, now).liveness, "alive");
+  // A comparable proc: pid gone is dead at once, even with a fresh lease.
+  assert.deepEqual(judge(fresh, undefined, { comparable: true, running: false, startKnown: false, sameStart: false }, now),
+    { liveness: "dead", takeoverable: true });
+  // Pid present, start known and matching: alive even with a stale lease.
+  assert.deepEqual(judge(pastTtl, undefined, { comparable: true, running: true, startKnown: true, sameStart: true }, now),
+    { liveness: "alive", takeoverable: false });
+  // Pid present but a DIFFERENT start (pid reuse): dead, even with a fresh lease.
+  assert.deepEqual(judge(fresh, undefined, { comparable: true, running: true, startKnown: true, sameStart: false }, now),
+    { liveness: "dead", takeoverable: true });
+  // Pid present, start unknown (non-Linux, or /proc unreadable): no proof either way, falls through to the lease.
+  assert.equal(judge(pastTtl, undefined, { comparable: true, running: true, startKnown: false, sameStart: false }, now).liveness, "unknown");
+  // Not comparable (a different host, or the same host but a different pid namespace): ignored, falls through to the lease.
+  assert.equal(judge(fresh, undefined, { comparable: false, running: true, startKnown: true, sameStart: true }, now).liveness, "alive");
+  // Legacy records carry no proc= at all: the lease alone decides.
+  assert.deepEqual(judge(justUnderLease, undefined, undefined, now), { liveness: "alive", takeoverable: false });
+  assert.deepEqual(judge(justOverLease, undefined, undefined, now), { liveness: "unknown", takeoverable: false }); // past the lease, not yet the TTL
+  assert.deepEqual(judge(pastTtl, undefined, undefined, now), { liveness: "unknown", takeoverable: true }); // past ORQ_CLAIM_TTL_H: takeoverable
+  assert.deepEqual(judge(future, undefined, undefined, now), { liveness: "unknown", takeoverable: false }); // clock skew: unknown, never alive
+  assert.deepEqual(judge(noAt, undefined, undefined, now), { liveness: "dead", takeoverable: true }); // unreadable at=: dead at once
+  // ORQ_CLAIM_TTL_H shorter than the 15-minute lease becomes the lease too (rule 5).
+  assert.deepEqual(judge(justOverLease, undefined, undefined, now, 0.1), { liveness: "unknown", takeoverable: true });
+});
+
+test("renewConductor: a renewal rewrites only this conductor's own registration, keeps every issue it holds owned past both the lease and ORQ_CLAIM_TTL_H, and changes nothing once an issue has been taken over (#122)", async () => {
+  const root = mkdtempSync(join(tmpdir(), "orq-lease-")), ws = join(root, "ws");
+  const { registerConductor, renewConductor, canTakeOver } = await import("./commands/claim.js");
+  const { registrationFile: regFileOf } = await import("./conductor-id.js");
+  const O = join(ws, ".orquestra");
+  mkdirSync(join(O, "X-1"), { recursive: true }); mkdirSync(join(O, "X-2"), { recursive: true });
+  const envA = { ORQ_CONDUCTOR_ID: "a" } as NodeJS.ProcessEnv;
+  assert.equal(registerConductor(ws, envA), true);
+  const regFile = join(O, ".conductors", regFileOf("a", "id"));
+  const old = `pane=a kind=id account=x at=${new Date(Date.now() - 2 * 3600_000).toISOString()}\n`;
+  writeFileSync(join(O, "X-1", "owner"), old); writeFileSync(join(O, "X-2", "owner"), old); writeFileSync(regFile, old);
+  const savedTtl = process.env.ORQ_CLAIM_TTL_H;
+  process.env.ORQ_CLAIM_TTL_H = "1"; // both issues' owner records, and the registration itself, are now 2h stale: 1h past the TTL
+  try {
+    assert.equal(canTakeOver(ws, old), true, "no renewal yet: takeoverable, even for a conductor that is in fact still active");
+    renewConductor(ws, envA);
+    assert.equal(canTakeOver(ws, old), false, "renewConductor refreshed the registration's at=, covering every issue sharing that pane");
+    assert.equal(canTakeOver(ws, readFileSync(join(O, "X-1", "owner"), "utf8")), false);
+    assert.equal(canTakeOver(ws, readFileSync(join(O, "X-2", "owner"), "utf8")), false);
+    // X-1 is taken over by "b" (a real takeover, not a renewal): its owner file now names a different conductor.
+    const bOwner = `pane=b kind=id account=y at=${new Date().toISOString()}\n`;
+    writeFileSync(join(O, "X-1", "owner"), bOwner);
+    renewConductor(ws, envA); // "a" (still unaware it lost X-1) renews again: touches only its own registration
+    assert.equal(readFileSync(join(O, "X-1", "owner"), "utf8"), bOwner, "a's renewal never rewrites an owner file");
+    assert.equal(canTakeOver(ws, bOwner), false, "b's claim of X-1 stands; a's renewal did not resurrect it");
+  } finally {
+    if (savedTtl === undefined) delete process.env.ORQ_CLAIM_TTL_H; else process.env.ORQ_CLAIM_TTL_H = savedTtl;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("claim: two conductors racing for a dead owner's issue — exactly one wins", async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws");
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), "pane=ghost kind=id account=x\n"); // no at=: dead at once
+  const kids: ReturnType<typeof spawn>[] = [];
+  // Bounded, right away: neither child may be left running (or the suite hanging on it) past this test.
+  const as = (who: string) => new Promise<number>((res, rej) => {
+    const kid = spawn(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: who } });
+    kids.push(kid);
+    const timer = setTimeout(() => rej(new Error(`claim ${who} did not close`)), 15_000);
+    kid.on("close", (code) => { clearTimeout(timer); code === null ? rej(new Error("signalled")) : res(code); });
+  });
+  try {
+    const [b, c] = await Promise.all([as("b"), as("c")]);
+    assert.deepEqual([b, c].sort(), [0, 1], "exactly one of the two racing claims wins");
+    const owner = /pane=(\S+)/.exec(readFileSync(join(ws, ".orquestra", "X-1", "owner"), "utf8"))?.[1];
+    assert.ok(owner === "b" || owner === "c");
+    assert.equal(b === 0 ? "b" : "c", owner);
+  } finally {
+    for (const kid of kids) if (kid.exitCode === null && kid.signalCode === null) kid.kill();
+  }
+});
+
+test("lease: claim -l, board and gc agree about an owner that is unknown but not yet takeoverable, without herdr (#122)", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws");
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  // 20 minutes old: past the 15-minute lease (so not "alive"), but well under ORQ_CLAIM_TTL_H (so not yet takeoverable).
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), `pane=stale kind=id account=x at=${new Date(Date.now() - 20 * 60_000).toISOString()}\n`);
+  const list = run("claim", "-w", ws, "-l");
+  assert.match(list.stdout, /X-1 .*\(unknown\)/);
+  const board = JSON.parse(run("board", "--json", "-w", ws).stdout);
+  const stale = board.conductors.find((c: { id: string }) => c.id === "stale");
+  assert.ok(stale, "still listed: not yet takeoverable");
+  assert.equal(stale.unknown, true); assert.equal(stale.alive, false);
+  const gcRows = JSON.parse(run("gc", "-w", ws, "--json").stdout).archive as { issue: string; verdict: string; reason: string }[];
+  const row = gcRows.find((r) => r.issue === "X-1")!;
+  assert.equal(row.verdict, "KEEP"); assert.match(row.reason, /live owner/);
+  // A second conductor can't take over yet either, and sees why.
+  const claimed = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: "b" }, encoding: "utf8" });
+  assert.equal(claimed.status, 1); assert.match(claimed.stdout, /status unknown; refused until confirmed dead/);
+});
+
+test("conductor: a second launch under the same chosen ORQ_CONDUCTOR_ID is refused while the first is confirmed running, accepted once it's gone (#122)", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), hangs = join(root, "hangs.mjs"), exits = join(root, "exits.mjs");
+  const pidFile = join(root, "hangs.pid");
+  // Claims nothing; just keeps the conductor process (and the pid its registration carries) alive until killed —
+  // its own pid is written out so the test can be sure it (and not just the orq conductor wrapper) is gone after.
+  // Ends by itself after 30s as a last resort, in case the explicit kill below never reaches it.
+  writeFileSync(hangs, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {}, 30_000);`);
+  writeFileSync(exits, "console.log(\"ok\");");
+  assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
+  let configN = 0;
+  const configFor = (fake: string) => { const f = join(root, `conductor${configN++}.json`);
+    writeFileSync(f, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } })); return f; };
+  const condEnv = { ...env, ORQ_CONFIG: configFor(hangs), ORQ_CONDUCTOR_ID: "fixed-one" };
+  const { registrationFile: regFileOf } = await import("./conductor-id.js");
+  const regFile = join(ws, ".orquestra", ".conductors", regFileOf("fixed-one", "id"));
+  // stdio ignored: a pipe held open by the fake agent (a grandchild `first` doesn't itself own) would otherwise
+  // keep `first`'s stdio streams from ever closing, hanging the "close" wait below forever (#122).
+  const first = spawn(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws, stdio: "ignore" });
+  // Attached right away: once `first` has already exited, "exit" never fires for a listener added later (it may
+  // have already by the time the registration/pid-file wait below returns). Bounded, so a hang here fails the
+  // test loudly instead of blocking the whole suite.
+  let timer: NodeJS.Timeout;
+  const exited = Promise.race([new Promise((res) => first.on("exit", res)),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000); })]);
+  try {
+    for (let i = 0; !(existsSync(regFile) && existsSync(pidFile)) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(regFile), "the first conductor registered before blocking on its agent");
+    assert.ok(existsSync(pidFile), "the fake agent wrote its own pid before blocking");
+    const second = spawnSync(process.execPath, [CLI, "conductor"], { env: condEnv, cwd: ws, encoding: "utf8" });
+    assert.equal(second.status, 2);
+    assert.match(second.stderr, /already held by/);
+  } finally {
+    first.kill();
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer!);
+      // The fake agent is a grandchild of this test, not a direct child: killing `first` alone doesn't reach it.
+      // Nested so it runs even when `exited` above rejected (the wait timed out) — no process may outlive the test.
+      const hangPid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined;
+      if (hangPid) try { process.kill(hangPid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
+  // The holder is gone: a restart is accepted, not blocked by its now-dead registration.
+  const restarted = spawnSync(process.execPath, [CLI, "conductor"],
+    { env: { ...condEnv, ORQ_CONFIG: configFor(exits) }, cwd: ws, encoding: "utf8" });
+  assert.equal(restarted.status, 0, restarted.stderr);
+});
+
+test("claim: the same process reclaims its own issue across a Claude /clear (new session id, same pid), regardless of liveness (#122)",
+  { skip: process.platform !== "linux" }, async () => {
+  const { root, env } = sandbox(), ws = join(root, "ws");
+  mkdirSync(join(ws, ".orquestra", "X-1"), { recursive: true });
+  const { formatProc } = await import("./lease.js");
+  const myProc = formatProc(process.pid)!;
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"),
+    `pane=claude-s1 kind=id account=x at=${new Date().toISOString()} agent=claude sid=s1 proc=${myProc}\n`);
+  const reclaimed = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"],
+    { env: { ...env, CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: "s2" }, encoding: "utf8" });
+  assert.equal(reclaimed.status, 0, reclaimed.stderr);
+  assert.match(reclaimed.stdout, /reclaiming from claude-s1 \(same process, new session after \/clear\)/);
+  // The owner record itself isn't a Claude harness-session id (e.g. a chosen ORQ_CONDUCTOR_ID that happens to run
+  // on this same real pid): the structural half of the proof fails, so it's refused like any other conductor's,
+  // never reclaimed by the pid match alone (#122, item 1).
+  writeFileSync(join(ws, ".orquestra", "X-1", "owner"), `pane=fixed-name kind=id account=x at=${new Date().toISOString()} proc=${myProc}\n`);
+  const notClaude = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"],
+    { env: { ...env, CLAUDE_PID: String(process.pid), CLAUDE_CODE_SESSION_ID: "s3" }, encoding: "utf8" });
+  assert.equal(notClaude.status, 1); assert.match(notClaude.stdout, /owned by another conductor/);
 });
 
 test("process: sizes, tree memory, and the watchdog kills a tree over the cap", async () => {
@@ -5373,8 +5688,9 @@ esac
   writeFileSync(join(bin, "herdr"), readFileSync(join(bin, "herdr"), "utf8").replace('"pane_id":"w1:p1"', '"pane_id":"p1"'), { mode: 0o755 });
   const fb = spawnSync(process.execPath, [CLI, "board", "--json", "-w", ws], { env: testEnv, encoding: "utf8" });
   assert.equal(JSON.parse(fb.stdout).conductors[0].name, "emp: orq-cms", fb.stderr);
-  // A dead herdr pane: the stored name, never a live lookup.
-  writeFileSync(join(bin, "herdr"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  // A dead herdr pane: the stored name, never a live lookup. herdr's own agent_not_found answer, not just any
+  // non-zero exit (#122: a generic failure is inconclusive and falls through to the lease instead).
+  writeFileSync(join(bin, "herdr"), '#!/bin/sh\necho \'{"error":{"code":"agent_not_found"}}\'\nexit 1\n', { mode: 0o755 });
   const d = spawnSync(process.execPath, [CLI, "board", "--json", "-w", ws], { env: testEnv, encoding: "utf8" });
   assert.equal(d.status, 0, d.stderr);
   assert.deepEqual(JSON.parse(d.stdout).conductors, []); // dead conductors are filtered out of the board entirely
@@ -7744,7 +8060,10 @@ console.log(JSON.stringify({ id: process.env.ORQ_CONDUCTOR_ID, name: process.arg
   const a = start(), b = start();
   assert.notEqual(a.id, b.id);
   assert.equal(a.status, 0); assert.match(a.out, new RegExp(`X-1 is yours \\(${a.id}\\)`));
-  assert.equal(b.status, 1); assert.match(b.out, /owned by another conductor/);
+  // `start()` is synchronous (spawnSync): a's whole conductor process, proc= and all, has already exited by the
+  // time b's even begins — a gone pid is proof of death on every OS, so b takes X-1 over at once, not refused
+  // (#122; a launch that is STILL running is refused: see the next test).
+  assert.equal(b.status, 0); assert.match(b.out, new RegExp(`previous owner \\(${a.id}\\) is dead; taking over X-1`));
   assert.equal(a.name, "conductor-ws");
   const regs = join(ws, ".orquestra", ".conductors"), texts = readdirSync(regs).map((f) => readFileSync(join(regs, f), "utf8"));
   assert.equal(texts.length, 2);
@@ -7754,6 +8073,47 @@ console.log(JSON.stringify({ id: process.env.ORQ_CONDUCTOR_ID, name: process.arg
   }
   const named = start({ ORQ_CONDUCTOR_ID: "team" });
   assert.equal(named.id, "team"); assert.equal(named.name, "conductor-ws:team");
+});
+
+test("claim: an owner whose recorded process is still running is refused; only a gone one is confirmed dead (#122)", async () => {
+  const { root, env, run } = sandbox(), ws = join(root, "ws"), fake = join(root, "fake.mjs");
+  const pidFile = join(root, "fake.pid");
+  // Writes its own pid before claiming anything, so it is never missed by a test that only waits for the owner
+  // file; claims X-1, then blocks, ending by itself after 30s as a last resort if nothing kills it first.
+  writeFileSync(fake, `import { spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+const r = spawnSync(process.execPath, [${JSON.stringify(CLI)}, "claim", "-w", ${JSON.stringify(ws)}, "X-1"], { encoding: "utf8" });
+process.stdout.write(r.stdout);
+setTimeout(() => {}, 30_000);`);
+  assert.equal(run("setup", "--workspace", ws, "--conductor", "custom").status, 0);
+  const config = join(root, "conductor.json");
+  writeFileSync(config, JSON.stringify({ agents: { custom: { conductor: { run: `"${process.execPath}" "${fake}"` } } } }));
+  const owner = join(ws, ".orquestra", "X-1", "owner");
+  const first = spawn(process.execPath, [CLI, "conductor"], { env: { ...env, ORQ_CONFIG: config }, cwd: ws, stdio: "ignore" });
+  // Attached right away: once `first` has already exited, "close" never fires for a listener added later. Bounded,
+  // so a hang here fails the test loudly instead of blocking the whole suite.
+  let timer: NodeJS.Timeout;
+  const exited = Promise.race([new Promise((res) => first.on("close", res)),
+    new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("orq conductor did not exit")), 10_000); })]);
+  try {
+    for (let i = 0; !(existsSync(owner) && existsSync(pidFile)) && i < 100; i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(existsSync(owner), "the conductor claimed X-1 before blocking");
+    assert.ok(existsSync(pidFile), "the fake agent wrote its own pid before blocking");
+    const second = spawnSync(process.execPath, [CLI, "claim", "-w", ws, "X-1"], { env: { ...env, ORQ_CONDUCTOR_ID: "b" }, encoding: "utf8" });
+    assert.equal(second.status, 1); assert.match(second.stdout, /owned by another conductor/);
+  } finally {
+    first.kill();
+    try {
+      await exited;
+    } finally {
+      clearTimeout(timer!);
+      // The fake agent is a grandchild of this test, not a direct child: killing `first` alone doesn't reach it.
+      // Nested so it runs even when `exited` above rejected (the wait timed out) — no process may outlive the test.
+      const fakePid = existsSync(pidFile) ? Number(readFileSync(pidFile, "utf8")) : undefined;
+      if (fakePid) try { process.kill(fakePid, "SIGKILL"); } catch { /* already gone */ }
+    }
+  }
 });
 
 test("conductor: model aliases map to the exact ids, anything else passes through", async () => {
@@ -9479,6 +9839,37 @@ setInterval(() => {}, 1000);\n`);
   assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 7);
 });
 
+test("run guard: session_turns accumulates over -R runs on the same prefix (first run's turns plus the follow-up's)", () => {
+  const { root, env, run } = sandbox();
+  for (const k of ["HERDR_PANE_ID", "TMUX", "AGENT"]) delete (env as Record<string, string | undefined>)[k];
+  Object.assign(env, { ORQ_TERMINAL: "plain", ORQ_GUARD_TICK_S: "5" });
+  const line = (id: string) => JSON.stringify({ type: "assistant", message: { id, content: [] } });
+  const result = JSON.stringify({ type: "result", result: "done", is_error: false, session_id: "S1" });
+  const script = (ids: string[]) => [...ids.map((id) => line(id)), result].map((l) => `console.log(${JSON.stringify(l)});`).join("\n") + "\n";
+  const first = join(root, "first.mjs");
+  writeFileSync(first, script(["m1", "m2", "m3"]));
+  const resumed = join(root, "resumed.mjs");
+  writeFileSync(resumed, script(["m4", "m5"]));
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { fake: { run: `'${process.execPath}' '${first}'`, resume: `'${process.execPath}' '${resumed}' [-R {session}]`,
+      write: "", format: "claude", mem_max: "off" } } }));
+  mkdirSync(join(root, "w"));
+  writeFileSync(join(root, "p.md"), "fix it\n");
+  const O = join(root, "out", "impl-x");
+  const r = run("agent", "-a", "fake", "-t", "fix", "-d", join(root, "w"), "-o", O, "--", join(root, "p.md"));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  assert.equal((JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number }).turns, 3);
+  assert.equal(existsSync(`${O}.meter.json`) && "session_turns" in JSON.parse(readFileSync(`${O}.meter.json`, "utf8")), false); // a first run: nothing to add yet
+  const f = run("agent", "-a", "fake", "-t", "fix", "-d", join(root, "w"), "-o", O, "-R", "S1", "--", join(root, "p.md"));
+  assert.equal(f.status, 0, f.stderr);
+  assert.equal(run("wait", "--timeout", "60", O).status, 0);
+  const meter = JSON.parse(readFileSync(`${O}.meter.json`, "utf8")) as { turns: number; session_turns: number };
+  assert.equal(meter.turns, 2); // this run's own turns
+  assert.equal(meter.session_turns, 5); // the first run's 3 plus this run's 2
+});
+
 test("run guard: a subagent's turns count, but its context is not the session's", async () => {
   const { feed, newMeter } = await import("./run-guard.js");
   const mt = newMeter(), u = (n: number) => ({ input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: n, output_tokens: 1 });
@@ -9533,6 +9924,105 @@ test("agent -R context band: soft keeps -R, hard asks for a fresh agent", async 
   assert.match(at(313_000), /keep -R/);
   assert.doesNotMatch(at(313_000), /--fresh/);
   assert.match(at(650_000), /--fresh "context"/);
+});
+
+test("agent -R context band: context soft and session turns soft together ask for a fresh agent too", async () => {
+  const { followUpWarnings } = await import("./commands/agent.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-ctx-turns-")), O = join(dir, "impl-api"), P = join(dir, "fix-1.md");
+  writeFileSync(P, "1. fix it\n");
+  const b = { context: [300_000, 600_000], turns: [50, 100], scope_new_files: 0 } as never;
+  const meter = (fields: object) => writeFileSync(`${O}.meter.json`, JSON.stringify(fields));
+  // Context soft, turns below its own soft: the plain "keep -R" message, same as with no turns budget at all.
+  meter({ context: 313_000, turns: 10 });
+  assert.match(followUpWarnings(O, P, "s-1", b).join("\n"), /keep -R/);
+  // Context soft AND session turns at/above its soft: a fresh-agent warning naming both readings.
+  meter({ context: 313_000, turns: 64 });
+  let msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /64 turns/);
+  assert.match(msg, /policy\.budget\.turns soft 50/);
+  assert.match(msg, /--fresh "context"/);
+  // session_turns (accumulated over -R runs) wins over the last run's own turns when it is the larger reading.
+  meter({ context: 313_000, turns: 5, session_turns: 70 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /70 turns/);
+  // Turns alone, past soft, with context still under its own soft: no message at all (turns never fires alone).
+  meter({ context: 100_000, turns: 999, session_turns: 999 });
+  assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  // Exact limits: context == soft and turns == soft together fire; one turn short of soft keeps -R.
+  meter({ context: 300_000, turns: 50 });
+  assert.match(followUpWarnings(O, P, "s-1", b).join("\n"), /--fresh "context"/);
+  meter({ context: 300_000, turns: 49 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /keep -R/);
+  assert.doesNotMatch(msg, /--fresh/);
+  // Context == hard fires the hard message whatever the turns.
+  meter({ context: 600_000, turns: 0 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /--fresh "context"/);
+  assert.doesNotMatch(msg, /turns/);
+  // Context at hard: today's message, unaffected by how many turns the session has.
+  meter({ context: 650_000, turns: 999 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /--fresh "context"/);
+  assert.doesNotMatch(msg, /turns/);
+  // policy.budget.turns off (soft 0): the combined warning never fires, even past both limits.
+  const bOff = { context: [300_000, 600_000], turns: [0, 0], scope_new_files: 0 } as never;
+  meter({ context: 313_000, turns: 999 });
+  assert.match(followUpWarnings(O, P, "s-1", bOff).join("\n"), /keep -R/);
+  // The previous run's guard warn/stop lines (no timestamp, capped, last 3) are folded into the fresh-agent warning.
+  writeFileSync(`${O}.guard`, "2024-01-01T00:00:00.000Z warn turns=60 >= 50 (soft)\n2024-01-01T00:00:05.000Z stop reason=loop foo edited 5 times\n");
+  meter({ context: 313_000, turns: 64 });
+  msg = followUpWarnings(O, P, "s-1", b).join("\n");
+  assert.match(msg, /previous run: warn turns=60 >= 50 \(soft\) \| stop reason=loop foo edited 5 times/);
+  // A saved meter from a different, still-recorded session on the same prefix is ignored entirely.
+  writeFileSync(`${O}.id`, "s-2\n");
+  meter({ context: 313_000, turns: 64 });
+  assert.equal(followUpWarnings(O, P, "s-1", b).join("\n"), "");
+  // But that other session's meter and .guard being ignored doesn't mean s-1 gets no reading at all: its own Claude
+  // transcript (independent of which session the prefix's saved files belong to) still gives a context and a turns
+  // count, and the warning uses those, with no "previous run:" from s-2's .guard.
+  const oldClaude = process.env.CLAUDE_CONFIG_DIR, cdir = join(dir, "claude");
+  mkdirSync(join(cdir, "projects", "-repo"), { recursive: true });
+  const turn = (id: string) => JSON.stringify({ type: "assistant", message: { id, content: [] } });
+  const last = JSON.stringify({ type: "assistant", message: { id: "t54", content: [],
+    usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 350_000, output_tokens: 1 } } });
+  const lines = [...Array.from({ length: 54 }, (_, i) => turn(`t${i}`)), last]; // 55 turns >= policy.budget.turns soft (50)
+  writeFileSync(join(cdir, "projects", "-repo", "s-1.jsonl"), lines.join("\n") + "\n");
+  process.env.CLAUDE_CONFIG_DIR = cdir;
+  try {
+    msg = followUpWarnings(O, P, "s-1", b).join("\n");
+    assert.match(msg, /55 turns/);
+    assert.match(msg, /~350k tokens of context/);
+    assert.match(msg, /--fresh "context"/);
+    assert.doesNotMatch(msg, /previous run:/);
+  } finally {
+    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
+  }
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("agent -R context band: priorSessionTurns prefers session_turns, falls back to turns, and a transcript's own count can beat both", async () => {
+  const { priorSessionTurns } = await import("./commands/agent.js");
+  const { transcriptTurns } = await import("./run-guard.js");
+  const dir = mkdtempSync(join(tmpdir(), "orq-prior-turns-")), O = join(dir, "impl-api");
+  writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 12 }));
+  assert.equal(priorSessionTurns(O, "s-1"), 12);
+  writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 12, session_turns: 40 }));
+  assert.equal(priorSessionTurns(O, "s-1"), 40);
+  const oldClaude = process.env.CLAUDE_CONFIG_DIR;
+  const cdir = join(dir, "claude");
+  mkdirSync(join(cdir, "projects", "-repo"), { recursive: true });
+  writeFileSync(join(cdir, "projects", "-repo", "s-1.jsonl"), readFileSync(join(GUARD_FIX, "budget.jsonl"), "utf8"));
+  process.env.CLAUDE_CONFIG_DIR = cdir;
+  try {
+    assert.equal(transcriptTurns(join(cdir, "projects", "-repo", "s-1.jsonl")), 3); // budget.jsonl: msg_0..msg_2, a repeated id is one turn
+    assert.equal(priorSessionTurns(O, "s-1"), 40); // the saved session_turns (40) still beats the transcript's own count (3)
+    writeFileSync(`${O}.meter.json`, JSON.stringify({ turns: 1, session_turns: 1 }));
+    assert.equal(priorSessionTurns(O, "s-1"), 3); // now the transcript's count is the larger reading
+  } finally {
+    if (oldClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = oldClaude;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("enabled: pick skips a disabled agent or account, with the reason", () => {

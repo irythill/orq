@@ -9,8 +9,11 @@ import { ALIASES, onPath } from "../agents.js";
 import { loadConfig, type Obj } from "../config.js";
 import { alive } from "../lock.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
+import { duplicateHolder, nameOf } from "./claim.js";
 import { parseArgs, findWorkspace, USAGE as CONDUCTOR_USAGE } from "./conductor.js";
 import { dur } from "./board.js";
+
+const field = (t: string, k: string) => new RegExp(`${k}=(\\S+)`).exec(t)?.[1] ?? "";
 
 export const USAGE = "orq up [<workspace>] [agent] [account|-] [model] [--print]   open a conductor workspace in tmux";
 
@@ -212,6 +215,13 @@ export async function up(argv: string[]): Promise<number> {
   if (has.status === 0) {
     if (a.rest.length) console.log(`orq up: session ${p.session} already exists; extra arguments ignored`);
   } else {
+    // Rule 9: the same check `orq conductor` makes before registering, so the user sees this message instead of
+    // a tmux window that just closes once the conductor it starts refuses for the same reason.
+    const dup = duplicateHolder(ws, { ...process.env, ORQ_CONDUCTOR_ID: p.session, HERDR_PANE_ID: "" });
+    if (dup) {
+      console.error(`orq up: ORQ_CONDUCTOR_ID ${p.session} is already held by ${nameOf(dup) || field(dup, "pane")}; close it, or set another ORQ_CONDUCTOR_ID.`);
+      return 2;
+    }
     for (const planned of p.commands) {
       const command = planned[0] === "bind-key" ? bindingWithFallback(planned) : planned;
       if (!command) continue;

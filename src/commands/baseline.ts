@@ -8,6 +8,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, testTimeoutMin, type TestJob, today } from "../testrun.js";
+import { renewConductor } from "./claim.js";
 
 export const USAGE = "orq baseline -w <workspace> -r <repo> -b <base> [-g group] [-x]   tests already failing on origin/<base> (full suite)";
 
@@ -28,6 +29,7 @@ export async function baseline(argv: string[]): Promise<number> {
   for (const f of "wrb") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
   const ws = resolve(o.w), repo = join(ws, o.r), dir = join(ws, ".orquestra", "baseline"), out = join(dir, `${o.r}-${o.b}.txt`);
   mkdirSync(dir, { recursive: true });
+  renewConductor(ws); // best effort: keeps this conductor's lease fresh on every launch
   const j = { cmd: "baseline" as const, title: `baseline ${o.r} ${o.b}`, ws, repo: o.r, wt: join(ws, ".worktrees", `baseline-${o.r}`), base: o.b, out };
   if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
   if (git(repo, "fetch", "-q", "origin", o.b) === undefined) { console.error(`fetching origin/${o.b} failed`); return 1; }
