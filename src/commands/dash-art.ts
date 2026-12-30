@@ -69,7 +69,7 @@ export const CAMP_SPRITE_GRIDS: Record<string, string[]> = {
   ready: ["    HHHHHH      ", "   HHHHHHHH     ", " GGhGGGGGGhGG   ", "  gGWKGGWKGg    ", "   GGGggGGG     ", "   GWGKKGWG     ", "    gGGGGg      ", "   HHHHHHHH     ", "  GHHHHHHHHG    ", "  GhhhWWhhhG    ", "   HHHHHHHH     ", "   KK    KK     "],
   up: ["    HHHHHH  AAA ", "   HHHHHHHH AAA ", " GGhGGGGGGhGGB  ", "  gGWKGGWKGg B  ", "   GGGggGGG  B  ", "   GWGKKGWG  B  ", "    gGGGGg  GG  ", "   HHHHHHHHGG   ", "  GHHHHHHHH     ", "  GhhhWWhhh     ", "   HHHHHHHH     ", "   KK    KK     "],
   down: ["    HHHHHH      ", "   HHHHHHHH     ", " GGhGGGGGGhGG   ", "  gGWKGGWKGg    ", "   GGGggGGG     ", "   GWGKKGWG     ", "    gGGGGg      ", "   HHHHHHHHG    ", "  GHHHHHHHHGG   ", "  GhhhWWhhh GBAA", "   HHHHHHHH  BAA", "   KK    KK     "],
-  tent: ["                ", "       BB       ", "       HH       ", "      HHHH      ", "      HHHH      ", "     HHhhHH     ", "     HHKKHH     ", "    HHhKKhHH    ", "    HHKKKKHH    ", "   HHhKKKKhHH   ", "   HHKKKKKKHH   ", "  HHhKKKKhHH    "],
+  tent: ["                ", "       BB       ", "       HH       ", "      HHHH      ", "      HHHH      ", "     HHhhHH     ", "     HHKKHH     ", "    HHhKKhHH    ", "    HHKKKKHH    ", "   HHhKKKKhHH   ", "   HHKKKKKKHH   ", "  HHhKKKKKKhHH  "],
   fire: ["    f     ", "   ff  f  ", "  fFf ff  ", "  fFFfFf  ", " ffFFFFff ", " fFFWWFFf ", "  BBbbBB  ", " bbBBBBbb "],
   fire2: ["     f    ", "  f  ff   ", "  ff fFf  ", "  fFfFFf  ", " ffFFFFff ", " fFFWWFFf ", "  BBbbBB  ", " bbBBBBbb "],
 };

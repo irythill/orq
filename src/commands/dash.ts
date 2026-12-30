@@ -223,21 +223,17 @@ export interface HordeSnapshot { roster?: RosterEntry[]; quota?: { lines: Quota[
 export interface CampOrc { name: string; state: "working" | "off" | "ready"; count: number; text: string; until?: number; title?: string; slot: number }
 type CampSnapshot = Pick<Snapshot, "agents" | "roster" | "quota" | "blocks">;
 
-/** Formats a camp restore label in UTC so date boundaries and tests do not depend on the host locale. */
+/** Short restore label in the viewer's timezone: time today, weekday and time within six days, else the date. */
 export function campRestoreText(until: number, now = Date.now()): { text: string; title: string } {
   const target = new Date(until * 1000), current = new Date(now);
-  const dayStart = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), current.getUTCDate());
-  const targetDay = Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate());
-  const days = Math.round((targetDay - dayStart) / 86_400_000);
-  const time = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(target);
-  const full = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(target) + " UTC";
-  if (days === 0) return { text: time, title: full };
-  if (days > 0 && days <= 6) {
-    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short" }).format(target);
-    return { text: `${weekday} ${time}`, title: full };
-  }
-  const date = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", day: "numeric" }).format(target);
-  return { text: date, title: full };
+  const day = (date: Date) => Date.UTC(date.getFullYear(), date.getMonth(), date.getDate());
+  const days = Math.round((day(target) - day(current)) / 86_400_000);
+  const format = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", options).format(target);
+  const time = format({ hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const title = format({ year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  if (days === 0) return { text: time, title };
+  if (days > 0 && days <= 6) return { text: `${format({ weekday: "short" })} ${time}`, title };
+  return { text: format({ month: "short", day: "numeric" }), title };
 }
 
 /** Assigns stable, distinct palette slots to names using the mock's FNV-1a hue mapping. */
