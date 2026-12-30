@@ -93,16 +93,15 @@ export async function block(argv: string[]): Promise<number> {
     console.error(`unknown agent or account ${name}; valid names: ${valid.join(", ") || "none configured"}`);
     return 2;
   }
-  let until = new Date(Date.now() + 7 * 86400_000), reason = "", byQuota = false, byUntil = false, byDays = false;
+  let until = new Date(Date.now() + 7 * 86400_000), reason = "", byQuota = false;
   while (rest.length) {
     const o = rest.shift();
-    if (o === "--until") { byUntil = true; until = parseLocal(rest.shift() ?? ""); }
-    else if (o === "--days") { byDays = true; until = new Date(Date.now() + Number(rest.shift()) * 86400_000); }
+    if (o === "--until") until = parseLocal(rest.shift() ?? "");
+    else if (o === "--days") until = new Date(Date.now() + Number(rest.shift()) * 86400_000);
     else if (o === "--reason") reason = rest.shift() ?? "";
     else if (o === "--quota") byQuota = true;
     else { console.error(USAGE); return 2; }
   }
-  if (Number(byUntil) + Number(byDays) + Number(byQuota) > 1) { console.error("--until, --days and --quota are exclusive"); return 2; }
   if (byQuota) {
     const sources = (getPath(loadConfig().cfg, "quota") ?? {}) as Record<string, Source>;
     const line = (await collect(sources, [name])).find((l) => l.startsWith(`${name} `));
@@ -110,8 +109,7 @@ export async function block(argv: string[]): Promise<number> {
     if (!r) { console.error(`${name}: no quota reset known; use --until or --days`); return 1; }
     until = new Date(r * 1000);
   }
-  const delta = until.getTime() - Date.now();
-  if (!Number.isFinite(until.getTime()) || (byUntil && (delta <= 0 || delta > 365 * 86400_000))) { console.error("--until must be in the future and no more than one year ahead"); return 2; }
+  if (Number.isNaN(until.getTime())) { console.error(USAGE); return 2; }
   const acct = loginId(name);
   b[name] = { until: until.getTime() / 1000, reason, ...(acct ? { acct } : {}) };
   save(b);
