@@ -117,7 +117,7 @@ export function hordeRows(snapshot: HordeSnapshot): HordeRow[] {
     parent?: HordeRow["parent"]): HordeRow => {
     const own = lines.filter((line) => names.includes(line.name.split("/")[0]));
     own.forEach((line) => claimed.add(line));
-    const line = own.find((item) => item.name === blockName) ?? own.find((item) => item.name === entries[0]?.agent);
+    const line = own.find((item) => item.name === blockName);
     const rowBlocks = [...new Set(names)].filter((n) => blocks[n]).map((n) => ({ name: n, ...blocks[n] }));
     const state = entries.some((entry) => entry.off) ? "off" : rowBlocks.length ? "blocked" : "on";
     const peers = new Set(roster.filter((entry) => entry.name === blockName && !entries.some((ownEntry) => ownEntry.agent === entry.agent)).map((entry) => entry.agent));
@@ -128,7 +128,7 @@ export function hordeRows(snapshot: HordeSnapshot): HordeRow[] {
     if (accounts.length <= 1) {
       const account = accounts[0], controls = [root, account].filter((entry): entry is RosterEntry => !!entry);
       const names = controls.map((entry) => entry.name);
-      rows.push(make("m:" + agent, account ? agent + " / " + account.name : agent, "merged",
+      rows.push(make("m:" + agent, account && account.name !== agent ? agent + " / " + account.name : agent, "merged",
         controls.map((entry) => ({ agent: entry.agent, ...(entry.account ? { account: entry.account } : {}), off: entry.state === "disabled" })),
         names, account?.name ?? agent));
       continue;
@@ -263,7 +263,7 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 #queue.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
 #queue.compact h2{display:inline;margin:0;font-size:12px}
 #queue.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
-.horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:fixed}.horde-table th{position:static}.horde-table td:first-child{font-weight:600;overflow-wrap:anywhere}.horde-table select{max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:0}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-commands{display:flex;gap:4px;flex-wrap:wrap}.horde-cmd{font-size:11px;color:var(--mut);cursor:copy;overflow-wrap:anywhere}.horde-shared{font-size:11px;color:var(--warn)}
+.horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:fixed}.horde-table th{position:static}.horde-table td:first-child{font-weight:600;overflow-wrap:anywhere}.horde-table select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:0}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-account td:first-child{padding-left:16px}.horde-commands{display:flex;gap:4px;flex-wrap:wrap}.horde-cmd{font-size:11px;color:var(--ink2);background:var(--panel2);border:1px solid var(--line);cursor:copy;overflow-wrap:anywhere}.horde-shared{font-size:11px;color:var(--warn)}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
 .qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
 .qfill.lv-ok{--c:var(--ok)}.qfill.lv-warn{--c:var(--warn)}.qfill.lv-over{--c:var(--err)}.qfill.lv-unknown{--c:var(--line2)}
@@ -288,7 +288,7 @@ dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
-@media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
+@media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
 @media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}.chip{min-width:72px;padding:6px 9px}}
 `;
 
@@ -327,11 +327,11 @@ ${shortWorkspace}
 ${quotaMetric}
 ${liveSecs}
 ${scoreCols}
-let endedOpen=false,online=true,lastSnapshot=null;
+let endedOpen=false,online=true,lastSnapshot=null,toastTimer=null;
 let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
-function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
+function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
 async function action(name,args={},quiet=false){if(!actionToken){if(!quiet)toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!quiet&&(!data.command||!r.ok))toast(data.output||data.error||'Done');if(!quiet&&r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{if(!quiet)toast('Action failed · dashboard offline');return {ok:false,output:'Action failed · dashboard offline'}}}
 async function workAction(name,args,label){
   const preview=await action(name,{...args,preview:true});
@@ -522,28 +522,32 @@ function hordeMeter(cell, quota, kind) {
   cell.dataset.level = level;
   cell.replaceChildren(qbar(pctOf(value), level));
   const reset = hordeReset(quota, kind);
-  cell.append(el('div', 'horde-meta', quotaMetric(kind, value) + (reset ? ' · ' + reset : '')));
-  if (quota.note) cell.append(el('div', 'horde-meta', quota.note));
-  if (quota.off) cell.append(el('div', 'horde-meta text-err', 'off'));
+  const narrow = window.matchMedia && window.matchMedia('(max-width:620px)').matches;
+  const reading = narrow ? quotaMetric(kind, value) : quotaMetric('', value).trim();
+  cell.append(el('div', 'horde-meta', reading + (reset ? ' · resets ' + reset : '')));
 }
 function hordeStateText(row) {
+  if (row.kind === 'orphan') return 'no agent uses it';
   let label = row.state;
   if (row.state === 'blocked') {
     const block = row.blocks.reduce((latest, item) => !latest || item.until > latest.until ? item : latest, undefined);
-    label = 'blocked' + (block ? ' until ' + new Date(block.until * 1000).toLocaleString() : '') +
+    label = 'blocked' + (block ? ' until ' + new Date(block.until * 1000).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '') +
       (block && block.reason ? ' · ' + block.reason : '');
   }
   if (row.parent) label += ' · agent ' + row.parent;
   return label;
 }
-function hordeToast(text, undo) {
+function hordeToast(text, undo, rowKey) {
   const box = document.getElementById('toast');
+  const oldUndoKey = document.activeElement?.dataset?.hordeUndoKey;
+  clearTimeout(toastTimer);
+  box.onmouseenter = box.onmouseleave = box.onfocusin = box.onfocusout = null;
   box.replaceChildren(el('span', '', text));
-  clearTimeout(box.timer);
   box.style.display = 'block';
   if (undo) {
     const button = el('button', 'action', 'Undo');
     button.type = 'button';
+    button.dataset.hordeUndoKey = rowKey;
     button.addEventListener('click', undo);
     box.append(document.createTextNode(' '), button);
   }
@@ -552,13 +556,13 @@ function hordeToast(text, undo) {
     if (held) return;
     held = true;
     left -= Date.now() - started;
-    clearTimeout(box.timer);
+    clearTimeout(toastTimer);
   };
   const resume = () => {
     if (box.matches(':hover') || box.contains(document.activeElement)) return;
     held = false;
     started = Date.now();
-    box.timer = setTimeout(() => {
+    toastTimer = setTimeout(() => {
       if (!box.matches(':hover') && !box.contains(document.activeElement)) box.style.display = 'none';
     }, left);
   };
@@ -566,9 +570,10 @@ function hordeToast(text, undo) {
   box.onmouseleave = resume;
   box.onfocusin = stop;
   box.onfocusout = resume;
-  box.timer = setTimeout(() => {
+  toastTimer = setTimeout(() => {
     if (!box.matches(':hover') && !box.contains(document.activeElement)) box.style.display = 'none';
   }, left);
+  if (oldUndoKey) hordeNodes.get(oldUndoKey)?.select?.focus();
 }
 function rowFor(snapshot, key) { return hordeRows(snapshot).find(row => row.key === key); }
 function desiredState(row, choice) {
@@ -588,9 +593,9 @@ async function runHordeSteps(steps) {
   for (const step of steps) {
     const result = await action(step.action, step.args, true);
     if (result && result.output) output.push(result.output);
-    if (!result || !result.ok) return { failure: result && (result.output || result.error) || 'Action failed', output: output.join('\n') };
+    if (!result || !result.ok) return { failure: result && (result.output || result.error) || 'Action failed', output: output.join('\\n') };
   }
-  return { output: output.join('\n') };
+  return { output: output.join('\\n') };
 }
 async function hordeChange(key, choice, node) {
   if (hordeBusy.has(key)) return;
@@ -610,7 +615,7 @@ async function hordeChange(key, choice, node) {
       return;
     }
     const peers = after.sharedWith.length ? ' · also affects ' + after.sharedWith.join(', ') : '';
-    hordeToast('Updated · ' + statusDetail(after) + peers, () => hordeUndoClick(key, before, after));
+    hordeToast('Updated · ' + statusDetail(after) + peers, () => hordeUndoClick(key, before, after), key);
   } finally { hordeBusy.delete(key); }
 }
 async function hordeUndoClick(key, before, after) {
@@ -619,7 +624,7 @@ async function hordeUndoClick(key, before, after) {
   try {
     const currentSnapshot = await freshHordeBoard(), current = rowFor(currentSnapshot, key);
     if (!current || !hordeSame(after, current)) {
-      update(currentSnapshot);
+      update(currentSnapshot, key);
       toast('Changed meanwhile, nothing undone');
       return;
     }
@@ -642,8 +647,7 @@ function hordeOptions(select, row) {
   const options = [];
   if (row.state === 'blocked') {
     const block = row.blocks.reduce((latest, item) => !latest || item.until > latest.until ? item : latest, undefined);
-    options.push(['blocked', 'Blocked until ' + new Date(block.until * 1000).toLocaleString() +
-      (block.reason ? ' · ' + block.reason : ''), true]);
+    options.push(['blocked', 'Blocked until ' + new Date(block.until * 1000).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }), true]);
   }
   const hasReset = Boolean((row.line && (row.line.reset5h || row.line.resetWeek)) || row.subs.some(q => q.reset5h || q.resetWeek));
   options.push(['on', 'On', false], ['quota', 'Off until quota reset', !hasReset], ['day', 'Off for 1 day', false], ['off', 'Off', false]);
@@ -674,11 +678,16 @@ function commandButton(entry, key, node) {
 }
 function makeHordeNode(row) {
   const tr = el('tr'), cells = Array.from({ length: 5 }, () => el('td'));
+  if (row.kind === 'account') tr.className = 'horde-account';
   let select;
   if (row.kind !== 'orphan') {
     select = el('select');
     select.setAttribute('aria-label', 'Control ' + row.name);
     select.addEventListener('change', () => hordeChange(row.key, select.value, hordeNodes.get(row.key)));
+    select.addEventListener('blur', () => {
+      const current = hordeNodes.get(row.key);
+      if (current) hordeOptions(current.select, current.row);
+    });
     cells[4].append(select);
   }
   const name = el('span', 'horde-name'), commandBox = el('div', 'horde-commands');
@@ -692,10 +701,13 @@ function renderHorde(snapshot, forceKey) {
     let node = hordeNodes.get(row.key);
     if (!node) { node = makeHordeNode(row); hordeNodes.set(row.key, node); }
     node.row = row;
+    node.tr.className = row.kind === 'account' ? 'horde-account' : '';
     node.name.textContent = row.name + (row.line && row.line.off ? ' (off)' : '');
     hordeMeter(node.cells[1], row.line, '5h');
     hordeMeter(node.cells[2], row.line, 'week');
     node.cells[3].textContent = hordeStateText(row);
+    node.cells[3].className = row.kind === 'orphan' ? 'muted' : row.state === 'on' ? 'level-ok' : row.state === 'blocked' ? 'level-warn' : 'text-err';
+    if (row.line && row.line.note) node.cells[3].append(el('div', 'muted', row.line.note));
     if (row.sharedWith.length) node.cells[3].append(el('div', 'horde-shared', 'Block also affects ' + row.sharedWith.join(', ')));
     if (node.select) {
       node.select.disabled = !actionToken;
@@ -703,11 +715,13 @@ function renderHorde(snapshot, forceKey) {
         (document.body.dataset.actions !== 'enabled' ? 'Actions are disabled by --read-only' : 'Open the token URL printed by this orq dash run to enable actions') : '';
       if (document.activeElement !== node.select || forceKey === row.key) hordeOptions(node.select, row);
     }
-    const commandKeys = new Set();
+    const commandKeys = new Set(), seenCommands = new Set();
     if (showHordeCli) {
       for (const entry of row.entries) {
         const source = (snapshot.roster || []).find(item => item.agent === entry.agent && (item.account || undefined) === entry.account);
         if (!source) continue;
+        if (seenCommands.has(source.command)) continue;
+        seenCommands.add(source.command);
         const identity = entry.agent + ':' + (entry.account || '');
         commandKeys.add(identity);
         const command = commandButton(source, identity, node);
@@ -726,10 +740,11 @@ function renderHorde(snapshot, forceKey) {
         for (let i = 0; i < 5; i++) subNode.append(el('td'));
         hordeSubNodes.set(subKey, subNode);
       }
-      subNode.cells[0].textContent = sub.name;
+      subNode.cells[0].textContent = sub.name + (sub.off ? ' (off)' : '');
       hordeMeter(subNode.cells[1], sub, '5h');
       hordeMeter(subNode.cells[2], sub, 'week');
-      subNode.cells[3].textContent = sub.note || 'quota line';
+      subNode.cells[3].textContent = sub.note || '';
+      subNode.cells[3].className = sub.note ? 'muted' : '';
       subNode.cells[4].textContent = '';
       desired.push(subNode);
     }
@@ -737,9 +752,10 @@ function renderHorde(snapshot, forceKey) {
   for (const [key, node] of hordeNodes) if (!rows.some(row => row.key === key)) { node.tr.remove(); hordeNodes.delete(key); }
   const desiredSubKeys = new Set(rows.flatMap(row => row.subs.map(sub => row.key + '|' + sub.name)));
   for (const [key, node] of hordeSubNodes) if (!desiredSubKeys.has(key)) { node.remove(); hordeSubNodes.delete(key); }
-  const current = Array.from(body.children);
-  if (current.length !== desired.length || current.some((node, index) => node !== desired[index]))
-    for (const node of desired) body.append(node);
+  for (let index = 0; index < desired.length; index++) {
+    const node = desired[index], current = body.children[index] ?? null;
+    if (current !== node) body.insertBefore(node, current);
+  }
   if (!(snapshot.roster || []).length) {
     let empty = document.getElementById('horde-empty');
     if (!empty) { empty = el('div', 'muted', 'No agents configured'); empty.id = 'horde-empty'; body.parentNode.after(empty); }
@@ -794,6 +810,7 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
   }}
 
 function update(s,forceHordeKey){
+  if(lastSnapshot&&Date.parse(s.at)<Date.parse(lastSnapshot.at))return;
   lastSnapshot=s;
   renderQueue(s);renderAgents(s);renderHorde(s,forceHordeKey);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
@@ -1400,6 +1417,7 @@ export function createDashHandler(options: DashServerOptions) {
     try {
       let data: unknown;
       if (path === "/api/board") {
+        // Board data is fetched for every request; keep the post-action refresh independent of any older poll.
         const board = await options.getBoard();
         conductorNames = new Map((board.conductors ?? []).map((conductor) => [conductor.id, conductor.name]));
         data = board;
