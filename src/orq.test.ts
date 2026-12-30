@@ -32,7 +32,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { compareAction, createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, frontReasons, headline, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, issueTriage, liveSecs, pctOf, posture, quotaLevel, quotaMetric, scoreboardSummary, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -534,7 +534,8 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     const page = await fetch(base);
     assert.equal(page.status, 200);
     const html = await page.text();
-    assert.match(html, /id="scoreboard"/);
+    assert.match(html, /id="score-summary"/);
+    assert.match(html, /id="scoreboard-dialog"/);
     assert.match(html, /id="inbox"/);
     assert.match(html, /Nothing waiting/);
     assert.match(html, /setTimeout\(pollInbox,5000\)/);
@@ -1099,10 +1100,394 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
 });
 
+test("dash headline: plurals, idle agents, nothing to do, data not loaded, both quota windows and off lines", () => {
+  const base = { runningAgents: 0, idleAgents: 0, issuesLoaded: true, actionIssues: 0, pendingDecisions: 0, ciRed: 0, inboxLoaded: true, inboxFailures: 0, quota: [] };
+  assert.deepEqual(headline(base), [{ text: "No agents running", level: "ok", target: "#agents" }, { text: "nothing needs action", level: "ok" }]);
+  assert.deepEqual(headline({ ...base, runningAgents: 1 })[0], { text: "1 agent running", level: "ok", target: "#agents" });
+  assert.deepEqual(headline({ ...base, runningAgents: 3 })[0], { text: "3 agents running", level: "ok", target: "#agents" });
+  // Idle agents are their own part and are not counted as "running".
+  assert.deepEqual(headline({ ...base, runningAgents: 3, idleAgents: 2 }).map((p) => p.text), ["3 agents running", "2 idle", "nothing needs action"]);
+  assert.deepEqual(headline({ ...base, idleAgents: 1 }).map((p) => p.text), ["No agents running", "1 idle", "nothing needs action"]);
+  const full = headline({ ...base, runningAgents: 3, actionIssues: 2, pendingDecisions: 1, ciRed: 1, inboxFailures: 4 });
+  assert.deepEqual(full.map((p) => p.text), [
+    "3 agents running", "2 issues need action", "1 pending decision", "CI red on 1", "4 failures in the inbox",
+  ]);
+  assert.deepEqual(headline({ ...base, actionIssues: 1 }).map((p) => p.text), ["No agents running", "1 issue needs action"]);
+  // Before the first /api/issues or /api/inbox answer (or when one failed), say nothing about issues or inbox —
+  // never claim "nothing needs action" without knowing either.
+  assert.deepEqual(headline({ ...base, issuesLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, inboxLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, issuesLoaded: false, ciRed: 1 }).map((p) => p.text), ["No agents running", "CI red on 1"]);
+  const resetTime = (secs: number) => new Date(secs * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const resetWeekTime = (secs: number) => new Date(secs * 1000).toLocaleTimeString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  const resetWeek = Math.floor(Date.now() / 1000) + 3600;
+  const quota = headline({ ...base, quota: [
+    { name: "amber", five: "40%", week: "20%" },
+    { name: "jade", five: "50%", week: "77%", resetWeek },
+    { name: "maple", five: "99%", week: "5%", off: true },
+  ] });
+  // The week window's reset carries its weekday too, since a bare time is ambiguous for a week-long window.
+  assert.deepEqual(quota.at(-1), { text: `tightest quota: jade week 77%, resets ${resetWeekTime(resetWeek)}`, level: "warn", target: "#horde" });
+  const reset5h = Math.floor(Date.now() / 1000) + 1800;
+  const quota5h = headline({ ...base, quota: [{ name: "amber", five: "81%", week: "20%", reset5h }] });
+  // The 5h window's reset is a bare time: no ambiguity, so no weekday.
+  assert.deepEqual(quota5h.at(-1), { text: `tightest quota: amber 5h 81%, resets ${resetTime(reset5h)}`, level: "warn", target: "#horde" });
+  assert.equal(headline({ ...base, quota: [{ name: "amber", five: "-", week: "?" }] }).length, 2, "no reading on either window: the quota part is left out");
+});
+
+test("dash issue triage: every reason, busy suppression, each group and action ordering", () => {
+  type TestFront = { worktree: string; head: string; unreviewed: boolean; ciState?: string; verify?: { result: string }; review?: { verdict: string } };
+  type TestIssue = { ended?: boolean; age?: number; fronts?: TestFront[]; plan?: { pendingDecisions: string[] } };
+  const front = (over: Partial<TestFront> = {}): TestFront => ({ worktree: "front-a", head: "abc", unreviewed: false, ...over });
+  const issue = (over: Partial<TestIssue> = {}): TestIssue => ({ ended: false, age: 0, fronts: [], plan: { pendingDecisions: [] }, ...over });
+  const day = 86_400_000;
+  assert.deepEqual(frontReasons(front({ ciState: "failed" }), false), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" } }), false), ["verify-failed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true }), false), ["changes-requested"]);
+  assert.deepEqual(frontReasons(front({ unreviewed: true }), false), ["unreviewed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true, ciState: "failed" }), false), ["ci-failed", "changes-requested"]);
+  // Busy: an agent is already on it, so only red CI still counts.
+  assert.deepEqual(frontReasons(front({ ciState: "failed", verify: { result: "fail" }, review: { verdict: "changes" }, unreviewed: true }), true), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" }, unreviewed: true }), true), []);
+
+  assert.deepEqual(issueTriage(issue({}), false, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2 }), false, day), { group: "ended", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2 }), false, day), { group: "hidden", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ ciState: "failed" })] }), false, day), { group: "action", reasons: ["ci-failed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "action", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "stale", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), false, day), { group: "action", reasons: ["pending-decisions"] });
+  // Pending decisions and red CI are reasons regardless of busy; an issue that is only busy-suppressed goes to active.
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ unreviewed: true })] }), true, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), true, day), { group: "action", reasons: ["pending-decisions"] });
+
+  const items: { reasons: ReturnType<typeof frontReasons>; age: number }[] = [
+    { reasons: ["unreviewed"], age: 1000 },
+    { reasons: ["ci-failed"], age: 5000 },
+    { reasons: ["ci-failed"], age: 1000 },
+  ];
+  assert.deepEqual([...items].sort(compareAction).map((x) => x.age), [1000, 5000, 1000]);
+});
+
+test("dash scoreboard summary weights OK % by runs and Approved % by judged implementation runs", () => {
+  const rows = [
+    { role: "impl", n: 10, ok: 80, approved: 50, n_appr: 8 },
+    { role: "impl", n: 10, ok: 100, approved: 100, n_appr: 2 },
+    { role: "fix", n: 5, ok: 60, approved: null, n_appr: 0 },
+  ];
+  assert.deepEqual(scoreboardSummary(rows), { runs: 25, okPct: 84, approvedPct: 60 });
+  assert.deepEqual(scoreboardSummary([]), { runs: 0, okPct: null, approvedPct: null });
+  assert.equal(scoreboardSummary([{ role: "fix", n: 3, ok: 50, approved: null, n_appr: 0 }]).approvedPct, null, "no judged impl rows: Approved is left out");
+});
+
+test("dash pctOf reads a plain percentage and leaves unreadable values out", () => {
+  assert.deepEqual([pctOf("42%"), pctOf("42"), pctOf("-"), pctOf("?")], [42, 42, undefined, undefined]);
+});
+
+test("dash issues page: cached cards keep an open answer and focus across refreshes, collapsed groups build no cards until opened, and 60 action issues show 10", () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; className = ""; id = ""; title = "";
+    style: Record<string, string> = {};
+    disabled = false; hidden = false; open = false; value = ""; parentNode?: Node;
+    listeners = new Map<string, (...a: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get classList() {
+      const self = this;
+      return { toggle(name: string, force?: boolean) {
+        const set = new Set(self.className.split(" ").filter(Boolean)), has = set.has(name), want = force === undefined ? !has : force;
+        if (want) set.add(name); else set.delete(name);
+        self.className = [...set].join(" ");
+      } };
+    }
+    get textContent(): string { return this._text + this.children.map((c) => c.textContent).join(""); }
+    set textContent(v: string) { this.replaceChildren(); this._text = String(v); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const c of this.children) c.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = undefined; }
+    addEventListener(name: string, fn: (...a: unknown[]) => unknown) { this.listeners.set(name, fn); }
+    setAttribute() {}
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((c) => c.contains(node)); }
+    focus() { focused = this; }
+  }
+  let focused: Node | undefined;
+  const findAll = (node: Node, pred: (n: Node) => boolean, out: Node[] = []): Node[] => { if (pred(node)) out.push(node); for (const c of node.children) findAll(c, pred, out); return out; };
+  const matches = (n: Node, token: string): boolean => token.startsWith("#") ? n.id === token.slice(1) : token.startsWith(".") ? n.className.split(" ").filter(Boolean).includes(token.slice(1)) : false;
+  const root = new Node("root"), issuesSection = new Node("section"), cardsDiv = new Node("div"), moreDiv = new Node("div"), groupsDiv = new Node("div"), headlineP = new Node("p");
+  issuesSection.id = "issues"; cardsDiv.className = "cards"; moreDiv.className = "issues-more"; groupsDiv.className = "issue-groups"; headlineP.id = "headline";
+  issuesSection.append(cardsDiv, moreDiv, groupsDiv);
+  root.append(issuesSection, headlineP);
+  const document = {
+    get activeElement() { return focused; },
+    createElement: (tag: string) => new Node(tag),
+    getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
+    querySelector(sel: string) {
+      const tokens = sel.trim().split(/\s+/);
+      const first = findAll(root, (n) => matches(n, tokens[0]))[0];
+      if (tokens.length === 1 || !first) return first;
+      return findAll(first, (n) => n !== first && matches(n, tokens[1]))[0];
+    },
+    contains: (node: Node | undefined) => root.contains(node),
+  };
+  const elDef = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(elDef);
+  const sliceCStart = DASH_HTML.indexOf("function pctOf(value)");
+  const sliceCEnd = DASH_HTML.indexOf("function scoreboardSummary(rows)");
+  const sliceAStart = DASH_HTML.indexOf("function workButton(label,name,args,unavailable){");
+  const boxStart = DASH_HTML.indexOf("function box(id){return document.querySelector");
+  const sliceAEnd = DASH_HTML.indexOf("\n", boxStart);
+  const sliceBStart = DASH_HTML.indexOf("const REASON_LABEL=");
+  const sliceBEnd = DASH_HTML.indexOf("function update(s,forceHordeKey){");
+  assert.ok(sliceCStart >= 0 && sliceCEnd > sliceCStart && sliceAStart > sliceCEnd && boxStart > sliceAStart && sliceBStart > boxStart && sliceBEnd > sliceBStart);
+  // pctOf/headline/frontReasons/issueTriage/compareAction are NOT passed in as hand-picked function objects: the
+  // slice below runs the text embedded in the page, so an outer name one of them uses fails here as in a browser.
+  const script = `${elDef}\n${DASH_HTML.slice(sliceCStart, sliceCEnd)}\n${DASH_HTML.slice(sliceAStart, sliceAEnd)}\n${DASH_HTML.slice(sliceBStart, sliceBEnd)}\n` +
+    "({apply:applyIssues,drawHeadline:()=>renderHeadline(),entry:(ws,id)=>cardEntry(ws,id),groups:()=>groupEls,setSnapshot:s=>{lastSnapshot=s}})";
+  const runtime = runInNewContext(script, {
+    document, actionToken: "token", confirm: () => true, Date,
+    lastIssues: null, issuesLoaded: false, inboxLoaded: false, inboxFailures: 0, actionExpanded: false,
+    issueCache: new Map(), groupOpen: { active: false, ended: false, stale: false }, lastSnapshot: null,
+    dur: dashDur, shortWorkspace, splitAgents, quotaLevel,
+  }) as {
+    apply: (payload: unknown) => void; drawHeadline: () => void;
+    entry: (ws: string, id: string) => { ui: { moreFrontsOpen: boolean }; answers: Map<string, { file: string; details: Node; summary: Node; body: Node }>; card: Node };
+    groups: () => { active: { details: Node; summary: Node }; ended: { details: Node; summary: Node }; stale: { details: Node; summary: Node } } | null;
+    setSnapshot: (s: unknown) => void;
+  };
+
+  runtime.drawHeadline();
+  assert.doesNotMatch(document.getElementById("headline")!.textContent, /issue/i, "the headline says nothing about issues before they load");
+  // Before any board snapshot has arrived, the headline keeps its static text rather than claiming "No agents
+  // running", which it does not yet know to be true.
+  assert.match(document.getElementById("headline")!.textContent, /Waiting for data/);
+
+  const front = (over: Record<string, unknown> = {}) => ({ worktree: "front-a", head: "abc1234567", unreviewed: false, answer: "impl-front-a.out.md", ...over });
+  const issueA = { id: "atlas-1", name: "<b>atlas-1</b>", workspace: "/repo/alpha", owner: "chevron", age: 1000, plan: { pendingDecisions: [] }, fronts: [front({ ciState: "failed" })] };
+  runtime.apply({ issues: [issueA], retentionHours: 24 });
+  const cardsBox1 = document.querySelector("#issues .cards")!;
+  assert.equal(cardsBox1.children.length, 1);
+  assert.match(cardsBox1.textContent, /CI red/);
+  assert.equal(cardsBox1.textContent.includes("<b>atlas-1</b>"), true, "an HTML-looking issue name stays literal text");
+  const byFocusKey = (scope: Node, key: string) => findAll(scope, (n) => n.dataset.focusKey === key)[0];
+  const answerSummary = (scope: Node) => byFocusKey(scope, "answer:front-a");
+  const answerDetails = (scope: Node) => answerSummary(scope)?.parentNode;
+
+  // Open the answer and seed loaded text directly on the cached node, as if a user had expanded it and the
+  // fetch had already completed: a card rebuild must reuse this very node (not recreate and refetch it).
+  const details1 = answerDetails(cardsBox1);
+  assert.ok(details1);
+  details1!.open = true;
+  const body1 = details1!.children.find((c) => c.tag === "pre")!;
+  body1.textContent = "LOADED ANSWER TEXT";
+  const summary1 = answerSummary(cardsBox1)!;
+  focused = summary1;
+
+  // Only `age` changes: the card must not be rebuilt, so the very same nodes (and their open state and loaded
+  // text) survive, and focus is never disturbed because nothing was torn down.
+  runtime.apply({ issues: [{ ...issueA, age: 2000 }], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details1, "an age-only refresh does not rebuild the card");
+  assert.equal(details1!.open, true);
+  assert.equal(focused, summary1);
+
+  // A real change to this issue forces a rebuild; the answer's own `<details>` node (and its loaded text) is
+  // reused rather than recreated, so it does not revert to "Open to load answer…" and refetch, and the focus
+  // restored by key lands on that same, reused node.
+  runtime.apply({ issues: [{ ...issueA, owner: "jade" }], retentionHours: 24 });
+  const details2 = answerDetails(cardsBox1);
+  assert.equal(details2, details1, "the cached answer node is reused across a card rebuild, not recreated");
+  assert.equal(details2!.open, true, "the open state survives because it is the same node");
+  assert.equal(details2!.children.find((c) => c.tag === "pre")!.textContent, "LOADED ANSWER TEXT", "the loaded text is not discarded by a rebuild");
+  assert.equal(focused, answerSummary(cardsBox1), "focus is restored to the answer summary by its key");
+
+  // Every other focusable control in a card is restored by the same key mechanism, not just the answer summary.
+  const releaseBtn1 = byFocusKey(cardsBox1, "release");
+  assert.ok(releaseBtn1);
+  focused = releaseBtn1;
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz" }], retentionHours: 24 });
+  const releaseBtn2 = byFocusKey(cardsBox1, "release");
+  assert.notEqual(releaseBtn2, releaseBtn1, "the release button itself is rebuilt...");
+  assert.equal(focused, releaseBtn2, "...but focus follows it by key");
+
+  // Another issue's card is untouched by a refresh that only changes a different issue.
+  const issueB = { id: "atlas-2", name: "atlas-2", workspace: "/repo/alpha", age: 500, plan: { pendingDecisions: [] }, fronts: [front({ worktree: "front-b", ciState: "failed" })] };
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz" }, issueB], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details2, "rendering a second issue does not touch the first issue's card");
+
+  // Once the front's CI is no longer red and nothing else needs attention, the issue moves from `action` to
+  // `active`; its card is removed from the open list (the destination group stays collapsed), and since the
+  // card held focus, focus moves to that group's summary instead of being silently dropped.
+  const verifyBtn = byFocusKey(cardsBox1, "verify:front-a");
+  assert.ok(verifyBtn);
+  focused = verifyBtn;
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz", fronts: [front()] }, issueB], retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 1, "atlas-1 left the action group");
+  const groups = runtime.groups()!;
+  assert.equal(groups.active.details.hidden, false);
+  assert.equal(groups.active.details.children.length, 1, "the collapsed group starts closed, holding only its summary");
+  assert.equal(groups.active.details.open, false);
+  assert.equal(answerSummary(root), undefined, "the moved card is detached, not rendered, while its group stays collapsed");
+  assert.equal(focused, groups.active.summary, "focus moves to the now-closed destination group's summary");
+  const cachedAnswer = runtime.entry("/repo/alpha", "atlas-1").answers.get("front-a");
+  assert.equal(cachedAnswer?.details, details1, "the answer node (and its loaded text) is still cached while the card is hidden");
+  assert.equal(cachedAnswer?.details.open, true);
+
+  // Opening the collapsed group only now builds its card — not before — and it keeps the still-open, still-loaded
+  // answer, since the same cached node is reused yet again.
+  groups.active.details.open = true;
+  groups.active.details.listeners.get("toggle")?.();
+  assert.equal(groups.active.details.children.length, 2, "summary plus the one active issue's card");
+  const reopened = answerDetails(groups.active.details);
+  assert.equal(reopened, details1);
+  assert.equal(reopened!.open, true);
+  assert.equal(reopened!.children.find((c) => c.tag === "pre")!.textContent, "LOADED ANSWER TEXT");
+
+  // 60 issues all needing action show only the first 10, with a "Show N more" button kept as a single node (not
+  // recreated) across the two renders, so focusing it would survive a refresh.
+  const moreBtnBefore = document.querySelector("#issues .issues-more")!.children[0];
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `atlas-${i + 10}`, name: `atlas-${i + 10}`, workspace: "/repo/alpha", age: i, plan: { pendingDecisions: [] }, fronts: [front({ worktree: `front-${i}`, ciState: "failed" })] }));
+  runtime.apply({ issues: many, retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 10);
+  const moreBtnAfter = document.querySelector("#issues .issues-more")!.children[0];
+  assert.equal(moreBtnAfter, moreBtnBefore, "the Show-more button is the same node across renders");
+  assert.match(moreBtnAfter.textContent, /Show 50 more/);
+  focused = byFocusKey(document.querySelector("#issues .cards")!, "verify:front-0");
+  assert.ok(focused);
+  runtime.apply({ issues: many.map((issue, i) => i ? issue : { ...issue, age: 999_999 }), retentionHours: 24 });
+  assert.equal(focused, moreBtnAfter, "a focused card pushed past the first ten hands its focus to Show more");
+
+  const undecided = { id: "atlas-q", name: "atlas-q", workspace: "/repo/alpha", age: 1, plan: { pendingDecisions: ["one", "two", "three", "four", "five"] }, fronts: [] };
+  runtime.apply({ issues: [undecided], retentionHours: 24 });
+  const decisions = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.equal(decisions?.textContent, "2 more");
+  decisions.parentNode!.open = true;
+  decisions.parentNode!.listeners.get("toggle")?.();
+  focused = decisions;
+  runtime.apply({ issues: [{ ...undecided, owner: "jade" }], retentionHours: 24 });
+  const rebuilt = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.notEqual(rebuilt, decisions);
+  assert.equal(focused, rebuilt, "the decisions summary keeps focus over a rebuild");
+  assert.equal(rebuilt!.parentNode!.open, true, "and stays open");
+  runtime.apply({ issues: [], retentionHours: 24 });
+  assert.equal(moreBtnAfter.hidden, true, "the button hides itself (rather than being removed) once there is nothing to expand");
+  assert.equal(focused, document.getElementById("issues"), "a vanished issue leaves the focus on the section");
+
+  // The headline's pending-decision count only tallies `action` issues — a stale issue's own pending decisions
+  // (visible only once its collapsed group is opened) must not inflate the number shown up front.
+  const staleWithDecisions = { id: "atlas-stale", name: "atlas-stale", workspace: "/repo/alpha", ended: true, age: 7_200_000, plan: { pendingDecisions: ["old-1", "old-2", "old-3"] }, fronts: [] };
+  const actionWithDecision = { id: "atlas-action", name: "atlas-action", workspace: "/repo/alpha", ended: false, age: 0, plan: { pendingDecisions: ["new-1"] }, fronts: [] };
+  runtime.apply({ issues: [staleWithDecisions, actionWithDecision], retentionHours: 1 });
+  runtime.setSnapshot({ agents: [], ci: { entries: [] }, quota: { lines: [] } });
+  runtime.drawHeadline();
+  assert.match(document.getElementById("headline")!.textContent, /1 pending decision(?!s)/, "only the action issue's decision is counted, not the stale issue's three");
+});
+
 test("dash complete inline script parses", () => {
   const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
   assert.ok(script);
   assert.doesNotThrow(() => new Script(script));
+});
+
+test("dash complete inline script executes end to end and draws an issue card", async () => {
+  // A name missing from the page only throws once a poll has data to draw, so run the whole script with one board
+  // and one issues payload.
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; style: Record<string, string> = {};
+    className = ""; id = ""; title = ""; tabIndex = -1;
+    disabled = false; hidden = false; open = false; checked = false; value = ""; parentNode?: Node;
+    listeners = new Map<string, (...a: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get classList() {
+      const self = this;
+      return { toggle(name: string, force?: boolean) {
+        const set = new Set(self.className.split(" ").filter(Boolean)), has = set.has(name), want = force === undefined ? !has : force;
+        if (want) set.add(name); else set.delete(name);
+        self.className = [...set].join(" ");
+      } };
+    }
+    get cells() { return this.children; }
+    get textContent(): string { return this._text + this.children.map((c) => c.textContent).join(""); }
+    set textContent(v: string) { this.replaceChildren(); this._text = String(v); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const c of this.children) c.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = undefined; }
+    after(node: Node) { this.parentNode?.append(node); }
+    addEventListener(name: string, fn: (...a: unknown[]) => unknown) { this.listeners.set(name, fn); }
+    setAttribute() {}
+    querySelectorAll(selector: string): Node[] {
+      const found: Node[] = [];
+      for (const child of this.children) { if (selector.startsWith(".") && child.className.split(" ").includes(selector.slice(1))) found.push(child); found.push(...child.querySelectorAll(selector)); }
+      return found;
+    }
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((c) => c.contains(node)); }
+    focus() { focused = this; }
+    showModal() { this.open = true; } close() { this.open = false; }
+  }
+  let focused: Node | undefined;
+  const findAll = (node: Node, pred: (n: Node) => boolean, out: Node[] = []): Node[] => { if (pred(node)) out.push(node); for (const c of node.children) findAll(c, pred, out); return out; };
+  const matches = (n: Node, token: string): boolean =>
+    token.startsWith("#") ? n.id === token.slice(1) : token.startsWith(".") ? n.className.split(" ").filter(Boolean).includes(token.slice(1)) : n.tag === token;
+  const root = new Node("root");
+  const section = (id: string, ...classes: string[]) => { const s = new Node("section"); s.id = id; for (const cls of classes) { const c = new Node("div"); c.className = cls; s.append(c); } root.append(s); return s; };
+  const byId = (id: string, tag = "div") => { const n = new Node(tag); n.id = id; root.append(n); return n; };
+  section("agents", "cards"); section("issues", "cards", "issues-more", "issue-groups"); section("inbox", "cards");
+  section("ended-agents", "cards"); section("ci", "cards"); section("queue", "cards");
+  const horde = byId("horde"); const table = new Node("table"); const tbody = new Node("tbody"); table.append(tbody); horde.append(table);
+  const scoreSummary = byId("score-summary"); const scoreLine = new Node("p"); scoreLine.className = "score-line"; scoreSummary.append(scoreLine);
+  const scoreboardDialog = byId("scoreboard-dialog"); const scroll = new Node("div"); scroll.className = "scroll"; scoreboardDialog.append(scroll);
+  byId("headline", "p"); byId("updated", "span"); byId("offline", "span"); byId("mascot");
+  byId("horde-cli-toggle", "input"); byId("gc", "button"); byId("full-scoreboard", "button"); byId("scoreboard-close", "button");
+  byId("tail-panel"); byId("tail-title"); byId("tail-notice"); byId("tail-output"); byId("tail-close", "button"); byId("toast");
+  const body = new Node("body"); body.dataset.actions = "disabled";
+  const document = {
+    body,
+    get activeElement() { return focused; },
+    createElement: (tag: string) => new Node(tag),
+    getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
+    querySelector(sel: string) {
+      const tokens = sel.trim().split(/\s+/);
+      const first = findAll(root, (n) => matches(n, tokens[0]))[0];
+      if (tokens.length === 1 || !first) return first;
+      return findAll(first, (n) => n !== first && matches(n, tokens[1]))[0];
+    },
+    addEventListener() {},
+    contains: (node: Node | undefined) => root.contains(node),
+  };
+  const boardPayload = { at: new Date().toISOString(), agents: [], queue: { holders: [], waiters: [] }, ci: { entries: [] }, quota: { lines: [] }, scoreboard: [], roster: [], blocks: {} };
+  const issuesPayload = { issues: [{ id: "atlas-1", name: "atlas-1", workspace: "/repo/alpha", plan: { title: "Ship it", pendingDecisions: [] }, fronts: [{ worktree: "front-a", head: "abcdefabcd", unreviewed: false, ciState: "failed" }] }], retentionHours: 24 };
+  const fetchStub = async (url: string) => {
+    if (url.startsWith("/api/board")) return { ok: true, json: async () => boardPayload };
+    if (url.startsWith("/api/issues")) return { ok: true, json: async () => issuesPayload };
+    if (url.startsWith("/api/inbox")) return { ok: true, json: async () => ({ events: [], total: 0 }) };
+    if (url.startsWith("/api/stats")) return { ok: true, json: async () => [] };
+    return { ok: false };
+  };
+  const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
+  assert.ok(script);
+  runInNewContext(script, {
+    document, fetch: fetchStub, location: { search: "", pathname: "/", hash: "" }, history: { replaceState() {} },
+    confirm: () => true, Date, navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+  });
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const cards = document.querySelector("#issues .cards")!;
+  assert.equal(cards.children.length, 1, "the real embedded issueTriage/compareAction ran without throwing and drew a card");
+  assert.match(cards.textContent, /atlas-1/);
+  assert.match(cards.textContent, /CI red/);
+  assert.match(document.getElementById("headline")!.textContent, /No agents running/);
 });
 
 test("dash update ignores a board snapshot delivered after a newer snapshot", () => {
