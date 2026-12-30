@@ -1089,8 +1089,8 @@ test("dash horde rows merge one account, keep several accounts separate, and ret
   ];
   const rows = hordeRows(entries, lines, {});
   assert.deepEqual(rows.map((r) => [r.name, r.kind, r.lines.map((q) => q.name)]), [
-    ["maple", "agent", ["maple/fast"]], ["amber", "account", ["amber"]], ["jade", "account", []],
-    ["birch", "merged", []], ["cedar / cedar-login", "merged", ["cedar-login"]], ["ghost/group", "orphan", ["ghost/group"]],
+    ["birch", "merged", []], ["cedar / cedar-login", "merged", ["cedar-login"]],
+    ["maple", "agent", ["maple/fast"]], ["amber", "account", ["amber"]], ["jade", "account", []], ["ghost/group", "orphan", ["ghost/group"]],
   ]);
   assert.equal(rows[0].lines[0], rows[0].lines[0]);
 });
@@ -1098,7 +1098,7 @@ test("dash horde rows merge one account, keep several accounts separate, and ret
 test("dash horde transition steps keep blocks first and target only the selected account", () => {
   const row = { key: "c:maple:amber", name: "amber", target: { agent: "maple", account: "amber" }, names: ["amber"], state: "disabled" as const, lines: [], kind: "account" as const, block: { until: 5000, reason: "busy" } };
   assert.deepEqual(hordeSteps(row, "day"), [{ action: "block", args: { name: "amber", days: 1 } }, { action: "agent.on", args: row.target }]);
-  assert.deepEqual(hordeSteps(row, "off"), [{ action: "agent.off", args: row.target }]);
+  assert.deepEqual(hordeSteps(row, "off"), [{ action: "agent.off", args: row.target }, { action: "unblock", args: { name: "amber" } }]);
   assert.deepEqual(hordeSteps({ ...row, state: "blocked" }, "on"), [{ action: "unblock", args: { name: "amber" } }]);
   assert.deepEqual(hordeSteps(row, "on"), [{ action: "agent.on", args: row.target }, { action: "unblock", args: { name: "amber" } }]);
   const previous = { ...row, state: "blocked" as const, block: { until: Math.floor(Date.now() / 1000) + 300, reason: "quota" } };
