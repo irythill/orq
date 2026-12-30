@@ -97,7 +97,7 @@ export function pctOf(value: string): number | undefined {
 
 export interface HeadlinePart { text: string; level: "ok" | "warn" | "err"; target?: string }
 export interface HeadlineInput {
-  liveAgents: number;
+  runningAgents: number; idleAgents: number;
   issuesLoaded: boolean; actionIssues: number; pendingDecisions: number;
   ciRed: number;
   inboxLoaded: boolean; inboxFailures: number;
@@ -105,13 +105,15 @@ export interface HeadlineInput {
 }
 
 /** Builds the dashboard's one-sentence headline: what is running, then what needs action, then the tightest quota.
- *  Zero-count parts are left out (agents excepted); issues/inbox parts are left out entirely until that data has
- *  loaded at least once. Also embedded in the page via `${headline}` — keep it self-contained. */
+ *  Zero-count parts are left out (running agents and idle agents excepted the first time); issues/inbox parts are
+ *  left out entirely until that data has loaded at least once. Also embedded in the page via `${headline}` — keep
+ *  it self-contained. */
 export function headline(x: HeadlineInput): HeadlinePart[] {
   const parts: HeadlinePart[] = [];
-  parts.push(x.liveAgents > 0
-    ? { text: `${x.liveAgents} agent${x.liveAgents === 1 ? "" : "s"} running`, level: "ok", target: "#agents" }
+  parts.push(x.runningAgents > 0
+    ? { text: `${x.runningAgents} agent${x.runningAgents === 1 ? "" : "s"} running`, level: "ok", target: "#agents" }
     : { text: "No agents running", level: "ok", target: "#agents" });
+  if (x.idleAgents > 0) parts.push({ text: `${x.idleAgents} idle`, level: "ok", target: "#agents" });
   const action: HeadlinePart[] = [];
   if (x.issuesLoaded && x.actionIssues > 0)
     action.push({ text: `${x.actionIssues} issue${x.actionIssues === 1 ? "" : "s"} need${x.actionIssues === 1 ? "s" : ""} action`, level: "warn", target: "#issues" });
@@ -134,14 +136,16 @@ export function headline(x: HeadlineInput): HeadlinePart[] {
   if (tightest) {
     const lv = quotaLevel(String(tightest.pct));
     const level = lv === "over" ? "err" : lv === "warn" ? "warn" : "ok";
-    const resetText = tightest.reset ? `, resets ${new Date(tightest.reset * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+    const resetOptions = tightest.window === "week"
+      ? { weekday: "short" as const, hour: "2-digit" as const, minute: "2-digit" as const }
+      : { hour: "2-digit" as const, minute: "2-digit" as const };
+    const resetText = tightest.reset ? `, resets ${new Date(tightest.reset * 1000).toLocaleTimeString([], resetOptions)}` : "";
     parts.push({ text: `tightest quota: ${tightest.name} ${tightest.window} ${tightest.pct}%${resetText}`, level, target: "#horde" });
   }
   return parts;
 }
 
 export type TriageReason = "ci-failed" | "verify-failed" | "changes-requested" | "pending-decisions" | "unreviewed";
-const REASON_RANK: TriageReason[] = ["ci-failed", "verify-failed", "changes-requested", "pending-decisions", "unreviewed"];
 type TriageFront = { ciState?: string; verify?: { result: string }; review?: { verdict: string }; unreviewed: boolean };
 type TriageIssue = { ended?: boolean; age?: number; fronts?: TriageFront[]; plan?: { pendingDecisions?: unknown[] } };
 
@@ -166,9 +170,10 @@ export interface Triage { group: "action" | "active" | "ended" | "stale" | "hidd
  *  in the latest board snapshot; `keepMs` is the dashboard's ended-run retention. Pending decisions and red CI are
  *  reasons regardless of `busy`. Also embedded in the page via `${issueTriage}` — keep it self-contained. */
 export function issueTriage(issue: TriageIssue, busy: boolean, keepMs: number): Triage {
+  const order: TriageReason[] = ["ci-failed", "verify-failed", "changes-requested", "pending-decisions", "unreviewed"];
   const present = new Set((issue.fronts ?? []).flatMap((f) => frontReasons(f, busy)));
   if ((issue.plan?.pendingDecisions?.length ?? 0) > 0) present.add("pending-decisions");
-  const reasons = REASON_RANK.filter((r) => present.has(r));
+  const reasons = order.filter((r) => present.has(r));
   const ended = Boolean(issue.ended), age = issue.age ?? 0, stale = ended && age > keepMs;
   const group = reasons.length > 0 ? (stale ? "stale" : "action") : !ended ? "active" : age <= keepMs ? "ended" : "hidden";
   return { group, reasons };
@@ -177,7 +182,8 @@ export function issueTriage(issue: TriageIssue, busy: boolean, keepMs: number): 
 /** Orders `action` issues by the most urgent reason present, then by most recent activity. Also embedded in the
  *  page via `${compareAction}` — keep it self-contained. */
 export function compareAction(a: { reasons: TriageReason[]; age?: number }, b: { reasons: TriageReason[]; age?: number }): number {
-  const rank = (r: TriageReason[]) => Math.min(...r.map((x) => REASON_RANK.indexOf(x)), REASON_RANK.length);
+  const order: TriageReason[] = ["ci-failed", "verify-failed", "changes-requested", "pending-decisions", "unreviewed"];
+  const rank = (r: TriageReason[]) => Math.min(...r.map((x) => order.indexOf(x)), order.length);
   return rank(a.reasons) - rank(b.reasons) || (a.age ?? 0) - (b.age ?? 0);
 }
 
@@ -345,11 +351,12 @@ main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:colum
 .col-main,.col-side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
-.group+.group{margin-top:16px}
+#agents .cards{display:flex;flex-wrap:wrap;align-items:flex-start;gap:16px}
+.group{margin:0}
 .ended{margin-top:12px;font-size:12px}.ended summary{cursor:pointer}
 .group-head{font-size:12px;color:var(--ink2);margin-bottom:8px;display:flex;gap:8px;align-items:baseline}
 .group-head .n{color:var(--mut)}
-.agent-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(220px,1fr))}
+.agent-grid{display:grid;gap:8px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));width:max-content;max-width:100%}
 .agent{background:var(--panel2);border:1px solid var(--line);padding:8px 10px;position:relative;min-width:0}
 .agent .top{display:flex;align-items:center;gap:6px;font-weight:600;min-width:0}
 .agent .top b{flex:none;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -398,7 +405,7 @@ dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(max-width:1000px){.columns{grid-template-columns:1fr}}
-@media(max-width:780px){main{padding:12px}header{padding:12px}.pixel-box>.frame{padding:12px}}
+@media(max-width:780px){main{padding:12px}header{padding:12px}.pixel-box>.frame{padding:12px}#agents .cards{flex-direction:column}.agent-grid{width:100%}}
 @media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
 @media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}}
 `;
@@ -929,54 +936,79 @@ const issueKey=(ws,id)=>JSON.stringify([ws,id]);
 function cardEntry(ws,id){
   const key=issueKey(ws,id);
   let entry=issueCache.get(key);
-  if(!entry){entry={card:el('div','issue-card'),ui:{moreFrontsOpen:false,answersOpen:new Set()},sig:null,ageNode:null};issueCache.set(key,entry)}
+  if(!entry){entry={card:el('div','issue-card'),ui:{moreFrontsOpen:false},answers:new Map(),sig:null,ageNode:null};issueCache.set(key,entry)}
   return entry;
 }
 function issueBusy(issue,board){return Boolean(board)&&(board.agents||[]).some(a=>a.state==='running'&&a.workspace===issue.workspace&&a.issue===issue.id)}
 
-/** One front's row, reusing the answer disclosure's open state by front key. Returns the row plus its answer
- *  summary (if any), so the card builder can restore focus to it by key after a rebuild. */
-function frontRow(issue,f,entry){
+/** The front's answer disclosure, cached on the card's entry by front and answer file so a rebuild reuses the
+ *  very same node: an open answer keeps its loaded text instead of reverting to "Open to load answer…" and
+ *  re-fetching (setting 'open' on a fresh node never fires its own 'toggle', so a recreated node would stay
+ *  empty). A failed load can be retried by reopening. */
+function frontAnswer(entry,issue,f){
+  const cached=entry.answers.get(f.worktree);
+  if(cached&&cached.file===f.answer)return cached;
+  const details=el('details','issue-answer'),summary=el('summary','',f.answer),body=el('pre','muted','Open to load answer…');
+  details.append(summary,body);
+  let loading=false,loaded=false;
+  details.addEventListener('toggle',async()=>{
+    if(!details.open||loading||loaded)return;
+    loading=true;body.textContent='Loading…';
+    try{
+      const r=await fetch('/api/issues/'+encodeURIComponent(issue.id)+'/answer?file='+encodeURIComponent(f.answer),{cache:'no-store'});
+      if(!r.ok)throw Error();
+      body.textContent=await r.text();loaded=true;
+    }catch{body.textContent='Answer unavailable'}
+    finally{loading=false}
+  });
+  const value={file:f.answer,details,summary,body};
+  entry.answers.set(f.worktree,value);
+  return value;
+}
+
+/** One front's row. Every focusable control is registered under a stable key (control name + front), so the card
+ *  builder can restore focus to it by key after a rebuild — one mechanism for every control, not just the answer
+ *  and "more fronts" disclosures. */
+function frontRow(issue,f,entry,register){
   const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||f.worktree.split(/[\\/]/).pop()||'Front'),el('span','issue-meta',f.head?f.head.slice(0,10):''));
   if(f.level)title.append(el('span','level-'+f.level,'Rounds '+(f.rounds??0)+'/'+(f.max??'?')));
   if(f.verify)title.append(el('span',f.verify.result==='pass'?'pill':'pill unreviewed','Verify · '+f.verify.result+(f.verify.at?' · '+new Date(f.verify.at).toLocaleString():'')));
   if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
   if(f.unreviewed)title.append(el('span','pill unreviewed','Unreviewed'));
-  const unavailable=f.actionUnavailable||{};title.append(workButton('Verify','verify',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.verify),workButton('Re-pick reviewer','review.repick',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.repick),workButton('Resume…','agent.resume',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.resume));
+  const unavailable=f.actionUnavailable||{};
+  const verifyBtn=workButton('Verify','verify',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.verify);
+  const repickBtn=workButton('Re-pick reviewer','review.repick',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.repick);
+  const resumeBtn=workButton('Resume…','agent.resume',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.resume);
+  register('verify:'+f.worktree,verifyBtn);register('repick:'+f.worktree,repickBtn);register('resume:'+f.worktree,resumeBtn);
+  title.append(verifyBtn,repickBtn,resumeBtn);
   row.append(title);const meta=el('div','front-details');const path=el('code','trunc',f.worktree,f.worktree);path.style.maxWidth='min(72vw,800px)';path.title=f.worktree;
-  const copy=el('button','','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));meta.append(path,copy);
-  if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
+  const copy=el('button','action','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));register('copy:'+f.worktree,copy);meta.append(path,copy);
+  if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';register('pr:'+f.worktree,a);meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
   row.append(meta);
-  let answerSummary;
   if(f.answer){
-    const details=el('details','issue-answer'),summary=el('summary','',f.answer),body=el('pre','muted','Open to load answer…');
-    answerSummary=summary;
-    details.open=entry.ui.answersOpen.has(f.worktree);
-    details.append(summary,body);
-    let loaded=false;
-    details.addEventListener('toggle',async()=>{
-      if(details.open)entry.ui.answersOpen.add(f.worktree);else entry.ui.answersOpen.delete(f.worktree);
-      if(!details.open||loaded)return;loaded=true;
-      try{const r=await fetch('/api/issues/'+encodeURIComponent(issue.id)+'/answer?file='+encodeURIComponent(f.answer),{cache:'no-store'});body.textContent=r.ok?await r.text():'Answer unavailable'}catch{body.textContent='Answer unavailable'}
-    });
-    row.append(details);
+    const answer=frontAnswer(entry,issue,f);
+    register('answer:'+f.worktree,answer.summary);
+    row.append(answer.details);
   }
-  return {row,answerSummary};
+  return row;
 }
 
-/** Rebuilds one issue card's content, restoring the previously open front answer or "more fronts" disclosure (by
- *  key) and refocusing it if it held focus before the rebuild. */
+/** Rebuilds one issue card's content, restoring focus by a stable key (control + front, or "release"/"more")
+ *  if it held focus before the rebuild. Pending decisions list their text (first 3, the rest collapsed); when
+ *  they are the card's only reason, every front collapses too, since none of them is individually the cause. */
 function renderIssueCardInto(entry,issue,busy,group,keep){
   const active=document.activeElement,inCard=entry.card.contains(active);
-  const focusedFrontKey=inCard?active?.dataset?.frontKey:undefined;
-  const focusedMore=inCard&&active?.dataset?.moreFronts;
+  const focusKey=inCard?active?.dataset?.focusKey:undefined;
+  const focusables=new Map();
+  const register=(key,node)=>{node.dataset.focusKey=key;focusables.set(key,node)};
   const card=entry.card;card.replaceChildren();
   const head=el('div','issue-head');
   head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)));
   if(issue.owner){
     head.append(el('span','issue-meta','Owner · '+issue.owner));
-    head.append(actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
-      'Release '+issue.name+' in '+shortWorkspace(issue.workspace)+'? Current owner: '+issue.owner));
+    const release=actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
+      'Release '+issue.name+' in '+shortWorkspace(issue.workspace)+'? Current owner: '+issue.owner);
+    register('release',release);head.append(release);
   }
   const ageNode=el('span','issue-meta',issue.age?dur(issue.age/1000)+' ago':'');entry.ageNode=ageNode;head.append(ageNode);
   if(group==='active'&&busy)head.append(el('span','issue-meta','agent working'));
@@ -984,29 +1016,44 @@ function renderIssueCardInto(entry,issue,busy,group,keep){
   if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
   const reasons=issueTriage(issue,busy,keep).reasons;
   if(reasons.length){const pills=el('div','');for(const r of reasons)pills.append(el('span','pill unreviewed',REASON_LABEL[r]));card.append(pills)}
+  const decisions=(issue.plan&&issue.plan.pendingDecisions)||[];
+  const showDecisions=reasons.includes('pending-decisions')&&decisions.length>0;
+  if(showDecisions){
+    const list=el('div','issue-meta');
+    for(const text of decisions.slice(0,3))list.append(el('div','',text));
+    card.append(list);
+    if(decisions.length>3){
+      const d=el('details','ended');
+      d.append(el('summary','muted',(decisions.length-3)+' more'));
+      for(const text of decisions.slice(3))d.append(el('div','',text));
+      card.append(d);
+    }
+  }
   const fronts=issue.fronts||[];
-  if(!fronts.length)card.append(el('div','issue-meta','No fronts recorded'));
+  if(!fronts.length&&!showDecisions)card.append(el('div','issue-meta','No fronts recorded'));
   const flagged=fronts.filter(f=>frontReasons(f,busy).length),rest=fronts.filter(f=>!frontReasons(f,busy).length);
-  const answerSummaries=new Map();let moreSummary;
-  for(const f of flagged){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}card.append(built.row)}
+  for(const f of flagged)card.append(frontRow(issue,f,entry,register));
   if(rest.length){
-    if(flagged.length){
+    const collapse=flagged.length>0||reasons.length>0;
+    if(collapse){
       const d=el('details','ended');d.open=entry.ui.moreFrontsOpen;
-      const summary=el('summary','muted',rest.length+' more front'+(rest.length===1?'':'s'));
-      summary.dataset.moreFronts='1';moreSummary=summary;
+      const label=flagged.length?rest.length+' more front'+(rest.length===1?'':'s'):rest.length+' front'+(rest.length===1?'':'s');
+      const summary=el('summary','muted',label);
+      register('more',summary);
       d.addEventListener('toggle',()=>{entry.ui.moreFrontsOpen=d.open});
       d.append(summary);
-      for(const f of rest){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}d.append(built.row)}
+      for(const f of rest)d.append(frontRow(issue,f,entry,register));
       card.append(d);
-    } else for(const f of rest){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}card.append(built.row)}
+    } else for(const f of rest)card.append(frontRow(issue,f,entry,register));
   }
-  if(focusedFrontKey)answerSummaries.get(focusedFrontKey)?.focus();
-  else if(focusedMore)moreSummary?.focus();
+  const frontKeys=new Set(fronts.map(f=>f.worktree));
+  for(const key of [...entry.answers.keys()])if(!frontKeys.has(key))entry.answers.delete(key);
+  if(focusKey)focusables.get(focusKey)?.focus();
 }
 
 let lastActionCount=0,lastPendingTotal=0,lastKeep=86400000;
 const groupLists={active:[],ended:[],stale:[]};
-let groupEls=null;
+let groupEls=null,moreButton=null;
 function ensureGroupEls(){
   if(groupEls)return groupEls;
   const host=document.querySelector('#issues .issue-groups');
@@ -1019,6 +1066,15 @@ function ensureGroupEls(){
   };
   groupEls={active:make('active'),ended:make('ended'),stale:make('stale')};
   return groupEls;
+}
+/** The "Show N more"/"Show fewer" button, created once and kept — recreating it on every 3s render would
+ *  drop its focus, so only its text and visibility change. */
+function ensureMoreButton(){
+  if(moreButton)return moreButton;
+  moreButton=el('button','action','');moreButton.type='button';moreButton.hidden=true;
+  moreButton.addEventListener('click',()=>{actionExpanded=!actionExpanded;renderIssuesSection()});
+  document.querySelector('#issues .issues-more').append(moreButton);
+  return moreButton;
 }
 function populateGroup(name){
   const g=groupEls[name],list=groupLists[name];
@@ -1038,13 +1094,16 @@ function populateGroup(name){
  *  their own data (besides 'age') changed, so open answers, open "more fronts" and focus survive a refresh. */
 function renderIssuesSection(){
   if(!lastIssues)return;
+  const activeElement=document.activeElement;
+  let focusedKey;
+  for(const [key,entry] of issueCache)if(entry.card.contains(activeElement)){focusedKey=key;break}
   const keep=(lastIssues.retentionHours||24)*3600000;lastKeep=keep;
   const items=(lastIssues.issues||[]).map(issue=>{const busy=issueBusy(issue,lastSnapshot);return {issue,busy,...issueTriage(issue,busy,keep)}});
   const groups={action:[],active:[],ended:[],stale:[],hidden:[]};
   for(const it of items)groups[it.group].push(it);
   groups.action.sort((a,b)=>compareAction({reasons:a.reasons,age:a.issue.age},{reasons:b.reasons,age:b.issue.age}));
   lastActionCount=groups.action.length;
-  lastPendingTotal=items.reduce((sum,it)=>sum+((it.issue.plan&&it.issue.plan.pendingDecisions)||[]).length,0);
+  lastPendingTotal=groups.action.reduce((sum,it)=>sum+((it.issue.plan&&it.issue.plan.pendingDecisions)||[]).length,0);
   const liveKeys=new Set(items.map(it=>issueKey(it.issue.workspace,it.issue.id)));
   for(const key of [...issueCache.keys()])if(!liveKeys.has(key))issueCache.delete(key);
 
@@ -1062,12 +1121,11 @@ function renderIssuesSection(){
     for(let i=0;i<desired.length;i++){const current=cardsBox.children[i]??null;if(current!==desired[i])cardsBox.insertBefore(desired[i],current)}
     while(cardsBox.children.length>desired.length)cardsBox.children[cardsBox.children.length-1].remove();
   }
-  const moreBox=document.querySelector('#issues .issues-more');moreBox.replaceChildren();
+  const moreBtn=ensureMoreButton();
   if(groups.action.length>10){
-    const btn=el('button','action',actionExpanded?'Show fewer':'Show '+(groups.action.length-10)+' more');btn.type='button';
-    btn.addEventListener('click',()=>{actionExpanded=!actionExpanded;renderIssuesSection()});
-    moreBox.append(btn);
-  }
+    moreBtn.hidden=false;
+    moreBtn.textContent=actionExpanded?'Show fewer':'Show '+(groups.action.length-10)+' more';
+  } else moreBtn.hidden=true;
 
   groupLists.active=groups.active;groupLists.ended=groups.ended;groupLists.stale=groups.stale;
   const g=ensureGroupEls();
@@ -1078,19 +1136,35 @@ function renderIssuesSection(){
   g.stale.summary.textContent=groups.stale.length+' older issue'+(groups.stale.length===1?'':'s')+' with unfinished fronts';
   g.stale.details.hidden=!groups.stale.length;
   for(const name of ['active','ended','stale'])if(g[name].details.open)populateGroup(name);
+
+  if(focusedKey&&!document.contains(activeElement)){
+    const landed=items.find(it=>issueKey(it.issue.workspace,it.issue.id)===focusedKey);
+    const destination=landed&&landed.group!=='hidden'&&landed.group!=='action'?g[landed.group]:undefined;
+    if(destination&&!destination.details.open)destination.summary.focus();
+  }
 }
 function applyIssues(payload){lastIssues=payload;issuesLoaded=true;renderIssuesSection();renderHeadline()}
 function applyInbox(payload){inboxLoaded=true;inboxFailures=(payload.events||[]).filter(e=>e.loud).length;renderInbox(payload);renderHeadline()}
 function applyStats(rows){lastStats=rows;renderScoreSummary(rows);if(document.getElementById('scoreboard-dialog').open)drawStats(rows)}
 
 let headlineDrawn=null;
-/** Renders the one-sentence headline, only touching the DOM when its text actually changes. */
+/** Renders the one-sentence headline, only touching the DOM when its text actually changes. Before the first
+ *  board snapshot arrives this keeps the static "Waiting for data…" text rather than claiming "No agents
+ *  running", which it does not yet know to be true. */
 function renderHeadline(){
   const s=lastSnapshot;
-  const liveAgents=s?splitAgents(s.agents||[]).live.length:0;
-  const ciRed=s?((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length:0;
-  const quota=(s&&s.quota&&s.quota.lines)||[];
-  const parts=headline({liveAgents,issuesLoaded,actionIssues:lastActionCount,pendingDecisions:lastPendingTotal,ciRed,inboxLoaded,inboxFailures,quota});
+  if(!s){
+    if(headlineDrawn==='pending')return;
+    headlineDrawn='pending';
+    document.getElementById('headline').textContent='Waiting for data…';
+    return;
+  }
+  const live=splitAgents(s.agents||[]).live;
+  const runningAgents=live.filter(a=>a.state==='running').length;
+  const idleAgents=live.length-runningAgents;
+  const ciRed=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
+  const quota=(s.quota&&s.quota.lines)||[];
+  const parts=headline({runningAgents,idleAgents,issuesLoaded,actionIssues:lastActionCount,pendingDecisions:lastPendingTotal,ciRed,inboxLoaded,inboxFailures,quota});
   const sig=JSON.stringify(parts);
   if(sig===headlineDrawn)return;
   headlineDrawn=sig;
@@ -1128,8 +1202,8 @@ async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});i
   setTimeout(poll,3000)}
 let lastStats=[];
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)applyStats(await r.json())}catch{}setTimeout(pollStats,15000)}
-async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)applyIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
-async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)applyInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
+async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(!r.ok)throw Error();applyIssues(await r.json())}catch{issuesLoaded=false;renderHeadline()}setTimeout(pollIssues,15000)}
+async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(!r.ok)throw Error();applyInbox(await r.json())}catch{inboxLoaded=false;renderHeadline()}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();pollInbox();
 const cliToggle=document.getElementById('horde-cli-toggle');try{showHordeCli=localStorage.getItem('orq-horde-cli')==='true';cliToggle.checked=showHordeCli}catch{}cliToggle.addEventListener('change',()=>{showHordeCli=cliToggle.checked;try{localStorage.setItem('orq-horde-cli',String(showHordeCli))}catch{}if(lastSnapshot)renderHorde(lastSnapshot)});document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});

@@ -231,12 +231,15 @@ You only come back when it asks for a decision or says it's done.
 
 To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Select **Tail** on a live agent card to follow its screen or recent formatted output; the panel stays open as cards refresh and shows the final answer when the agent ends. Its **Inbox** section polls every five seconds for unacked events across the dashboard workspaces, putting failures first and leaving acknowledgement with each event's conductor. The section shows ten events at a time with an expandable remainder.
 
-The page orders itself around what needs you: a one-sentence headline under the title (agents running, issues needing
-action, pending decisions, red CI, inbox failures, then the tightest quota reading and its reset), each clause a link
-to its section; then **Agents** (live only; agents that ended in the last 24h move to a collapsed line further down)
-and **Issues**, both full width; then two columns — Inbox and The horde on the left, Test queue, CI, Ended agents,
-a scoreboard summary and Tools on the right — which stack into one column on narrow screens. Otherwise it covers the
-same ground as the board:
+The page orders itself around what needs you: a one-sentence headline under the title (agents running, agents idle,
+issues needing action, pending decisions, red CI, inbox failures, then the tightest quota reading and its reset —
+with the weekday added when that reset is the weekly one, since a bare time is ambiguous a week out), each clause a
+link to its section. The headline reads "Waiting for data…" until the first board snapshot arrives, and drops back
+to not claiming a count whenever its data source last failed to load, rather than keep showing a stale number. Then
+**Agents** (live only, its conductor groups laid out side by side and wrapping down to one column on narrow screens;
+agents that ended in the last 24h move to a collapsed line further down) and **Issues**, both full width; then two
+columns — Inbox and The horde on the left, Test queue, CI, Ended agents, a scoreboard summary and Tools on the right
+— which stack into one column on narrow screens. Otherwise it covers the same ground as the board:
 `orq progress` gives a compact live list of agent, verify and baseline activity; use `--issue ID` or `-w workspace` to narrow it, `--json` for scripts, or `--watch` to print changes as they happen. Activity age is shown only when there is evidence of new output, screen change or worktree change.
 test queue, running agents (model, memory against the cap, last action), conductors and their issues, memory, quota,
 CI/CD per claimed issue, blocks and the 7-day scoreboard. A failed run names its reason (`no-verdict`, `empty`...) when
@@ -255,7 +258,8 @@ The dashboard's **Issues** section lists each `.orquestra/<issue>/` plan and its
 review results, unreviewed state, worktree path and any locally cached PR. Open an answer row to load its `.out.md`
 file on demand. Issues needing attention (red CI, failed verify, changes requested, a pending decision, or an
 unreviewed front — unless an agent is already on it) sort to the top, open, by urgency; the first ten show with a
-"Show N more" button. The rest collapse under three counts: other active issues, issues ended in the last
+"Show N more" button. A card held up by a pending decision lists its text (and collapses its fronts, since none of
+them is individually the cause). The rest collapse under three counts: other active issues, issues ended in the last
 `ui.board_retention_hours`, and older issues that still have unfinished fronts; their cards build only once opened.
 
 On a recorded front, **Verify**, **Re-pick reviewer** and **Resume** offer the matching `orq` command. Each action

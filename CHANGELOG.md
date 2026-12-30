@@ -15,6 +15,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   failed verify, changes requested, a pending decision, or an unreviewed front — unless an agent is already on it)
   sort to the top, open; the rest collapse by group and build their cards only once opened. Issue cards are cached
   by workspace and issue, so an open answer, an open "more fronts" and focus survive a refresh. (#399)
+- `orq dash`'s headline splits running agents from idle ones, keeps "Waiting for data…" until the first board
+  snapshot, drops a count whose source last failed to load instead of repeating a stale one, counts pending
+  decisions only from issues needing action, and adds the weekday to a weekly quota reset. Issue cards restore
+  focus to every control (not only an open answer) by a stable key after a refresh, and to the destination group's
+  summary when a card closes into a collapsed group; the answer disclosure and the "Show N more" button are now
+  reused across refreshes instead of rebuilt, so neither loses loaded text nor focus. A card held up by a pending
+  decision lists its text and collapses its fronts; conductor groups under Agents lay out side by side. (#399)
 
 ## [0.40.0] — 2026-12-30
 
