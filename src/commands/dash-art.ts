@@ -42,7 +42,7 @@ function grid(pose: Pose): string[] {
 }
 
 /** Run-length encodes a character grid into one `<rect>` per horizontal run of a non-blank color. */
-function rle(rows: string[]): string {
+function rle(rows: string[], colors: Record<string, string> = INK): string {
   const out: string[] = [];
   rows.forEach((row, y) => {
     let x = 0;
@@ -51,7 +51,7 @@ function rle(rows: string[]): string {
       if (ch === " ") { x++; continue; }
       let w = 1;
       while (row[x + w] === ch) w++;
-      out.push(`<rect x="${x}" y="${y}" width="${w}" height="1" fill="${INK[ch]}"/>`);
+      out.push(`<rect x="${x}" y="${y}" width="${w}" height="1" fill="${colors[ch] ?? INK[ch]}"/>`);
       x += w;
     }
   });
@@ -63,6 +63,44 @@ const WIDTH = 10, HEIGHT = 12;
 /** One `<svg class="pose-<name>">` per pose, all sized the same; the page toggles visibility by class. */
 export function mascotSvgs(): string {
   return POSES.map((pose) => `<svg class="pose pose-${pose}" viewBox="0 0 ${WIDTH} ${HEIGHT}" shape-rendering="crispEdges" aria-hidden="true">${rle(grid(pose))}</svg>`).join("");
+}
+
+const CAMP_GRIDS: Record<string, string[]> = {
+  ready: ["    HHHHHH      ", "   HHHHHHHH     ", " GGhGGGGGGhGG   ", "  gGWKGGWKGg    ", "   GGGggGGG     ", "   GWGKKGWG     ", "    gGGGGg      ", "   HHHHHHHH     ", "  GHHHHHHHHG    ", "  GhhhWWhhhG    ", "   HHHHHHHH     ", "   KK    KK     "],
+  up: ["    HHHHHH  AAA ", "   HHHHHHHH AAA ", " GGhGGGGGGhGGB  ", "  gGWKGGWKGg B  ", "   GGGggGGG  B  ", "   GWGKKGWG  B  ", "    gGGGGg  GG  ", "   HHHHHHHHGG   ", "  GHHHHHHHH     ", "  GhhhWWhhh     ", "   HHHHHHHH     ", "   KK    KK     "],
+  down: ["    HHHHHH      ", "   HHHHHHHH     ", " GGhGGGGGGhGG   ", "  gGWKGGWKGg    ", "   GGGggGGG     ", "   GWGKKGWG     ", "    gGGGGg      ", "   HHHHHHHHG    ", "  GHHHHHHHHGG   ", "  GhhhWWhhh GBAA", "   HHHHHHHH  BAA", "   KK    KK     "],
+  tent: ["                ", "       BB       ", "       HH       ", "      HHHH      ", "      HHHH      ", "     HHhhHH     ", "     HHKKHH     ", "    HHhKKhHH    ", "    HHKKKKHH    ", "   HHhKKKKhHH   ", "   HHKKKKKKHH   ", "  HHhKKKKhHH  "],
+  fire: ["    f     ", "   ff  f  ", "  fFf ff  ", "  fFFfFf  ", " ffFFFFff ", " fFFWWFFf ", "  BBbbBB  ", " bbBBBBbb "],
+  fire2: ["     f    ", "  f  ff   ", "  ff fFf  ", "  fFfFFf  ", " ffFFFFff ", " fFFWWFFf ", "  BBbbBB  ", " bbBBBBbb "],
+};
+
+/** Renders reusable camp sprites as SVG symbols; tintable pixels use the camp's CSS variables. */
+export function campSpriteSymbols(): string {
+  const palette: Record<string, string> = {
+    H: "var(--orc)", h: "var(--orc-dark)", G: "var(--orc)", g: "var(--orc-dark)",
+    A: "var(--sprite-muted)", K: "var(--sprite-outline)", W: "var(--sprite-white)", L: "var(--sprite-light)",
+    M: "var(--sprite-mid)", D: "var(--sprite-dark)", J: "var(--sprite-jacket)", S: "var(--sprite-lapel)",
+    R: "var(--sprite-red)", B: "var(--sprite-brown)", b: "var(--sprite-brown-dark)", F: "var(--sprite-gold)", f: "var(--sprite-orange)",
+  };
+  const symbol = (name: string, rows: string[]) => {
+    const width = Math.max(...rows.map((row) => row.length));
+    return `<symbol id="orc-${name}" viewBox="0 0 ${width} ${rows.length}" shape-rendering="crispEdges">${rle(rows, palette)}</symbol>`;
+  };
+  return `<svg class="camp-sprites" aria-hidden="true" focusable="false"><defs>${Object.entries(CAMP_GRIDS).map(([name, rows]) => symbol(name, rows)).join("")}${symbol("head", CAMP_GRIDS.ready.slice(0, 7))}</defs></svg>`;
+}
+
+/** Builds the repeating night forest scene using theme variables from the dashboard stylesheet. */
+export function campSceneSvg(): string {
+  const trees = (id: string, fill: string, width: number, height: number) => {
+    const bands = Array.from({ length: 5 }, (_, i) => {
+      const top = i * height / 6, tall = height / 6 + 1, span = (i + 1) * width / 6;
+      return `<rect x="${width / 2 - span / 2}" y="${top}" width="${span}" height="${tall}" fill="${fill}"/>`;
+    }).join("");
+    return `<pattern id="camp-${id}" width="${width}" height="${height}" patternUnits="userSpaceOnUse">${bands}<rect x="0" y="${height * 5 / 6}" width="${width}" height="${height / 6}" fill="${fill}"/></pattern>`;
+  };
+  const stars = [[4, 14], [11, 34], [23, 10], [37, 26], [52, 12], [66, 30], [78, 9], [89, 24], [96, 40]]
+    .map(([x, y]) => `<rect x="${x * 10}" y="${y}" width="3" height="3" fill="var(--star)"/>`).join("");
+  return `<svg class="camp-scene" aria-hidden="true" viewBox="0 0 1000 118" preserveAspectRatio="none" shape-rendering="crispEdges"><defs>${trees("far", "var(--far)", 72, 42)}${trees("near", "var(--near)", 48, 30)}</defs><rect width="1000" height="118" fill="var(--sky)"/>${stars}<rect y="26" width="1000" height="42" fill="url(#camp-far)"/><rect y="42" width="1000" height="30" fill="url(#camp-near)"/><rect y="70" width="1000" height="48" fill="var(--ground)"/><rect y="70" width="1000" height="3" fill="var(--edge)"/></svg>`;
 }
 
 /** Inline data-URI favicon: just the head (idle face), cropped from the same grid. */

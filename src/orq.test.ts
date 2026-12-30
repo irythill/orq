@@ -32,7 +32,8 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { compareAction, createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, frontReasons, headline, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, issueTriage, liveSecs, pctOf, posture, quotaLevel, quotaMetric, scoreboardSummary, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { campColorSlots, campOrcs, compareAction, createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, frontReasons, headline, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, issueTriage, liveSecs, pctOf, posture, quotaLevel, quotaMetric, scoreboardSummary, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { DASH_FONT } from "./commands/dash-font.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -533,6 +534,7 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   try {
     const page = await fetch(base);
     assert.equal(page.status, 200);
+    assert.equal(page.headers.get("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; connect-src 'self'; frame-ancestors 'none'");
     const html = await page.text();
     assert.match(html, /id="score-summary"/);
     assert.match(html, /id="scoreboard-dialog"/);
@@ -1393,6 +1395,36 @@ test("dash complete inline script parses", () => {
   assert.doesNotThrow(() => new Script(script));
 });
 
+test("dash camp resolves working, idle, off and exhausted quota states and stable palette slots", () => {
+  const mk = (agent: string, state: "enabled" | "disabled" | "blocked", account?: string, until?: number) => ({
+    name: account ?? agent, agent, ...(account ? { account } : {}), state, ...(until === undefined ? {} : { until }), command: "orq agent off " + agent,
+  });
+  const roster = [mk("jade", "enabled"), mk("birch", "enabled"), mk("ember", "enabled"), mk("flint", "blocked", undefined, 2_000_000_000),
+    mk("flint", "blocked", "second", 2_100_000_000), mk("reed", "disabled"), mk("reed", "enabled", "spare"), mk("moss", "enabled", "one"), mk("moss", "enabled", "two")];
+  roster.push(mk("stone", "disabled"), mk("ash", "enabled"), mk("ash", "disabled", "closed"), mk("ash", "blocked", "paused", 2_000_000_100));
+  const snap = { roster, agents: [
+    { agent: "jade", state: "running" }, { agent: "jade", state: "running" }, { agent: "birch", state: "idle" }, { agent: "birch", state: "idle" },
+    { agent: "elsewhere", state: "running" }, { agent: "reed", state: "running" },
+  ], blocks: {}, quota: { lines: [{ name: "one", five: "100%", week: "10%" }, { name: "two", five: "20%", week: "101%" }] } } as unknown as Snapshot;
+  const result = campOrcs(snap);
+  assert.deepEqual(result.map(({ name, state, count, text }) => [name, state, count, text]), [
+    ["jade", "working", 2, "working ×2"], ["birch", "ready", 2, "idle ×2"], ["ember", "ready", 0, "ready"],
+    ["flint", "off", 0, result[3].text], ["reed", "working", 1, "working"], ["moss", "ready", 0, "out of quota"],
+    ["stone", "off", 0, "off"], ["ash", "off", 0, "off"], ["elsewhere", "working", 1, "working"],
+  ]);
+  assert.match(result[3].text, /^off until /);
+  assert.equal(result[3].until, 2_100_000_000, "the root block extends through accounts blocked past it");
+  assert.equal(campOrcs({ agents: [], roster: [], blocks: {}, quota: { lines: [] } } as unknown as Snapshot).length, 0);
+  const names = Array.from({ length: 12 }, (_, i) => "agent-" + i);
+  const slots = campColorSlots(names);
+  assert.equal(new Set(slots.values()).size, 12);
+  assert.deepEqual([...campColorSlots([...names].reverse())], [...slots]);
+  assert.equal(new Set(campColorSlots([...names, "agent-12", "agent-13"]).values()).size, 12);
+  for (const slot of slots.values()) assert.ok(![90, 120, 150].includes((165 + slot * 22) % 360));
+  assert.match(DASH_FONT, /^data:font\/woff2;base64,/);
+  assert.match(readFileSync(fileURLToPath(new URL("./commands/dash-font.ts", import.meta.url)), "utf8"), /SIL OPEN FONT LICENSE Version 1\.1/);
+});
+
 test("dash complete inline script executes end to end and draws an issue card", async () => {
   // A name missing from the page only throws once a poll has data to draw, so run the whole script with one board
   // and one issues payload.
@@ -1445,6 +1477,7 @@ test("dash complete inline script executes end to end and draws an issue card", 
   const byId = (id: string, tag = "div") => { const n = new Node(tag); n.id = id; root.append(n); return n; };
   section("agents", "cards"); section("issues", "cards", "issues-more", "issue-groups"); section("inbox", "cards");
   section("ended-agents", "cards"); section("ci", "cards"); section("queue", "cards");
+  const camp = byId("camp"); const campOrcsNode = new Node("ul"); campOrcsNode.id = "camp-orcs"; camp.append(campOrcsNode);
   const horde = byId("horde"); const table = new Node("table"); const tbody = new Node("tbody"); table.append(tbody); horde.append(table);
   const scoreSummary = byId("score-summary"); const scoreLine = new Node("p"); scoreLine.className = "score-line"; scoreSummary.append(scoreLine);
   const scoreboardDialog = byId("scoreboard-dialog"); const scroll = new Node("div"); scroll.className = "scroll"; scoreboardDialog.append(scroll);
@@ -1456,6 +1489,7 @@ test("dash complete inline script executes end to end and draws an issue card", 
     body,
     get activeElement() { return focused; },
     createElement: (tag: string) => new Node(tag),
+    createElementNS: (_ns: string, tag: string) => new Node(tag),
     getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
     querySelector(sel: string) {
       const tokens = sel.trim().split(/\s+/);
@@ -1477,17 +1511,30 @@ test("dash complete inline script executes end to end and draws an issue card", 
   };
   const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
   assert.ok(script);
-  runInNewContext(script, {
+  const runtime = {
     document, fetch: fetchStub, location: { search: "", pathname: "/", hash: "" }, history: { replaceState() {} },
     confirm: () => true, Date, navigator: { clipboard: { writeText: async () => {} } },
     setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
-  });
+  };
+  runInNewContext(script + "\nglobalThis.__dashTestUpdate=update;", runtime);
   for (let i = 0; i < 20; i++) await Promise.resolve();
   const cards = document.querySelector("#issues .cards")!;
   assert.equal(cards.children.length, 1, "the real embedded issueTriage/compareAction ran without throwing and drew a card");
   assert.match(cards.textContent, /atlas-1/);
   assert.match(cards.textContent, /CI red/);
   assert.match(document.getElementById("headline")!.textContent, /No agents running/);
+  const update = (runtime as typeof runtime & { __dashTestUpdate: (snapshot: unknown) => void }).__dashTestUpdate;
+  const start = Date.parse(boardPayload.at);
+  update({ ...boardPayload, at: new Date(start + 3_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  const orc = document.getElementById("camp-orcs")!.children[0];
+  assert.ok(orc);
+  update({ ...boardPayload, at: new Date(start + 6_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  assert.equal(document.getElementById("camp-orcs")!.children[0], orc, "unchanged orcs retain their node across refreshes");
+  update({ ...boardPayload, at: new Date(start + 9_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "disabled", command: "" }] });
+  assert.equal(document.getElementById("camp-orcs")!.children[0], orc, "a changed orc updates its existing node");
+  assert.equal(orc.textContent, "<img>off", "agent names remain text rather than markup");
+  update({ ...boardPayload, at: new Date(start + 12_000).toISOString(), roster: [] });
+  assert.equal(document.getElementById("camp-orcs")!.children.length, 0, "removed agents leave the camp");
 });
 
 test("dash update ignores a board snapshot delivered after a newer snapshot", () => {

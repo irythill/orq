@@ -15,7 +15,8 @@ import { readPane } from "./agent.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
 import { recordPick } from "./pick.js";
-import { faviconDataUri, mascotSvgs } from "./dash-art.js";
+import { campSceneSvg, campSpriteSymbols, faviconDataUri, mascotSvgs } from "./dash-art.js";
+import { DASH_FONT } from "./dash-font.js";
 import { inboxSignature, listUnacked, type Listed } from "../inbox.js";
 
 export const USAGE = "orq dash [-w <workspace>]... [--port N] [--host 127.0.0.1] [--open] [--read-only]   local web dashboard";
@@ -219,6 +220,68 @@ export interface HordeRow {
 export interface HordeStep { action: string; args: Record<string, unknown> }
 export interface HordeSnapshot { roster?: RosterEntry[]; quota?: { lines: Quota[] }; blocks?: Record<string, { until: number; reason?: string }> }
 
+export interface CampOrc { name: string; state: "working" | "off" | "ready"; count: number; text: string; until?: number; slot: number }
+type CampSnapshot = Pick<Snapshot, "agents" | "roster" | "quota" | "blocks">;
+
+/** Assigns stable, distinct palette slots to names using the mock's FNV-1a hue mapping. */
+export function campColorSlots(names: string[]): Map<string, number> {
+  const hash = (name: string) => {
+    let value = 2166136261;
+    for (const char of name) value = Math.imul(value ^ char.charCodeAt(0), 16777619) >>> 0;
+    value ^= value >>> 15;
+    return value >>> 0;
+  };
+  const slots = new Map<string, number>(), used = new Set<number>();
+  for (const name of [...new Set(names)].sort()) {
+    const start = hash(name) % 12;
+    let slot = start;
+    if (used.size < 12) while (used.has(slot)) slot = (slot + 1) % 12;
+    slots.set(name, slot);
+    used.add(slot);
+  }
+  return slots;
+}
+
+/** Builds one camp orc per configured agent, then adds live unconfigured agents. */
+export function campOrcs(snapshot: CampSnapshot): CampOrc[] {
+  const roster = snapshot.roster ?? [], agents = snapshot.agents ?? [], lines = snapshot.quota?.lines ?? [], blocks = snapshot.blocks ?? {};
+  const names = [...new Set(roster.map((entry) => entry.agent))];
+  for (const run of agents) if ((run.state === "running" || run.state === "idle") && !names.includes(run.agent)) names.push(run.agent);
+  const slots = campColorSlots(names), result: CampOrc[] = [];
+  const time = (until: number) => new Date(until * 1000).toLocaleString([], { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+  for (const name of names) {
+    const entries = roster.filter((entry) => entry.agent === name), runs = agents.filter((run) => run.agent === name && (run.state === "running" || run.state === "idle"));
+    const working = runs.filter((run) => run.state === "running").length;
+    if (working) {
+      result.push({ name, state: "working", count: working, text: working > 1 ? `working ×${working}` : "working", slot: slots.get(name)! });
+      continue;
+    }
+    const root = entries.find((entry) => !entry.account), accounts = entries.filter((entry) => Boolean(entry.account));
+    const rootOff = root?.state === "disabled" || root?.state === "blocked";
+    const accountsOff = accounts.length > 0 && accounts.every((entry) => entry.state === "disabled" || entry.state === "blocked");
+    if (rootOff || accountsOff) {
+      let until: number | undefined;
+      if (root?.state === "blocked") {
+        until = root.until;
+        if (accounts.length && accounts.every((entry) => entry.state === "blocked")) until = Math.max(root.until ?? -Infinity, ...accounts.map((entry) => entry.until ?? -Infinity));
+      } else if (!rootOff && accounts.length && accounts.every((entry) => entry.state === "blocked")) until = Math.min(...accounts.map((entry) => entry.until ?? Infinity));
+      const text = until === undefined || !Number.isFinite(until) ? "off" : `off until ${time(until)}`;
+      result.push({ name, state: "off", count: 0, text, ...(Number.isFinite(until) ? { until } : {}), slot: slots.get(name)! });
+      continue;
+    }
+    const available = entries.length ? entries.filter((entry) => entry.state === "enabled").map((entry) => entry.name) : [name];
+    const exhausted = available.length > 0 && available.every((account) => {
+      const quota = lines.filter((line) => line.name === account);
+      return quota.some((line) => [line.five, line.week].some((value) => {
+        const reading = /^(\d+)%?$/.exec(value)?.[1];
+        return reading !== undefined && Number(reading) >= 100;
+      }));
+    });
+    result.push({ name, state: "ready", count: runs.length, text: exhausted ? "out of quota" : runs.length > 1 ? `idle ×${runs.length}` : runs.length ? "idle" : "ready", slot: slots.get(name)! });
+  }
+  return result;
+}
+
 /** Builds one control row per pick target and keeps every matching or orphaned quota line visible. */
 export function hordeRows(snapshot: HordeSnapshot): HordeRow[] {
   const roster = snapshot.roster ?? [], lines = snapshot.quota?.lines ?? [], blocks = snapshot.blocks ?? {};
@@ -312,17 +375,18 @@ export function dashUntilArg(value: unknown, nowMs = Date.now()): { value?: stri
 
 const CSS = `
 :root{color-scheme:dark light;
-  --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#9089a0;--line:#3e3c4c;--line2:#68647c;
-  --accent:#6aa531;--accent-dim:#3f6e26;--accent-bright:#9bd14a;--ok:#3fc9a3;--warn:#e2b246;--err:#e14a3c;--wood:#b57b4f;
-  --shadow:rgba(0,0,0,.6);--step:4px}
+  --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#aaa4b7;--line:#3e3c4c;--line2:#817c91;
+  --accent:#6aa531;--accent-dim:#3f6e26;--accent-bright:#9bd14a;--ok:#3fc9a3;--warn:#e2b246;--err:#ff6b5d;--wood:#b57b4f;
+  --shadow:rgba(0,0,0,.6);--step:4px;--sky:#1d1a28;--far:#262237;--near:#1f2b22;--ground:#2b3a24;--edge:#3f6e26;--star:#68647c;--sprite-muted:#b9b4c6;--sprite-outline:#18161e;--sprite-white:#f0ece0;--sprite-light:#9bd14a;--sprite-mid:#6aa531;--sprite-dark:#3f6e26;--sprite-jacket:#3e3c4c;--sprite-lapel:#68647c;--sprite-red:#d63428;--sprite-brown:#965c30;--sprite-brown-dark:#6b4020;--sprite-gold:#e2b246;--sprite-orange:#e8792b}
 @media(prefers-color-scheme:light){:root{
-  --bg:#f0ece0;--panel:#fbfaf4;--panel2:#f3efe2;--ink:#18161e;--ink2:#3e3c4c;--mut:#6b6578;--line:#dcd5c2;--line2:#968f9c;
-  --accent:#3f6e26;--accent-dim:#2f5420;--accent-bright:#5c8f2a;--ok:#1c8d74;--warn:#8a6315;--err:#b62a20;--wood:#7a4a26;
-  --shadow:rgba(24,22,30,.16)}}
+  --bg:#f0ece0;--panel:#fbfaf4;--panel2:#f3efe2;--ink:#18161e;--ink2:#3e3c4c;--mut:#625c70;--line:#dcd5c2;--line2:#81798a;
+  --accent:#3f6e26;--accent-dim:#2f5420;--accent-bright:#3f6e26;--ok:#14765f;--warn:#8a6315;--err:#b62a20;--wood:#7a4a26;
+  --shadow:rgba(24,22,30,.16);--sky:#e4ead9;--far:#cfdcbf;--near:#a9c48c;--ground:#d3dfb4;--edge:#6aa531;--star:#e4ead9;--sprite-muted:#b9b4c6;--sprite-outline:#18161e;--sprite-white:#f0ece0;--sprite-light:#9bd14a;--sprite-mid:#6aa531;--sprite-dark:#3f6e26;--sprite-jacket:#3e3c4c;--sprite-lapel:#68647c;--sprite-red:#d63428;--sprite-brown:#965c30;--sprite-brown-dark:#6b4020;--sprite-gold:#e2b246;--sprite-orange:#e8792b}}
 *{box-sizing:border-box}
 html,body{max-width:100%;overflow-x:hidden}
 body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
-.pixel{font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:800;letter-spacing:.5px;text-shadow:2px 2px 0 var(--shadow)}
+@font-face{font-family:DashPixel;src:url('${DASH_FONT}') format('woff2');font-style:normal;font-weight:600;font-display:swap}
+h1,h2,dialog h3{font-family:DashPixel,ui-monospace,monospace;font-weight:600;letter-spacing:0;text-transform:none;text-shadow:none}
 .trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 /* Stepped pixel frame: an outer box (clipped, colored as the border) holds an inner .frame (clipped the same way,
    inset by the outer's padding) so the "border" is an actual filled ring that follows every step, corner included —
@@ -332,20 +396,32 @@ body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,san
   100% calc(100% - var(--step)),calc(100% - var(--step)) calc(100% - var(--step)),calc(100% - var(--step)) 100%,
   var(--step) 100%,var(--step) calc(100% - var(--step)),0 calc(100% - var(--step)))}
 .pixel-box>.frame{background:var(--panel);padding:16px;height:100%;min-width:0}
-header{position:sticky;top:0;background:var(--panel);border-bottom:2px solid var(--line);padding:12px max(20px,calc((100vw - 1320px)/2));z-index:2;
-  display:flex;align-items:center;gap:14px;flex-wrap:wrap;max-width:100%}
-.brand{display:flex;align-items:center;gap:10px;min-width:0}
-#mascot{width:80px;height:96px;flex:none}
+header{position:sticky;top:0;background:var(--panel);border-bottom:2px solid var(--line);padding:8px max(20px,calc((100vw - 1320px)/2));z-index:3;
+  display:flex;align-items:center;gap:20px;flex-wrap:wrap;max-width:100%;min-height:52px}
+.brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
+#mascot{display:none}
 #mascot svg{width:100%;height:100%;display:none}
 #mascot[data-pose=running] .pose-running,#mascot[data-pose=idle] .pose-idle,#mascot[data-pose=alert] .pose-alert,#mascot[data-pose=offline] .pose-offline{display:block}
-h1{margin:0;font-size:19px}
-h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink2)}
+h1{margin:0;font-size:26px;line-height:1}
+h2{font-size:20px;margin:0 0 12px;color:var(--ink2)}
 .status{font-size:12px;color:var(--mut);margin-left:auto;text-align:right}
 #offline{display:none;color:var(--err);font-weight:700}
-.headline{flex-basis:100%;margin:0;font-size:13px;color:var(--ink2)}
+.headline{flex:1 1 280px;margin:0;font-size:13px;color:var(--ink2)}
 .headline .sep{color:var(--mut);margin:0 5px}
 .headline a{color:inherit;text-decoration:underline dotted}
 .lv-warn{color:var(--warn)}
+html{scroll-padding-top:64px}section[id]{scroll-margin-top:64px}
+.camp{height:118px;position:relative;overflow:hidden;background:var(--sky)}
+.camp-sprites{position:absolute;width:0;height:0;overflow:hidden}
+.camp-scene{position:absolute;inset:0;width:100%;height:118px;display:block}
+@media(prefers-color-scheme:light){.camp-scene rect[fill="var(--star)"]{display:none}}
+.camp-layout{position:relative;height:118px;padding:0 20px 6px;display:flex;align-items:flex-end;gap:28px}
+.camp-chief-fire{display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;flex:none}.chief-art{width:80px;height:96px;flex:none}.camp-fire{width:50px;height:40px;position:relative;flex:none}.camp-fire svg{position:absolute;bottom:0;width:100%;height:100%}.camp-fire .fire-b{opacity:0}.camp-list{list-style:none;padding:0;margin:0;flex:1;display:flex;align-items:flex-end;justify-content:space-evenly;gap:12px;min-width:0}.camp-orc{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;--orc:hsl(var(--orc-hue) 62% 58%);--orc-dark:hsl(var(--orc-hue) 58% 42%)}.camp-orc[data-orc-tone=muted]{--orc:hsl(var(--orc-hue) 26% 48%);--orc-dark:hsl(var(--orc-hue) 26% 35%)}.orc-art{display:block;flex:none;shape-rendering:crispEdges}.camp-orc[data-state=working] .orc-up{animation:hammer-up .9s steps(1,end) infinite}.camp-orc[data-state=working] .orc-down{position:absolute;opacity:0;animation:hammer-down .9s steps(1,end) infinite}.orc-frame{position:relative;flex:none}.camp-name{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;line-height:1.2}.camp-state{font-size:12px;color:var(--ink2);white-space:nowrap;line-height:1.2}.camp-orc[data-state=working] .camp-state{color:var(--accent-bright)}.camp-orc[data-state=off] .orc-tent{opacity:.75}.camp.offline{opacity:.5}.camp.offline .camp-fire svg{display:none}.camp.offline .camp-fire:after{content:"";position:absolute;bottom:0;left:10px;width:30px;height:8px;background:repeating-linear-gradient(90deg,var(--wood) 0 8px,var(--accent-dim) 8px 12px)}.camp.offline .orc-up,.camp.offline .orc-down{animation:none!important}
+@keyframes hammer-up{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes hammer-down{0%,49%{opacity:0}50%,100%{opacity:1}}@keyframes camp-fire-a{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes camp-fire-b{0%,49%{opacity:0}50%,100%{opacity:1}}.fire-a{animation:camp-fire-a .6s steps(1,end) infinite}.fire-b{animation:camp-fire-b .6s steps(1,end) infinite}
+.camp-chief-fire{display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;flex:none}
+.camp-list{padding-bottom:6px}
+.compact h2{font-size:16px}
+.camp.crowded{background:var(--ground)}.camp.crowded .camp-scene,.camp.crowded .camp-chief-fire{display:none}.camp.crowded .camp-layout{padding:12px;border-top:3px solid var(--edge);height:auto;min-height:118px}.camp.crowded .camp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px 4px;align-content:center;align-items:center;padding:0}.camp.crowded .camp-name{max-width:104px}.camp.crowded .camp-fire{display:none}
 main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:column;gap:16px}
 .columns{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(260px,340px);align-items:start;min-width:0}
 .col-main,.col-side{display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -404,10 +480,12 @@ th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;lett
 dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--ink);border:2px solid var(--line2);padding:18px;box-shadow:0 8px 32px var(--shadow)}dialog::backdrop{background:rgba(0,0,0,.65)}dialog label{display:block;margin:10px 0 5px;font-size:13px;color:var(--ink2)}dialog textarea,dialog select{width:100%;font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:8px}dialog textarea{resize:vertical;min-height:150px}dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
+@media(prefers-reduced-motion:reduce){.camp-orc .orc-up,.camp-orc .orc-down,.camp-fire .fire-a,.camp-fire .fire-b{animation:none}}
+@media(max-width:899px){.camp{background:var(--ground)}.camp-scene,.camp-chief-fire{display:none}.camp-layout{padding:12px;border-top:3px solid var(--edge);height:auto;min-height:118px}.camp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px 4px;align-content:center;align-items:center;padding:0}.camp-orc .orc-art{width:48px;height:36px}.camp-name{max-width:104px}}
 @media(max-width:1000px){.columns{grid-template-columns:1fr}}
-@media(max-width:780px){main{padding:12px}header{padding:12px}.pixel-box>.frame{padding:12px}#agents .cards{flex-direction:column}.agent-grid{width:100%}}
+@media(max-width:780px){main{padding:12px}header{padding:8px 12px;gap:8px}.pixel-box>.frame{padding:12px}#agents .cards{flex-direction:column}.agent-grid{width:100%}}
 @media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
-@media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}}
+@media(max-width:420px){h1{font-size:26px}.headline{flex-basis:100%}.status{margin-left:auto}}
 `;
 
 export const DASH_HTML = `<!doctype html>
@@ -415,10 +493,15 @@ export const DASH_HTML = `<!doctype html>
 <title>orq dashboard</title><link rel="icon" href="${faviconDataUri()}">
 <style>${CSS}</style></head><body data-actions="enabled">
 <header>
-<div class="brand"><div id="mascot" data-pose="idle">${mascotSvgs()}</div><h1 class="pixel">orq dashboard</h1></div>
+<div class="brand"><h1>orq</h1></div>
 <p class="headline" id="headline" aria-live="off">Waiting for data…</p>
 <div class="status"><span id="offline">Offline · reconnecting</span><span id="updated">Waiting for data…</span></div>
 </header>
+<section class="camp" id="camp" aria-label="Agent camp">
+${campSpriteSymbols()}
+${campSceneSvg()}
+<div class="camp-layout"><div class="camp-chief-fire"><div id="mascot" class="chief-art" data-pose="idle">${mascotSvgs()}</div><div class="camp-fire" aria-hidden="true"><svg class="fire-a" viewBox="0 0 10 8" shape-rendering="crispEdges"><use href="#orc-fire"/></svg><svg class="fire-b" viewBox="0 0 10 8" shape-rendering="crispEdges"><use href="#orc-fire2"/></svg></div></div>
+<ul id="camp-orcs" class="camp-list" aria-label="Configured agents in camp"></ul></div></section>
 <main>
 <section id="agents" class="pixel-box" tabindex="-1"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
 <section id="issues" class="pixel-box" tabindex="-1"><div class="frame"><h2>Issues</h2><div class="cards"></div><div class="issues-more"></div><div class="issue-groups"></div></div></section>
@@ -443,6 +526,8 @@ export const DASH_HTML = `<!doctype html>
 ${dur}
 ${quotaLevel}
 ${posture}
+${campColorSlots}
+${campOrcs}
 ${splitAgents}
 ${shortWorkspace}
 ${quotaMetric}
@@ -458,6 +543,7 @@ let endedOpen=false,online=true,lastSnapshot=null,toastTimer=null;
 let lastIssues=null,issuesLoaded=false,inboxLoaded=false,inboxFailures=0,actionExpanded=false;
 const issueCache=new Map(),groupOpen={active:false,ended:false,stale:false};
 let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
+const campNodes=new Map(),campColorByName=new Map();
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
@@ -524,7 +610,8 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
-      top.append(el('span','dot'),el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
+      const head=document.createElementNS('http://www.w3.org/2000/svg','svg');head.setAttribute('viewBox','0 0 16 7');head.setAttribute('width','16');head.setAttribute('height','14');head.setAttribute('aria-hidden','true');head.style['--orc-hue']=String(165+(campColorByName.get(a.agent)||0)*22)+'deg';head.style['--orc']='hsl(var(--orc-hue) 62% 58%)';head.style['--orc-dark']='hsl(var(--orc-hue) 58% 42%)';const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#orc-head');head.append(use);
+      top.append(el('span','dot'),head,el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const quiet=a.state==='running'&&a.inactiveForMs!==undefined?' · no activity '+dur(Math.floor(a.inactiveForMs/1000)):'';
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')+quiet);
       const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
@@ -550,6 +637,30 @@ function renderEndedAgents(s){const c=box('ended-agents'),{ended}=splitAgents(s.
     r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
       el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
   c.append(d)}
+
+function campSvg(id,scale,cls){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',id==='orc-tent'?'0 0 16 12':'0 0 16 12');svg.setAttribute('width',String(16*scale));svg.setAttribute('height',String(12*scale));svg.setAttribute('class','orc-art '+cls);svg.setAttribute('aria-hidden','true');
+  const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#'+id);svg.append(use);return svg;
+}
+function renderCamp(s){
+  const camp=document.getElementById('camp'),host=document.getElementById('camp-orcs'),items=campOrcs(s),crowded=items.length>9;
+  campColorByName.clear();for(const item of items)campColorByName.set(item.name,item.slot);
+  camp.classList.toggle('crowded',crowded);camp.classList.toggle('offline',!online);
+  const keep=new Set(items.map(item=>item.name));
+  for(const [name,entry] of campNodes)if(!keep.has(name)){entry.node.remove();campNodes.delete(name)}
+  for(const item of items){
+    const signature=JSON.stringify([item,crowded]),old=campNodes.get(item.name);
+    if(old&&old.signature===signature){host.append(old.node);continue}
+    const node=old?.node||el('li','camp-orc');node.replaceChildren();node.style['--orc-hue']=String(165+item.slot*22)+'deg';node.dataset.state=item.state;
+    if(item.state==='off')node.dataset.orcTone='muted';else delete node.dataset.orcTone;
+    const frame=el('span','orc-frame');
+    if(item.state==='off')frame.append(campSvg('orc-tent',crowded?3:5,'orc-tent'));
+    else if(item.state==='working'){frame.append(campSvg('orc-up',crowded?3:5,'orc-up'));frame.append(campSvg('orc-down',crowded?3:5,'orc-down'))}
+    else frame.append(campSvg('orc-ready',crowded?3:5,'orc-ready'));
+    const label=el('span','camp-name',item.name,item.name),state=el('span','camp-state',item.text);
+    node.append(frame,label,state);host.append(node);campNodes.set(item.name,{node,signature});
+  }
+}
 
 let inboxMoreOpen=false;
 let inboxDrawn;
@@ -1003,7 +1114,7 @@ function renderIssueCardInto(entry,issue,busy,group,keep){
   const register=(key,node)=>{node.dataset.focusKey=key;focusables.set(key,node)};
   const card=entry.card;card.replaceChildren();
   const head=el('div','issue-head');
-  head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)));
+  head.append(el('b','',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)));
   if(issue.owner){
     head.append(el('span','issue-meta','Owner · '+issue.owner));
     const release=actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
@@ -1196,7 +1307,7 @@ function renderHeadline(){
 function update(s,forceHordeKey){
   if(lastSnapshot){const age=Date.parse(lastSnapshot.at)-Date.parse(s.at);if(age>0&&age<60000)return}
   lastSnapshot=s;
-  renderAgents(s);renderEndedAgents(s);renderIssuesSection();renderHorde(s,forceHordeKey);renderCi(s);renderQueue(s);
+  renderCamp(s);renderAgents(s);renderEndedAgents(s);renderIssuesSection();renderHorde(s,forceHordeKey);renderCi(s);renderQueue(s);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
   const redCi=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
@@ -1211,7 +1322,7 @@ function update(s,forceHordeKey){
   renderHeadline();
 }
 async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();online=true;update(await r.json())}
-  catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
+  catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';document.getElementById('camp').classList.add('offline');setTimeout(poll,3000);return}
   setTimeout(poll,3000)}
 let lastStats=[];
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)applyStats(await r.json())}catch{}setTimeout(pollStats,15000)}
@@ -1745,7 +1856,7 @@ export function createDashHandler(options: DashServerOptions) {
       return;
     }
     if (req.method !== "GET") { res.writeHead(405, { Allow: "GET" }); res.end("Method Not Allowed"); return; }
-    if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'", "X-Frame-Options": "DENY" }); res.end(options.readOnly ? DASH_HTML.replace('data-actions="enabled"', 'data-actions="disabled"') : DASH_HTML); return; }
+    if (path === "/") { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; connect-src 'self'; frame-ancestors 'none'", "X-Frame-Options": "DENY" }); res.end(options.readOnly ? DASH_HTML.replace('data-actions="enabled"', 'data-actions="disabled"') : DASH_HTML); return; }
     const tailRoute = /^\/api\/agents\/([^/]+)\/tail$/.exec(path);
     if (tailRoute) {
       evictExpiredTailCache(tails);
