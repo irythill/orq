@@ -6,7 +6,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ## [Unreleased]
 
 ### Changed
-- `orq dash` gets a themed camp header with status orcs, pixel headings and a compact camp grid on narrow or crowded pages. (#399)
+- `orq dash` gets a themed camp header: working, idle and ready agents have colored orcs, while off and out-of-quota agents shelter under tents; narrow and crowded camps use a compact grid. (#399)
 - `orq dash` combines quota and agent/account availability in the wide **The horde** table, with used 5h and weekly
   readings, reset times, one control per row with Undo, and an optional remembered CLI command display. (#399)
 - `orq dash` orders its page around what needs attention. A one-sentence headline links to running and idle agents,

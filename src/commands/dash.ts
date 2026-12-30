@@ -220,8 +220,25 @@ export interface HordeRow {
 export interface HordeStep { action: string; args: Record<string, unknown> }
 export interface HordeSnapshot { roster?: RosterEntry[]; quota?: { lines: Quota[] }; blocks?: Record<string, { until: number; reason?: string }> }
 
-export interface CampOrc { name: string; state: "working" | "off" | "ready"; count: number; text: string; until?: number; slot: number }
+export interface CampOrc { name: string; state: "working" | "off" | "ready"; count: number; text: string; until?: number; title?: string; slot: number }
 type CampSnapshot = Pick<Snapshot, "agents" | "roster" | "quota" | "blocks">;
+
+/** Formats a camp restore label in UTC so date boundaries and tests do not depend on the host locale. */
+export function campRestoreText(until: number, now = Date.now()): { text: string; title: string } {
+  const target = new Date(until * 1000), current = new Date(now);
+  const dayStart = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), current.getUTCDate());
+  const targetDay = Date.UTC(target.getUTCFullYear(), target.getUTCMonth(), target.getUTCDate());
+  const days = Math.round((targetDay - dayStart) / 86_400_000);
+  const time = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(target);
+  const full = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", year: "numeric", month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(target) + " UTC";
+  if (days === 0) return { text: time, title: full };
+  if (days > 0 && days <= 6) {
+    const weekday = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short" }).format(target);
+    return { text: `${weekday} ${time}`, title: full };
+  }
+  const date = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "short", day: "numeric" }).format(target);
+  return { text: date, title: full };
+}
 
 /** Assigns stable, distinct palette slots to names using the mock's FNV-1a hue mapping. */
 export function campColorSlots(names: string[]): Map<string, number> {
@@ -248,7 +265,6 @@ export function campOrcs(snapshot: CampSnapshot): CampOrc[] {
   const names = [...new Set(roster.map((entry) => entry.agent))];
   for (const run of agents) if ((run.state === "running" || run.state === "idle") && !names.includes(run.agent)) names.push(run.agent);
   const slots = campColorSlots(names), result: CampOrc[] = [];
-  const time = (until: number) => new Date(until * 1000).toLocaleString([], { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   for (const name of names) {
     const entries = roster.filter((entry) => entry.agent === name), runs = agents.filter((run) => run.agent === name && (run.state === "running" || run.state === "idle"));
     const working = runs.filter((run) => run.state === "running").length;
@@ -265,19 +281,21 @@ export function campOrcs(snapshot: CampSnapshot): CampOrc[] {
         until = root.until;
         if (accounts.length && accounts.every((entry) => entry.state === "blocked")) until = Math.max(root.until ?? -Infinity, ...accounts.map((entry) => entry.until ?? -Infinity));
       } else if (!rootOff && accounts.length && accounts.every((entry) => entry.state === "blocked")) until = Math.min(...accounts.map((entry) => entry.until ?? Infinity));
-      const text = until === undefined || !Number.isFinite(until) ? "off" : `off until ${time(until)}`;
-      result.push({ name, state: "off", count: 0, text, ...(Number.isFinite(until) ? { until } : {}), slot: slots.get(name)! });
+      const restore = Number.isFinite(until) ? campRestoreText(until!) : undefined;
+      result.push({ name, state: "off", count: 0, text: restore ? `off until ${restore.text}` : "off", ...(Number.isFinite(until) ? { until, title: restore?.title } : {}), slot: slots.get(name)! });
       continue;
     }
-    const available = entries.length ? entries.filter((entry) => entry.state === "enabled").map((entry) => entry.name) : [name];
+    const enabledAccounts = entries.filter((entry) => Boolean(entry.account) && entry.state === "enabled");
+    const available = enabledAccounts.length ? enabledAccounts.map((entry) => entry.name) : [root?.name ?? name];
     const exhausted = available.length > 0 && available.every((account) => {
-      const quota = lines.filter((line) => line.name === account);
-      return quota.some((line) => [line.five, line.week].some((value) => {
-        const reading = /^(\d+)%?$/.exec(value)?.[1];
-        return reading !== undefined && Number(reading) >= 100;
-      }));
+      const quota = lines.filter((line) => line.name === account && !line.off);
+      return quota.some((line) => [line.five, line.week].some((value) => (pctOf(value) ?? -1) >= 100));
     });
-    result.push({ name, state: "ready", count: runs.length, text: exhausted ? "out of quota" : runs.length > 1 ? `idle ×${runs.length}` : runs.length ? "idle" : "ready", slot: slots.get(name)! });
+    if (exhausted) {
+      result.push({ name, state: "off", count: 0, text: "out of quota", slot: slots.get(name)! });
+      continue;
+    }
+    result.push({ name, state: "ready", count: runs.length, text: runs.length > 1 ? `idle ×${runs.length}` : runs.length ? "idle" : "ready", slot: slots.get(name)! });
   }
   return result;
 }
@@ -377,14 +395,14 @@ const CSS = `
 :root{color-scheme:dark light;
   --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#aaa4b7;--line:#3e3c4c;--line2:#817c91;
   --accent:#6aa531;--accent-dim:#3f6e26;--accent-bright:#9bd14a;--ok:#3fc9a3;--warn:#e2b246;--err:#ff6b5d;--wood:#b57b4f;
-  --shadow:rgba(0,0,0,.6);--step:4px;--sky:#1d1a28;--far:#262237;--near:#1f2b22;--ground:#2b3a24;--edge:#3f6e26;--star:#68647c;--sprite-muted:#b9b4c6;--sprite-outline:#18161e;--sprite-white:#f0ece0;--sprite-light:#9bd14a;--sprite-mid:#6aa531;--sprite-dark:#3f6e26;--sprite-jacket:#3e3c4c;--sprite-lapel:#68647c;--sprite-red:#d63428;--sprite-brown:#965c30;--sprite-brown-dark:#6b4020;--sprite-gold:#e2b246;--sprite-orange:#e8792b}
+  --shadow:rgba(0,0,0,.6);--step:4px;--header-height:0px;--sky:#1d1a28;--far:#262237;--near:#1f2b22;--ground:#2b3a24;--edge:#3f6e26;--star:#68647c;--sprite-muted:#b9b4c6;--sprite-outline:#18161e;--sprite-white:#f0ece0;--sprite-light:#9bd14a;--sprite-mid:#6aa531;--sprite-dark:#3f6e26;--sprite-jacket:#3e3c4c;--sprite-lapel:#68647c;--sprite-red:#d63428;--sprite-brown:#965c30;--sprite-brown-dark:#6b4020;--sprite-gold:#e2b246;--sprite-orange:#e8792b}
 @media(prefers-color-scheme:light){:root{
   --bg:#f0ece0;--panel:#fbfaf4;--panel2:#f3efe2;--ink:#18161e;--ink2:#3e3c4c;--mut:#625c70;--line:#dcd5c2;--line2:#81798a;
   --accent:#3f6e26;--accent-dim:#2f5420;--accent-bright:#3f6e26;--ok:#14765f;--warn:#8a6315;--err:#b62a20;--wood:#7a4a26;
   --shadow:rgba(24,22,30,.16);--sky:#e4ead9;--far:#cfdcbf;--near:#a9c48c;--ground:#d3dfb4;--edge:#6aa531;--star:#e4ead9;--sprite-muted:#b9b4c6;--sprite-outline:#18161e;--sprite-white:#f0ece0;--sprite-light:#9bd14a;--sprite-mid:#6aa531;--sprite-dark:#3f6e26;--sprite-jacket:#3e3c4c;--sprite-lapel:#68647c;--sprite-red:#d63428;--sprite-brown:#965c30;--sprite-brown-dark:#6b4020;--sprite-gold:#e2b246;--sprite-orange:#e8792b}}
 *{box-sizing:border-box}
-html,body{max-width:100%;overflow-x:hidden}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+html{max-width:100%;scroll-padding-top:calc(var(--header-height) + 12px)}
+body{max-width:100%;overflow-x:clip;margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
 @font-face{font-family:DashPixel;src:url('${DASH_FONT}') format('woff2');font-style:normal;font-weight:600;font-display:swap}
 h1,h2,dialog h3{font-family:DashPixel,ui-monospace,monospace;font-weight:600;letter-spacing:0;text-transform:none;text-shadow:none}
 .trunc{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
@@ -399,7 +417,6 @@ h1,h2,dialog h3{font-family:DashPixel,ui-monospace,monospace;font-weight:600;let
 header{position:sticky;top:0;background:var(--panel);border-bottom:2px solid var(--line);padding:8px max(20px,calc((100vw - 1320px)/2));z-index:3;
   display:flex;align-items:center;gap:20px;flex-wrap:wrap;max-width:100%;min-height:52px}
 .brand{display:flex;align-items:center;gap:10px;min-width:0;flex:none}
-#mascot{display:none}
 #mascot svg{width:100%;height:100%;display:none}
 #mascot[data-pose=running] .pose-running,#mascot[data-pose=idle] .pose-idle,#mascot[data-pose=alert] .pose-alert,#mascot[data-pose=offline] .pose-offline{display:block}
 h1{margin:0;font-size:26px;line-height:1}
@@ -410,18 +427,38 @@ h2{font-size:20px;margin:0 0 12px;color:var(--ink2)}
 .headline .sep{color:var(--mut);margin:0 5px}
 .headline a{color:inherit;text-decoration:underline dotted}
 .lv-warn{color:var(--warn)}
-html{scroll-padding-top:64px}section[id]{scroll-margin-top:64px}
 .camp{height:118px;position:relative;overflow:hidden;background:var(--sky)}
 .camp-sprites{position:absolute;width:0;height:0;overflow:hidden}
 .camp-scene{position:absolute;inset:0;width:100%;height:118px;display:block}
 @media(prefers-color-scheme:light){.camp-scene rect[fill="var(--star)"]{display:none}}
 .camp-layout{position:relative;height:118px;padding:0 20px 6px;display:flex;align-items:flex-end;gap:28px}
-.camp-chief-fire{display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;flex:none}.chief-art{width:80px;height:96px;flex:none}.camp-fire{width:50px;height:40px;position:relative;flex:none}.camp-fire svg{position:absolute;bottom:0;width:100%;height:100%}.camp-fire .fire-b{opacity:0}.camp-list{list-style:none;padding:0;margin:0;flex:1;display:flex;align-items:flex-end;justify-content:space-evenly;gap:12px;min-width:0}.camp-orc{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0;--orc:hsl(var(--orc-hue) 62% 58%);--orc-dark:hsl(var(--orc-hue) 58% 42%)}.camp-orc[data-orc-tone=muted]{--orc:hsl(var(--orc-hue) 26% 48%);--orc-dark:hsl(var(--orc-hue) 26% 35%)}.orc-art{display:block;flex:none;shape-rendering:crispEdges}.camp-orc[data-state=working] .orc-up{animation:hammer-up .9s steps(1,end) infinite}.camp-orc[data-state=working] .orc-down{position:absolute;opacity:0;animation:hammer-down .9s steps(1,end) infinite}.orc-frame{position:relative;flex:none}.camp-name{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;line-height:1.2}.camp-state{font-size:12px;color:var(--ink2);white-space:nowrap;line-height:1.2}.camp-orc[data-state=working] .camp-state{color:var(--accent-bright)}.camp-orc[data-state=off] .orc-tent{opacity:.75}.camp.offline{opacity:.5}.camp.offline .camp-fire svg{display:none}.camp.offline .camp-fire:after{content:"";position:absolute;bottom:0;left:10px;width:30px;height:8px;background:repeating-linear-gradient(90deg,var(--wood) 0 8px,var(--accent-dim) 8px 12px)}.camp.offline .orc-up,.camp.offline .orc-down{animation:none!important}
-@keyframes hammer-up{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes hammer-down{0%,49%{opacity:0}50%,100%{opacity:1}}@keyframes camp-fire-a{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes camp-fire-b{0%,49%{opacity:0}50%,100%{opacity:1}}.fire-a{animation:camp-fire-a .6s steps(1,end) infinite}.fire-b{animation:camp-fire-b .6s steps(1,end) infinite}
 .camp-chief-fire{display:flex;align-items:flex-end;gap:14px;padding-bottom:8px;flex:none}
-.camp-list{padding-bottom:6px}
-.compact h2{font-size:16px}
-.camp.crowded{background:var(--ground)}.camp.crowded .camp-scene,.camp.crowded .camp-chief-fire{display:none}.camp.crowded .camp-layout{padding:12px;border-top:3px solid var(--edge);height:auto;min-height:118px}.camp.crowded .camp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px 4px;align-content:center;align-items:center;padding:0}.camp.crowded .camp-name{max-width:104px}.camp.crowded .camp-fire{display:none}
+.chief-art{width:80px;height:96px;flex:none}
+.camp-fire{width:50px;height:40px;position:relative;flex:none}
+.camp-fire svg{position:absolute;bottom:0;width:100%;height:100%}
+.camp-fire .fire-b{opacity:0}
+.camp-list{list-style:none;padding:0 0 6px;margin:0;flex:1;display:flex;align-items:flex-end;justify-content:space-evenly;gap:12px;min-width:0}
+.camp-orc{display:flex;flex-direction:column;align-items:center;gap:3px;min-width:0}
+.camp-orc-sprite{--orc:hsl(var(--orc-hue) 62% 58%);--orc-dark:hsl(var(--orc-hue) 58% 42%)}
+.camp-orc-sprite[data-orc-tone=muted]{--orc:hsl(var(--orc-hue) 26% 48%);--orc-dark:hsl(var(--orc-hue) 26% 35%)}
+.orc-art{display:block;flex:none;shape-rendering:crispEdges}
+.camp-orc[data-state=working] .orc-up{animation:hammer-up .9s steps(1,end) infinite}
+.camp-orc[data-state=working] .orc-down{position:absolute;inset:0;opacity:0;animation:hammer-down .9s steps(1,end) infinite}
+.orc-frame{position:relative;display:block;flex:none}
+.camp-name{max-width:132px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:600;line-height:1.2}
+.camp-state{font-size:12px;color:var(--ink2);white-space:nowrap;line-height:1.2}
+.camp-orc[data-state=working] .camp-state{color:var(--accent-bright)}
+.camp.offline{opacity:.5}
+.camp.offline .camp-fire svg{display:none}
+.camp.offline .camp-fire:after{content:"";position:absolute;bottom:0;left:10px;width:30px;height:8px;background:repeating-linear-gradient(90deg,var(--wood) 0 8px,var(--accent-dim) 8px 12px)}
+.camp.offline .orc-up,.camp.offline .orc-down{animation:none!important}
+@keyframes hammer-up{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes hammer-down{0%,49%{opacity:0}50%,100%{opacity:1}}@keyframes camp-fire-a{0%,49%{opacity:1}50%,100%{opacity:0}}@keyframes camp-fire-b{0%,49%{opacity:0}50%,100%{opacity:1}}.fire-a{animation:camp-fire-a .6s steps(1,end) infinite}.fire-b{animation:camp-fire-b .6s steps(1,end) infinite}
+.camp.compact{height:auto;min-height:118px;overflow:visible;background:var(--ground)}
+.camp.compact .camp-scene,.camp.compact .camp-chief-fire{display:none}
+.camp.compact .camp-layout{height:auto;min-height:118px;padding:12px;border-top:3px solid var(--edge)}
+.camp.compact .camp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px 4px;align-content:center;align-items:center;padding:0}
+.camp.compact .camp-name{max-width:104px}
+.camp.compact .orc-art{width:48px;height:36px}
 main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:column;gap:16px}
 .columns{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(260px,340px);align-items:start;min-width:0}
 .col-main,.col-side{display:flex;flex-direction:column;gap:16px;min-width:0}
@@ -450,7 +487,7 @@ main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:colum
 .row{padding:8px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
 .compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
-.compact h2{display:inline;margin:0;font-size:12px}
+.compact h2{display:inline;margin:0;font-size:16px}
 .compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
 .horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:fixed}.horde-table th{position:static}.horde-table td:first-child{font-weight:600;overflow-wrap:anywhere}.horde-table select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:0}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-account td:first-child{padding-left:16px}.horde-commands{display:flex;gap:4px;flex-wrap:wrap}.horde-cmd{font-size:11px;color:var(--ink2);background:var(--panel2);border:1px solid var(--line);cursor:copy;overflow-wrap:anywhere}.horde-shared{font-size:11px;color:var(--warn)}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
@@ -481,10 +518,10 @@ dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(prefers-reduced-motion:reduce){.camp-orc .orc-up,.camp-orc .orc-down,.camp-fire .fire-a,.camp-fire .fire-b{animation:none}}
-@media(max-width:899px){.camp{background:var(--ground)}.camp-scene,.camp-chief-fire{display:none}.camp-layout{padding:12px;border-top:3px solid var(--edge);height:auto;min-height:118px}.camp-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:12px 4px;align-content:center;align-items:center;padding:0}.camp-orc .orc-art{width:48px;height:36px}.camp-name{max-width:104px}}
 @media(max-width:1000px){.columns{grid-template-columns:1fr}}
 @media(max-width:780px){main{padding:12px}header{padding:8px 12px;gap:8px}.pixel-box>.frame{padding:12px}#agents .cards{flex-direction:column}.agent-grid{width:100%}}
 @media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
+@media(max-width:620px){header{position:static}}
 @media(max-width:420px){h1{font-size:26px}.headline{flex-basis:100%}.status{margin-left:auto}}
 `;
 
@@ -544,6 +581,14 @@ let lastIssues=null,issuesLoaded=false,inboxLoaded=false,inboxFailures=0,actionE
 const issueCache=new Map(),groupOpen={active:false,ended:false,stale:false};
 let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
 const campNodes=new Map(),campColorByName=new Map();
+const campMedia=typeof window!=='undefined'&&window.matchMedia?window.matchMedia('(max-width:899px)'):null;
+const headerMedia=typeof window!=='undefined'&&window.matchMedia?window.matchMedia('(max-width:620px)'):null;
+let campNarrow=Boolean(campMedia&&campMedia.matches);
+campMedia?.addEventListener?.('change',event=>{campNarrow=event.matches;if(lastSnapshot)renderCamp(lastSnapshot)});
+let measuredHeaderHeight=0;
+const setHeaderOffset=()=>document.documentElement.style.setProperty('--header-height',(headerMedia?.matches?0:measuredHeaderHeight)+'px');
+headerMedia?.addEventListener?.('change',setHeaderOffset);
+if(typeof ResizeObserver==='function')new ResizeObserver(entries=>{const header=entries[0]?.target;measuredHeaderHeight=header?.getBoundingClientRect().height||entries[0]?.contentRect.height||0;setHeaderOffset()}).observe(document.querySelector('header'));
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
@@ -610,7 +655,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     const g=el('div','group'),grid=el('div','agent-grid');g.append(head,grid);
     for(const a of items){
       const cls=agentClass(a.state),card=el('div','agent '+cls),top=el('div','top');card.dataset.unit=a.unit;
-      const head=document.createElementNS('http://www.w3.org/2000/svg','svg');head.setAttribute('viewBox','0 0 16 7');head.setAttribute('width','16');head.setAttribute('height','14');head.setAttribute('aria-hidden','true');head.style['--orc-hue']=String(165+(campColorByName.get(a.agent)||0)*22)+'deg';head.style['--orc']='hsl(var(--orc-hue) 62% 58%)';head.style['--orc-dark']='hsl(var(--orc-hue) 58% 42%)';const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#orc-head');head.append(use);
+      const head=document.createElementNS('http://www.w3.org/2000/svg','svg');head.setAttribute('viewBox','0 0 16 7');head.setAttribute('width','16');head.setAttribute('height','14');head.setAttribute('aria-hidden','true');tintOrc(head,campColorByName.get(a.agent)||0);const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#orc-head');head.append(use);
       top.append(el('span','dot'),head,el('b','',a.display||a.agent||'?',a.agent),el('span','muted model trunc',a.model||'',a.model));
       const quiet=a.state==='running'&&a.inactiveForMs!==undefined?' · no activity '+dur(Math.floor(a.inactiveForMs/1000)):'';
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')+quiet);
@@ -638,27 +683,73 @@ function renderEndedAgents(s){const c=box('ended-agents'),{ended}=splitAgents(s.
       el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
   c.append(d)}
 
-function campSvg(id,scale,cls){
-  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox',id==='orc-tent'?'0 0 16 12':'0 0 16 12');svg.setAttribute('width',String(16*scale));svg.setAttribute('height',String(12*scale));svg.setAttribute('class','orc-art '+cls);svg.setAttribute('aria-hidden','true');
-  const use=document.createElementNS('http://www.w3.org/2000/svg','use');use.setAttribute('href','#'+id);svg.append(use);return svg;
+function tintOrc(node,slot){
+  node.classList.add('camp-orc-sprite');
+  node.style.setProperty('--orc-hue',String((165+slot*22)%360));
 }
+function campSvg(id,scale,cls,slot,muted){
+  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('viewBox','0 0 16 12');
+  svg.setAttribute('width',String(16*scale));
+  svg.setAttribute('height',String(12*scale));
+  svg.setAttribute('class','orc-art '+cls);
+  svg.setAttribute('aria-hidden','true');
+  tintOrc(svg,slot);
+  if(muted)svg.dataset.orcTone='muted';
+  const use=document.createElementNS('http://www.w3.org/2000/svg','use');
+  use.setAttribute('href','#'+id);
+  svg.append(use);
+  return svg;
+}
+/** Updates keyed camp nodes in place and rebuilds only when the sprite kind or scale changes. */
 function renderCamp(s){
-  const camp=document.getElementById('camp'),host=document.getElementById('camp-orcs'),items=campOrcs(s),crowded=items.length>9;
-  campColorByName.clear();for(const item of items)campColorByName.set(item.name,item.slot);
-  camp.classList.toggle('crowded',crowded);camp.classList.toggle('offline',!online);
+  const camp=document.getElementById('camp'),host=document.getElementById('camp-orcs'),items=campOrcs(s),compact=campNarrow||items.length>9;
+  campColorByName.clear();
+  for(const item of items)campColorByName.set(item.name,item.slot);
+  camp.classList.toggle('compact',compact);camp.classList.toggle('offline',!online);
   const keep=new Set(items.map(item=>item.name));
-  for(const [name,entry] of campNodes)if(!keep.has(name)){entry.node.remove();campNodes.delete(name)}
-  for(const item of items){
-    const signature=JSON.stringify([item,crowded]),old=campNodes.get(item.name);
-    if(old&&old.signature===signature){host.append(old.node);continue}
-    const node=old?.node||el('li','camp-orc');node.replaceChildren();node.style['--orc-hue']=String(165+item.slot*22)+'deg';node.dataset.state=item.state;
-    if(item.state==='off')node.dataset.orcTone='muted';else delete node.dataset.orcTone;
-    const frame=el('span','orc-frame');
-    if(item.state==='off')frame.append(campSvg('orc-tent',crowded?3:5,'orc-tent'));
-    else if(item.state==='working'){frame.append(campSvg('orc-up',crowded?3:5,'orc-up'));frame.append(campSvg('orc-down',crowded?3:5,'orc-down'))}
-    else frame.append(campSvg('orc-ready',crowded?3:5,'orc-ready'));
-    const label=el('span','camp-name',item.name,item.name),state=el('span','camp-state',item.text);
-    node.append(frame,label,state);host.append(node);campNodes.set(item.name,{node,signature});
+  for(const [name,entry] of campNodes){
+    if(!keep.has(name)){entry.node.remove();campNodes.delete(name)}
+  }
+  const desired=[];
+  for(const [index,item] of items.entries()){
+    const kind=item.state==='off'?'tent':item.state==='working'?'working':'ready',scale=compact?3:5;
+    let entry=campNodes.get(item.name);
+    if(!entry){
+      entry={node:el('li','camp-orc'),kind:'',scale:0,name:'',text:'',title:undefined,state:'',slot:-1};
+      campNodes.set(item.name,entry);
+    }
+    const node=entry.node;
+    tintOrc(node,item.slot);
+    if(entry.kind!==kind||entry.scale!==scale){
+      const frame=el('span','orc-frame');
+      if(kind==='tent')frame.append(campSvg('orc-tent',scale,'orc-tent',item.slot,true));
+      else if(kind==='working'){frame.append(campSvg('orc-up',scale,'orc-up',item.slot,false),campSvg('orc-down',scale,'orc-down',item.slot,false))}
+      else frame.append(campSvg('orc-ready',scale,'orc-ready',item.slot,false));
+      if(node.children.length){
+        const previous=node.children[0];
+        node.insertBefore(frame,previous);
+        previous.remove();
+      }else node.append(frame);
+      entry.kind=kind;entry.scale=scale;
+    } else {
+      for(const sprite of node.querySelectorAll('.orc-art'))tintOrc(sprite,item.slot);
+      if(kind==='tent')for(const sprite of node.querySelectorAll('.orc-art'))sprite.dataset.orcTone='muted';
+    }
+    node.dataset.state=item.state;
+    if(entry.name!==item.name){
+      let nameNode=node.querySelectorAll('.camp-name')[0];
+      if(!nameNode){nameNode=el('span','camp-name');node.append(nameNode)}
+      nameNode.textContent=item.name;nameNode.title=item.name;entry.name=item.name;
+    }
+    if(entry.text!==item.text||entry.title!==item.title){
+      let textNode=node.querySelectorAll('.camp-state')[0];
+      if(!textNode){textNode=el('span','camp-state');node.append(textNode)}
+      textNode.textContent=item.text;textNode.title=item.title||'';entry.text=item.text;entry.title=item.title;
+    }
+    entry.state=item.state;entry.slot=item.slot;
+    desired.push(node);
+    if(host.children[index]!==node)host.insertBefore(node,host.children[index]||null);
   }
 }
 
