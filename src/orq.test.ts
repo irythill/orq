@@ -1115,6 +1115,9 @@ test("dash update ignores a board snapshot delivered after a newer snapshot", ()
   const older = { at: "2026-12-30T10:00:01.000Z" };
   runtime.update(older);
   assert.equal(runtime.current(), latest);
+  const clockStep = { at: "2026-12-30T09:59:01.999Z" };
+  runtime.update(clockStep);
+  assert.equal(runtime.current(), clockStep);
 });
 
 test("dash horde rows model merged, agent, account, orphan, shared, off and blocked entries", () => {
@@ -1154,6 +1157,12 @@ test("dash horde step plans cover transitions for merged, agent and account rows
   assert.deepEqual(hordeSteps(merged, "quota").map((step) => [step.action, step.args]), [["block", { name: "amber", quota: true }]]);
   const mergedOff = { ...merged, entries: merged.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
   assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }]]);
+  assert.deepEqual(hordeSteps(mergedOff, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
   assert.deepEqual(hordeSteps(agent, "on"), []);
   assert.deepEqual(hordeSteps(agent, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple" }]]);
   assert.deepEqual(hordeSteps(agent, "day").map((step) => step.action), ["block"]);
@@ -1170,8 +1179,14 @@ test("dash horde step plans cover transitions for merged, agent and account rows
   assert.deepEqual(hordeSteps(both, "off").map((step) => [step.action, step.args]), [
     ["agent.off", { agent: "maple" }], ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
   ]);
-  assert.deepEqual(hordeSteps(both, "quota").map((step) => step.action), ["block", "unblock", "agent.on"]);
-  assert.deepEqual(hordeSteps(both, "on").map((step) => step.action), ["agent.on", "unblock", "unblock"]);
+  assert.deepEqual(hordeSteps(both, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["unblock", { name: "maple" }],
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(both, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+    ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
+  ]);
 });
 
 test("dash horde undo restores only changed flags and blocks, and skips expired blocks", () => {
@@ -1239,7 +1254,7 @@ test("dash horde page keeps controls keyed, reports transitions, undoes, and ren
   const toastStart = DASH_HTML.indexOf("function toast(text){"), toastEnd = DASH_HTML.indexOf("\nasync function action", toastStart);
   const toastScript = DASH_HTML.slice(toastStart, toastEnd);
   const hordeScript = DASH_HTML.slice(DASH_HTML.indexOf("function hordeRows(snapshot)"), DASH_HTML.indexOf("function renderCi(s)"));
-  const runtime = runInNewContext("let toastTimer=null;\n" + htmlEl + "\n" + toastScript + "\n" + hordeScript + "\n({draw:renderHorde,change:(key,choice)=>hordeChange(key,choice,hordeNodes.get(key)),node:key=>hordeNodes.get(key),setShow:value=>showHordeCli=value})", {
+  const runtime = runInNewContext("let toastTimer=null;\n" + htmlEl + "\n" + toastScript + "\n" + hordeScript + "\nupdate=(current,key)=>renderHorde(current,key);\n({draw:renderHorde,change:(key,choice)=>hordeChange(key,choice,hordeNodes.get(key)),node:key=>hordeNodes.get(key),setShow:value=>showHordeCli=value})", {
     document, actionToken: "token", showHordeCli: false, quotaLevel, quotaMetric, pctOf: (v: string) => Number.parseInt(v, 10),
     window: { matchMedia: () => ({ matches: false }) },
     qbar: () => new Node("meter"), flash: () => {}, setTimeout: (fn: () => void) => { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout: (id: number) => { timers.delete(id); },
@@ -1257,7 +1272,14 @@ test("dash horde page keeps controls keyed, reports transitions, undoes, and ren
   snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", note: "<b>login expired</b>" }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
   runtime.draw(snapshot);
   const select = runtime.node("m:maple").select, options = [...select.children];
-  assert.equal(runtime.node("c:maple:amber").select.attributes.get("aria-label"), "Control amber");
+  const multiAccount = { ...snapshot, roster: [
+    { name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" },
+    { name: "amber", agent: "maple", account: "amber", state: "enabled", command: "orq agent off maple amber" },
+    { name: "jade", agent: "maple", account: "jade", state: "enabled", command: "orq agent off maple jade" },
+  ] };
+  runtime.draw(multiAccount);
+  assert.equal(runtime.node("c:maple:amber").select.attributes.get("aria-label"), "Control maple amber");
+  runtime.draw(snapshot);
   assert.match(tbody.children[0].cells[0].textContent, /maple/);
   assert.match(tbody.children[0].cells[3].textContent, /<b>login expired<\/b>/);
   assert.equal(tbody.children[0].cells[1].textContent.includes("login expired"), false);
@@ -1298,7 +1320,8 @@ test("dash horde page keeps controls keyed, reports transitions, undoes, and ren
   assert.equal(toastNode.onmouseenter, null, "a plain toast clears the prior toast handlers");
   const beforeRefusal = actions.length;
   snapshot = { ...snapshot, blocks: {} };
-  focused = undoButton;
+  focused = select;
+  select.value = "blocked";
   await undoButton.listeners.get("click")?.();
   assert.equal(actions.length, beforeRefusal);
   assert.match(toastNode.textContent, /changed meanwhile/i);

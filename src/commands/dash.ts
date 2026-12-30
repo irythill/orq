@@ -682,7 +682,7 @@ function makeHordeNode(row) {
   let select;
   if (row.kind !== 'orphan') {
     select = el('select');
-    select.setAttribute('aria-label', 'Control ' + row.name);
+    select.setAttribute('aria-label', 'Control ' + (row.kind === 'account' ? row.entries[0].agent + ' ' : '') + row.name);
     select.addEventListener('change', () => hordeChange(row.key, select.value, hordeNodes.get(row.key)));
     select.addEventListener('blur', () => {
       const current = hordeNodes.get(row.key);
@@ -810,7 +810,7 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
   }}
 
 function update(s,forceHordeKey){
-  if(lastSnapshot&&Date.parse(s.at)<Date.parse(lastSnapshot.at))return;
+  if(lastSnapshot){const age=Date.parse(lastSnapshot.at)-Date.parse(s.at);if(age>0&&age<60000)return}
   lastSnapshot=s;
   renderQueue(s);renderAgents(s);renderHorde(s,forceHordeKey);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
