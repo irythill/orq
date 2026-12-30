@@ -1246,10 +1246,7 @@ test("dash issues page: cached cards keep an open answer and focus across refres
   const sliceBEnd = DASH_HTML.indexOf("function update(s,forceHordeKey){");
   assert.ok(sliceCStart >= 0 && sliceCEnd > sliceCStart && sliceAStart > sliceCEnd && boxStart > sliceAStart && sliceBStart > boxStart && sliceBEnd > sliceBStart);
   // pctOf/headline/frontReasons/issueTriage/compareAction are NOT passed in as hand-picked function objects: the
-  // slice below runs the actual text embedded in the page (via its own `${...}` interpolations), the same way a
-  // real load does. A sandbox fed pre-built substitutes would hide a self-containment bug like the REASON_RANK
-  // one this round's review found (the embedded copy threw ReferenceError in the browser while a test that
-  // supplied its own, already-correct `issueTriage` never could have noticed).
+  // slice below runs the text embedded in the page, so an outer name one of them uses fails here as in a browser.
   const script = `${elDef}\n${DASH_HTML.slice(sliceCStart, sliceCEnd)}\n${DASH_HTML.slice(sliceAStart, sliceAEnd)}\n${DASH_HTML.slice(sliceBStart, sliceBEnd)}\n` +
     "({apply:applyIssues,drawHeadline:()=>renderHeadline(),entry:(ws,id)=>cardEntry(ws,id),groups:()=>groupEls,setSnapshot:s=>{lastSnapshot=s}})";
   const runtime = runInNewContext(script, {
@@ -1359,8 +1356,26 @@ test("dash issues page: cached cards keep an open answer and focus across refres
   const moreBtnAfter = document.querySelector("#issues .issues-more")!.children[0];
   assert.equal(moreBtnAfter, moreBtnBefore, "the Show-more button is the same node across renders");
   assert.match(moreBtnAfter.textContent, /Show 50 more/);
+  focused = byFocusKey(document.querySelector("#issues .cards")!, "verify:front-0");
+  assert.ok(focused);
+  runtime.apply({ issues: many.map((issue, i) => i ? issue : { ...issue, age: 999_999 }), retentionHours: 24 });
+  assert.equal(focused, moreBtnAfter, "a focused card pushed past the first ten hands its focus to Show more");
+
+  const undecided = { id: "atlas-q", name: "atlas-q", workspace: "/repo/alpha", age: 1, plan: { pendingDecisions: ["one", "two", "three", "four", "five"] }, fronts: [] };
+  runtime.apply({ issues: [undecided], retentionHours: 24 });
+  const decisions = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.equal(decisions?.textContent, "2 more");
+  decisions.parentNode!.open = true;
+  decisions.parentNode!.listeners.get("toggle")?.();
+  focused = decisions;
+  runtime.apply({ issues: [{ ...undecided, owner: "jade" }], retentionHours: 24 });
+  const rebuilt = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.notEqual(rebuilt, decisions);
+  assert.equal(focused, rebuilt, "the decisions summary keeps focus over a rebuild");
+  assert.equal(rebuilt!.parentNode!.open, true, "and stays open");
   runtime.apply({ issues: [], retentionHours: 24 });
   assert.equal(moreBtnAfter.hidden, true, "the button hides itself (rather than being removed) once there is nothing to expand");
+  assert.equal(focused, document.getElementById("issues"), "a vanished issue leaves the focus on the section");
 
   // The headline's pending-decision count only tallies `action` issues — a stale issue's own pending decisions
   // (visible only once its collapsed group is opened) must not inflate the number shown up front.
@@ -1379,9 +1394,8 @@ test("dash complete inline script parses", () => {
 });
 
 test("dash complete inline script executes end to end and draws an issue card", async () => {
-  // Parsing the script (above) only catches a syntax error. A self-containment bug like the REASON_RANK one this
-  // round's review found is a runtime ReferenceError inside a function the page never calls until a real poll
-  // completes — only actually running the whole script, against one board and one issues payload, surfaces that.
+  // A name missing from the page only throws once a poll has data to draw, so run the whole script with one board
+  // and one issues payload.
   class Node {
     children: Node[] = []; dataset: Record<string, string> = {}; style: Record<string, string> = {};
     className = ""; id = ""; title = ""; tabIndex = -1;

@@ -936,7 +936,7 @@ const issueKey=(ws,id)=>JSON.stringify([ws,id]);
 function cardEntry(ws,id){
   const key=issueKey(ws,id);
   let entry=issueCache.get(key);
-  if(!entry){entry={card:el('div','issue-card'),ui:{moreFrontsOpen:false},answers:new Map(),sig:null,ageNode:null};issueCache.set(key,entry)}
+  if(!entry){entry={card:el('div','issue-card'),ui:{moreFrontsOpen:false,moreDecisionsOpen:false},focusables:new Map(),answers:new Map(),sig:null,ageNode:null};issueCache.set(key,entry)}
   return entry;
 }
 function issueBusy(issue,board){return Boolean(board)&&(board.agents||[]).some(a=>a.state==='running'&&a.workspace===issue.workspace&&a.issue===issue.id)}
@@ -970,7 +970,7 @@ function frontAnswer(entry,issue,f){
  *  builder can restore focus to it by key after a rebuild — one mechanism for every control, not just the answer
  *  and "more fronts" disclosures. */
 function frontRow(issue,f,entry,register){
-  const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||f.worktree.split(/[\\/]/).pop()||'Front'),el('span','issue-meta',f.head?f.head.slice(0,10):''));
+  const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||shortWorkspace(f.worktree)),el('span','issue-meta',f.head?f.head.slice(0,10):''));
   if(f.level)title.append(el('span','level-'+f.level,'Rounds '+(f.rounds??0)+'/'+(f.max??'?')));
   if(f.verify)title.append(el('span',f.verify.result==='pass'?'pill':'pill unreviewed','Verify · '+f.verify.result+(f.verify.at?' · '+new Date(f.verify.at).toLocaleString():'')));
   if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
@@ -1023,8 +1023,10 @@ function renderIssueCardInto(entry,issue,busy,group,keep){
     for(const text of decisions.slice(0,3))list.append(el('div','',text));
     card.append(list);
     if(decisions.length>3){
-      const d=el('details','ended');
-      d.append(el('summary','muted',(decisions.length-3)+' more'));
+      const d=el('details','ended'),summary=el('summary','muted',(decisions.length-3)+' more');
+      d.open=entry.ui.moreDecisionsOpen;
+      d.addEventListener('toggle',()=>{entry.ui.moreDecisionsOpen=d.open});
+      register('decisions',summary);d.append(summary);
       for(const text of decisions.slice(3))d.append(el('div','',text));
       card.append(d);
     }
@@ -1048,6 +1050,7 @@ function renderIssueCardInto(entry,issue,busy,group,keep){
   }
   const frontKeys=new Set(fronts.map(f=>f.worktree));
   for(const key of [...entry.answers.keys()])if(!frontKeys.has(key))entry.answers.delete(key);
+  entry.focusables=focusables;
   if(focusKey)focusables.get(focusKey)?.focus();
 }
 
@@ -1137,11 +1140,21 @@ function renderIssuesSection(){
   g.stale.details.hidden=!groups.stale.length;
   for(const name of ['active','ended','stale'])if(g[name].details.open)populateGroup(name);
 
-  if(focusedKey&&!document.contains(activeElement)){
-    const landed=items.find(it=>issueKey(it.issue.workspace,it.issue.id)===focusedKey);
-    const destination=landed&&landed.group!=='hidden'&&landed.group!=='action'?g[landed.group]:undefined;
-    if(destination&&!destination.details.open)destination.summary.focus();
-  }
+  if(focusedKey)restoreIssueFocus(focusedKey,activeElement?.dataset?.focusKey,groups,g);
+}
+/** Moving or removing a focused card drops the focus: put it back on the same control, else on what now stands for
+ *  the card (its closed group, the "Show N more" button), else on the section. */
+function restoreIssueFocus(cardKey,controlKey,groups,groupNodes){
+  const entry=issueCache.get(cardKey);
+  const shown=Boolean(entry)&&document.contains(entry.card);
+  if(shown&&entry.card.contains(document.activeElement))return;
+  const inGroup=name=>groups[name].some(it=>issueKey(it.issue.workspace,it.issue.id)===cardKey);
+  const closed=['active','ended','stale'].find(name=>inGroup(name)&&!groupNodes[name].details.open);
+  const control=entry&&entry.focusables.get(controlKey);
+  if(closed)groupNodes[closed].summary.focus();
+  else if(control&&shown)control.focus();
+  else if(inGroup('action')&&!moreButton.hidden)moreButton.focus();
+  else document.getElementById('issues').focus();
 }
 function applyIssues(payload){lastIssues=payload;issuesLoaded=true;renderIssuesSection();renderHeadline()}
 function applyInbox(payload){inboxLoaded=true;inboxFailures=(payload.events||[]).filter(e=>e.loud).length;renderInbox(payload);renderHeadline()}
