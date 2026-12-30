@@ -10,7 +10,7 @@ import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { runInNewContext } from "node:vm";
+import { Script, runInNewContext } from "node:vm";
 import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
@@ -32,7 +32,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, DASH_HTML, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -523,8 +523,9 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 });
 
 test("dash serves read-only routes with a loopback Host guard", async (t) => {
+  let boardCalls = 0;
   const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [{ agent: "codex", display: "Builder" }], scoreboard: [{ role: "impl", agent: "a", display: "Builder", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
-  const server = createDashServer({ getBoard: async () => board, getStats: async () => board.scoreboard });
+  const server = createDashServer({ getBoard: async () => { boardCalls++; return board; }, getStats: async () => board.scoreboard });
   try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
   const address = server.address(); assert.ok(address && typeof address !== "string");
@@ -558,6 +559,8 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.deepEqual([json.scoreboard[0].agent, json.scoreboard[0].display], ["a", "Builder"]);
     assert.equal(json.scoreboard[0].role, "impl");
     assert.equal(json.marker, "api_key=[redacted]");
+    assert.equal((await fetch(`${base}/api/board`)).status, 200);
+    assert.equal(boardCalls, 2, "board requests fetch independent snapshots rather than sharing a cached result");
     assert.equal((await fetch(`${base}/api/stats`)).status, 200);
     assert.equal((await fetch(`${base}/missing`)).status, 404);
     assert.equal((await fetch(base, { method: "POST" })).status, 405);
@@ -895,6 +898,21 @@ test("dash actions switch agents, block accounts and release another conductor's
     const block = JSON.parse(readFileSync(blocks, "utf8"))["builder-account"];
     assert.ok(block.until > Date.now() / 1000);
     assert.equal(block.reason, "maintenance");
+    const until = Math.ceil((Date.now() / 1000 + 180) / 60) * 60 + 1;
+    await succeeds({ action: "block", name: "builder-account", until, reason: "restored block" });
+    const restored = JSON.parse(readFileSync(blocks, "utf8"))["builder-account"];
+    assert.equal(restored.until, Math.ceil(until / 60) * 60);
+    assert.equal(restored.reason, "restored block");
+    for (const invalid of [Date.now() / 1000 - 60, Date.now() / 1000 + 366 * 86400, null, "soon"]) {
+      const rejected = await post({ action: "block", name: "builder-account", until: invalid });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.parse(rejected.body).output, /--until/);
+    }
+    for (const extra of [{ days: 1 }, { quota: true }]) {
+      const rejected = await post({ action: "block", name: "builder-account", until: Date.now() / 1000 + 180, ...extra });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.parse(rejected.body).output, /cannot be combined/);
+    }
     await succeeds({ action: "unblock", name: "builder-account" });
     assert.deepEqual(JSON.parse(readFileSync(blocks, "utf8")), {});
 
@@ -1079,6 +1097,249 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
   assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash complete inline script parses", () => {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
+  assert.ok(script);
+  assert.doesNotThrow(() => new Script(script));
+});
+
+test("dash update ignores a board snapshot delivered after a newer snapshot", () => {
+  const start = DASH_HTML.indexOf("function update(s,forceHordeKey){");
+  const assignment = DASH_HTML.indexOf("  lastSnapshot=s;", start);
+  assert.ok(start >= 0 && assignment > start);
+  const guard = DASH_HTML.slice(start, assignment) + "  lastSnapshot=s; return s; }";
+  const latest = { at: "2026-12-30T10:00:02.000Z" };
+  const runtime = runInNewContext("let lastSnapshot=latest;\n" + guard + "\n({update,current:()=>lastSnapshot})", { latest, Date }) as { update: (value: { at: string }) => unknown; current: () => unknown };
+  const older = { at: "2026-12-30T10:00:01.000Z" };
+  runtime.update(older);
+  assert.equal(runtime.current(), latest);
+  const clockStep = { at: "2026-12-30T09:59:01.999Z" };
+  runtime.update(clockStep);
+  assert.equal(runtime.current(), clockStep);
+});
+
+test("dash horde rows model merged, agent, account, orphan, shared, off and blocked entries", () => {
+  const cfg = { agents: { maple: { enabled: false, quota: ["amber", "jade"], accounts: { amber: { enabled: false }, jade: {} } }, birch: {}, cedar: { quota: "cedar-login" }, elm: { quota: "amber" } } };
+  const raw = roster(cfg, { birch: { until: 300, reason: "maintenance" }, amber: { until: 500, reason: "quota" } });
+  const lines = [
+    { name: "maple/fast", five: "72%", week: "20%" }, { name: "amber", five: "30%", week: "40%" },
+    { name: "cedar-login", five: "?", week: "-", note: "login expired: renew" }, { name: "ghost/group", five: "90%", week: "81%" },
+  ];
+  const rows = hordeRows({ roster: raw, quota: { lines }, blocks: { birch: { until: 300, reason: "maintenance" }, amber: { until: 500, reason: "quota" } } });
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  assert.equal(byKey.get("m:birch")?.state, "blocked");
+  assert.deepEqual(byKey.get("m:cedar")?.line?.name, "cedar-login");
+  assert.equal(byKey.get("m:cedar")?.state, "on");
+  assert.equal(byKey.get("a:maple")?.line, undefined);
+  assert.deepEqual(byKey.get("a:maple")?.subs.map((line) => line.name), ["maple/fast"]);
+  assert.deepEqual(byKey.get("c:maple:amber")?.line?.name, "amber");
+  assert.equal(byKey.get("c:maple:amber")?.state, "off");
+  assert.deepEqual(byKey.get("c:maple:amber")?.blocks.map((block) => block.name), ["amber"]);
+  assert.deepEqual(byKey.get("c:maple:amber")?.sharedWith, ["elm"]);
+  assert.equal(byKey.get("c:maple:jade")?.state, "on");
+  assert.equal(byKey.get("c:maple:jade")?.parent, "off");
+  assert.equal(byKey.get("o:ghost/group")?.kind, "orphan");
+  assert.equal(byKey.get("o:ghost/group")?.line?.name, "ghost/group");
+  const groupOnly = hordeRows({ roster: roster({ agents: { x: {} } }, {}), quota: { lines: [{ name: "x/group", five: "1%", week: "2%" }] } })[0];
+  assert.equal(groupOnly.line, undefined);
+  assert.deepEqual(groupOnly.subs.map((line) => line.name), ["x/group"]);
+});
+
+test("dash horde step plans cover transitions for merged, agent and account rows", () => {
+  const merged = hordeRows({ roster: roster({ agents: { maple: { quota: "amber" } } }, {}), quota: { lines: [] } })[0];
+  const agent = hordeRows({ roster: roster({ agents: { maple: { quota: ["amber", "jade"] } } }, {}), quota: { lines: [] } })[0];
+  const account = hordeRows({ roster: roster({ agents: { maple: { quota: ["amber", "jade"] } } }, {}), quota: { lines: [] } })[1];
+  assert.deepEqual(hordeSteps(merged, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(merged, "on").map((step) => step.action), []);
+  assert.deepEqual(hordeSteps(merged, "day").map((step) => [step.action, step.args]), [["block", { name: "amber", days: 1 }]]);
+  assert.deepEqual(hordeSteps(merged, "quota").map((step) => [step.action, step.args]), [["block", { name: "amber", quota: true }]]);
+  const mergedOff = { ...merged, entries: merged.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }]]);
+  assert.deepEqual(hordeSteps(mergedOff, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(agent, "on"), []);
+  assert.deepEqual(hordeSteps(agent, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(agent, "day").map((step) => step.action), ["block"]);
+  assert.deepEqual(hordeSteps(agent, "quota").map((step) => [step.action, step.args]), [["block", { name: "maple", quota: true }]]);
+  const agentOff = { ...agent, entries: agent.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(agentOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(account, "on"), []);
+  assert.deepEqual(hordeSteps(account, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple", account: "amber" }]]);
+  assert.deepEqual(hordeSteps(account, "day").map((step) => [step.action, step.args]), [["block", { name: "amber", days: 1 }]]);
+  assert.deepEqual(hordeSteps(account, "quota").map((step) => step.action), ["block"]);
+  const accountOff = { ...account, entries: account.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(accountOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple", account: "amber" }]]);
+  const both = { ...merged, entries: merged.entries.map((entry) => ({ ...entry, off: true })), blocks: [{ name: "amber", until: 400, reason: "old" }, { name: "maple", until: 500 }], state: "off" as const };
+  assert.deepEqual(hordeSteps(both, "off").map((step) => [step.action, step.args]), [
+    ["agent.off", { agent: "maple" }], ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
+  ]);
+  assert.deepEqual(hordeSteps(both, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["unblock", { name: "maple" }],
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(both, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+    ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
+  ]);
+});
+
+test("dash horde undo restores only changed flags and blocks, and skips expired blocks", () => {
+  const base = hordeRows({ roster: roster({ agents: { maple: { quota: "amber" } } }, {}), quota: { lines: [] },
+    blocks: { maple: { until: 5000, reason: "saved" } } })[0];
+  const changed = { ...base, entries: base.entries.map((entry) => ({ ...entry, off: true })), blocks: [], state: "off" as const };
+  assert.deepEqual(hordeUndo(base, changed, 1000).map((step) => step.action), ["block", "agent.on", "agent.on"]);
+  const blockedNow = { ...base, blocks: [], state: "on" as const };
+  assert.deepEqual(hordeUndo(base, blockedNow, 1000).map((step) => [step.action, step.args]), [["block", { name: "maple", until: 5000, reason: "saved" }]]);
+  assert.equal(hordeSame(base, { ...changed, entries: base.entries, blocks: base.blocks }), true);
+  const expired = { ...base, blocks: [{ name: "maple", until: 999, reason: "old" }] };
+  assert.deepEqual(hordeUndo(expired, { ...expired, blocks: [] }, 1000), []);
+  assert.equal(hordeSame(base, changed), false);
+});
+
+test("dash block until validation rounds up and rejects invalid or out of range values", () => {
+  const now = Date.UTC(2026, 0, 1);
+  const rounded = new Date(Math.ceil((now / 1000 + 61) / 60) * 60_000), pad = (n: number) => String(n).padStart(2, "0");
+  assert.equal(dashUntilArg(now / 1000 + 61, now).value, `${rounded.getFullYear()}-${pad(rounded.getMonth() + 1)}-${pad(rounded.getDate())}T${pad(rounded.getHours())}:${pad(rounded.getMinutes())}`);
+  assert.match(dashUntilArg(Number.NaN, now).error ?? "", /finite epoch seconds/);
+  assert.match(dashUntilArg("later", now).error ?? "", /finite epoch seconds/);
+  assert.match(dashUntilArg(now / 1000 - 1, now).error ?? "", /future/);
+  assert.match(dashUntilArg(now / 1000 + 366 * 86400, now).error ?? "", /one year/);
+});
+
+test("dash horde page keeps controls keyed, reports transitions, undoes, and renders data as text", async () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    className = ""; id = ""; title = ""; disabled = false; hidden = false; value = ""; parentNode?: Node;
+    onmouseenter: unknown = null; onmouseleave: unknown = null; onfocusin: unknown = null; onfocusout: unknown = null;
+    listeners = new Map<string, (...args: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get cells() { return this.children; } get options() { return this.children; }
+    get firstChild() { return this.children[0]; }
+    get textContent() { return this._text + this.children.map((child) => child.textContent).join(""); }
+    set textContent(value: string) { this.replaceChildren(); this._text = String(value); }
+    get selectedIndex() { return this.children.findIndex((child) => child.value === this.value); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const child of this.children) child.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((child) => child !== this); this.parentNode = undefined; }
+    addEventListener(name: string, listener: (...args: unknown[]) => unknown) { this.listeners.set(name, listener); }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+    querySelector(selector: string): Node | undefined { return this.querySelectorAll(selector)[0]; }
+    querySelectorAll(selector: string): Node[] { const found: Node[] = []; for (const child of this.children) { if (selector.startsWith(".") && child.className.split(" ").includes(selector.slice(1))) found.push(child); found.push(...child.querySelectorAll(selector)); } return found; }
+    matches() { return false; }
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((child) => child.contains(node)); }
+    focus() { focused = this; }
+    after(node: Node) { this.parentNode?.append(node); }
+  }
+  let focused: Node | undefined, snapshot: Record<string, unknown>, failAt = 0, ignoreAction = false, timerId = 0;
+  const copied: string[] = [], timers = new Map<number, () => void>();
+  const tbody = new Node("tbody"), toastNode = new Node("div"), actions: { action: string; args: Record<string, unknown> }[] = [];
+  const document = { body: { dataset: { actions: "enabled" } }, get activeElement() { return focused; }, createElement: (tag: string) => new Node(tag), createTextNode: (value: string) => { const n = new Node("text"); n.textContent = value; return n; },
+    querySelector: (selector: string) => selector === "#horde tbody" ? tbody : undefined, getElementById: () => toastNode };
+  const htmlEl = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(htmlEl);
+  const toastStart = DASH_HTML.indexOf("function toast(text){"), toastEnd = DASH_HTML.indexOf("\nasync function action", toastStart);
+  const toastScript = DASH_HTML.slice(toastStart, toastEnd);
+  const hordeScript = DASH_HTML.slice(DASH_HTML.indexOf("function hordeRows(snapshot)"), DASH_HTML.indexOf("function renderCi(s)"));
+  const runtime = runInNewContext("let toastTimer=null;\n" + htmlEl + "\n" + toastScript + "\n" + hordeScript + "\nupdate=(current,key)=>renderHorde(current,key);\n({draw:renderHorde,change:(key,choice)=>hordeChange(key,choice,hordeNodes.get(key)),node:key=>hordeNodes.get(key),setShow:value=>showHordeCli=value})", {
+    document, actionToken: "token", showHordeCli: false, quotaLevel, quotaMetric, pctOf: (v: string) => Number.parseInt(v, 10),
+    window: { matchMedia: () => ({ matches: false }) },
+    qbar: () => new Node("meter"), flash: () => {}, setTimeout: (fn: () => void) => { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout: (id: number) => { timers.delete(id); },
+    fetch: async () => ({ ok: true, json: async () => snapshot }), update: () => {}, Date, navigator: { clipboard: { writeText: async (value: string) => { copied.push(value); } } },
+    action: async (action: string, args: Record<string, unknown>) => {
+      actions.push({ action, args }); if (failAt === actions.length) return { ok: false, output: "step failed" };
+      if (!ignoreAction) {
+        if (action === "block") snapshot = { ...snapshot, blocks: { ...(snapshot.blocks as object), [String(args.name)]: { until: args.until === undefined ? Math.floor(Date.now() / 1000) + 500 : Math.ceil(Number(args.until) / 60) * 60, reason: String(args.reason ?? "new") } } };
+        else if (action === "unblock") { const blocks = { ...(snapshot.blocks as Record<string, unknown>) }; delete blocks[String(args.name)]; snapshot = { ...snapshot, blocks }; }
+        else if (action === "agent.on" || action === "agent.off") snapshot = { ...snapshot, roster: (snapshot.roster as { agent: string; account?: string; state: string }[]).map((entry) => entry.agent === args.agent && (entry.account ?? undefined) === args.account ? { ...entry, state: action === "agent.on" ? "enabled" : "disabled" } : entry) };
+      }
+      return { ok: true, output: "workspace config overrides" };
+    },
+  }) as { draw: (s: unknown, force?: string) => void; change: (key: string, choice: string) => Promise<void>; node: (key: string) => { tr: Node; select: Node; commands: Map<string, Node> }; setShow: (value: boolean) => void };
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", note: "<b>login expired</b>" }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
+  const multiAccount = { ...snapshot, roster: [
+    { name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" },
+    { name: "amber", agent: "maple", account: "amber", state: "enabled", command: "orq agent off maple amber" },
+    { name: "jade", agent: "maple", account: "jade", state: "enabled", command: "orq agent off maple jade" },
+  ] };
+  runtime.draw(multiAccount);
+  assert.equal(runtime.node("c:maple:amber").select.attributes.get("aria-label"), "Control maple amber");
+  runtime.draw(snapshot);
+  const select = runtime.node("m:maple").select, options = [...select.children];
+  assert.match(tbody.children[0].cells[0].textContent, /maple/);
+  assert.match(tbody.children[0].cells[3].textContent, /<b>login expired<\/b>/);
+  assert.equal(tbody.children[0].cells[1].textContent.includes("login expired"), false);
+  const focusedRow = tbody.children[0];
+  focused = select;
+  snapshot = { ...snapshot, quota: { lines: [...(snapshot.quota as { lines: unknown[] }).lines, { name: "maple/fast", five: "5%", week: "6%" }] } };
+  runtime.draw(snapshot);
+  assert.equal(tbody.children[0], focusedRow, "adding a quota sub-line leaves the already ordered parent row attached");
+  assert.equal(focused, select);
+  snapshot = { ...snapshot, quota: { lines: (snapshot.quota as { lines: unknown[] }).lines.slice(0, 1) } };
+  runtime.draw(snapshot);
+  runtime.setShow(true);runtime.draw(snapshot);
+  assert.deepEqual([...runtime.node("m:maple").commands.values()].map((button)=>button.textContent),["orq agent off maple","orq agent on maple amber"]);
+  await runtime.node("m:maple").commands.get("maple:")?.listeners.get("click")?.();
+  assert.deepEqual(copied,["orq agent off maple"]);
+  focused = select; select.value = "day";
+  snapshot = { ...snapshot, roster: (snapshot.roster as { name: string; agent: string; account?: string; state: string; command: string }[]).map((entry) => ({ ...entry, state: "disabled" })) };
+  runtime.draw(snapshot);
+  assert.equal(runtime.node("m:maple").select, select);
+  assert.equal(select.value, "day"); assert.deepEqual(select.children, options);
+  focused = undefined;
+  select.listeners.get("blur")?.();
+  assert.equal(select.value, "off", "blur refreshes options from the latest row");
+  runtime.draw(snapshot, "m:maple"); assert.equal(select.value, "off");
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent off maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", reset5h: Math.floor(Date.now() / 1000) + 3600 }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
+  runtime.draw(snapshot);
+  await runtime.change("m:maple", "quota");
+  assert.deepEqual(actions.map((item) => item.action), ["block", "agent.on"]);
+  assert.match(toastNode.textContent, /Updated/);
+  const undoButton = toastNode.children.find((child) => child.tag === "button");
+  assert.ok(undoButton);
+  focused = undoButton;
+  await undoButton.listeners.get("click")?.();
+  assert.deepEqual(actions.map((item) => item.action), ["block", "agent.on", "block", "agent.off"]);
+  assert.equal(focused, select, "replacing the focused Undo button returns focus to its row select");
+  assert.match(toastNode.textContent, /Undo complete/);
+  assert.equal(timers.size, 1, "a plain toast replaces the Undo toast timer");
+  assert.equal(toastNode.onmouseenter, null, "a plain toast clears the prior toast handlers");
+  const beforeRefusal = actions.length;
+  snapshot = { ...snapshot, blocks: {} };
+  focused = select;
+  select.value = "blocked";
+  await undoButton.listeners.get("click")?.();
+  assert.equal(actions.length, beforeRefusal);
+  assert.match(toastNode.textContent, /changed meanwhile/i);
+  assert.equal(focused, select);
+  assert.equal(select.value, "off", "a refused Undo refreshes the focused select from the current row");
+
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "disabled", command: "orq agent on maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [] }, blocks: { maple: { until: Math.floor(Date.now() / 1000) + 300 }, amber: { until: Math.floor(Date.now() / 1000) + 300 } } };
+  runtime.draw(snapshot);failAt=actions.length+2;
+  await runtime.change("m:maple", "on");
+  assert.match(toastNode.textContent, /step failed.*real state: off/i);
+  failAt=0;ignoreAction=true;
+  snapshot={roster:[{name:"maple",agent:"maple",state:"enabled",command:"off"}],quota:{lines:[]},blocks:{}};
+  runtime.draw(snapshot);
+  await runtime.change("m:maple", "off");
+  assert.match(toastNode.textContent, /did not take effect.*workspace config overrides/i);
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }], quota: { lines: [{ name: "stray/group", five: "5%", week: "6%" }] }, blocks: {} };
+  runtime.draw(snapshot);
+  assert.equal(runtime.node("o:stray/group").tr.cells[3].textContent, "no agent uses it");
+  assert.equal(runtime.node("o:stray/group").tr.cells[3].className, "muted");
 });
 
 test("dash: only live agents get cards, recent ended ones are listed, old ones dropped", () => {
@@ -10043,8 +10304,6 @@ test("enabled: roster states and commands, TOML edit refuses what would not pars
   const cfg = { agents: { b: { enabled: false }, a: { quota: ["p", "q"], accounts: { q: { enabled: false } } } } };
   assert.deepEqual(roster(cfg, { p: { until: 100, reason: "quota" }, b: { until: 100 } }).map((e) => [e.name, e.state, e.command]), [
     ["a", "enabled", "orq agent off a"], ["p", "blocked", "orq block -r p"], ["q", "disabled", "orq agent on a q"], ["b", "disabled", "orq agent on b"]]);
-  assert.equal(rosterStatus({ state: "blocked", until: 5, reason: "quota" }, (t) => `T${t}`), "blocked until T5 · quota");
-  assert.equal(rosterStatus({ state: "disabled" }, String), "off");
   assert.equal(setEnabledToml("[agents.a]\nrun = \"x\"\n", "agents.a", false), "[agents.a]\nrun = \"x\"\nenabled = false\n");
   assert.throws(() => setEnabledToml("agents = { a = { run = \"x\" } }\n", "agents.a", false), /by hand/);
 });

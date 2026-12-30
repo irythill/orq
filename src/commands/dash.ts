@@ -6,6 +6,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync, type ChildProcess } from "../spawn.js";
 import type { Snapshot } from "./board.js";
+import type { Quota } from "./board.js";
+import type { RosterEntry } from "../enabled.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { FORMATS } from "../agents.js";
 import { stateDir } from "../paths.js";
@@ -86,12 +88,114 @@ export function scoreCols(role: string): { rounds: boolean; approved: boolean } 
   return { rounds: role === "fix" || role === "review", approved: role === "impl" };
 }
 
-/** One availability row's status text ("off", "blocked until 12/20 10:00 · quota", "on"). Also embedded in the page
- *  via `${rosterStatus}` — keep it self-contained. */
-export function rosterStatus(e: { state: string; until?: number; reason?: string }, fmt: (secs: number) => string): string {
-  if (e.state === "disabled") return "off";
-  if (e.state === "blocked") return "blocked" + (e.until ? " until " + fmt(e.until) : "") + (e.reason ? " · " + e.reason : "");
-  return "on";
+export interface HordeEntry { agent: string; account?: string; off: boolean }
+export interface HordeBlock { name: string; until: number; reason?: string }
+export interface HordeRow {
+  key: string;
+  name: string;
+  kind: "merged" | "agent" | "account" | "orphan";
+  entries: HordeEntry[];
+  names: string[];
+  blocks: HordeBlock[];
+  blockName: string;
+  sharedWith: string[];
+  state: "on" | "off" | "blocked";
+  parent?: "off" | "blocked";
+  line?: Quota;
+  subs: Quota[];
+}
+export interface HordeStep { action: string; args: Record<string, unknown> }
+export interface HordeSnapshot { roster?: RosterEntry[]; quota?: { lines: Quota[] }; blocks?: Record<string, { until: number; reason?: string }> }
+
+/** Builds one control row per pick target and keeps every matching or orphaned quota line visible. */
+export function hordeRows(snapshot: HordeSnapshot): HordeRow[] {
+  const roster = snapshot.roster ?? [], lines = snapshot.quota?.lines ?? [], blocks = snapshot.blocks ?? {};
+  const grouped = new Map<string, RosterEntry[]>();
+  for (const entry of roster) grouped.set(entry.agent, [...(grouped.get(entry.agent) ?? []), entry]);
+  const rows: HordeRow[] = [], claimed = new Set<Quota>();
+  const make = (key: string, name: string, kind: HordeRow["kind"], entries: HordeEntry[], names: string[], blockName: string,
+    parent?: HordeRow["parent"]): HordeRow => {
+    const own = lines.filter((line) => names.includes(line.name.split("/")[0]));
+    own.forEach((line) => claimed.add(line));
+    const line = own.find((item) => item.name === blockName);
+    const rowBlocks = [...new Set(names)].filter((n) => blocks[n]).map((n) => ({ name: n, ...blocks[n] }));
+    const state = entries.some((entry) => entry.off) ? "off" : rowBlocks.length ? "blocked" : "on";
+    const peers = new Set(roster.filter((entry) => entry.name === blockName && !entries.some((ownEntry) => ownEntry.agent === entry.agent)).map((entry) => entry.agent));
+    return { key, name, kind, entries, names: [...new Set(names)], blocks: rowBlocks, blockName, sharedWith: [...peers], state, ...(parent ? { parent } : {}), line, subs: own.filter((item) => item !== line) };
+  };
+  for (const [agent, entries] of grouped) {
+    const root = entries.find((entry) => !entry.account), accounts = entries.filter((entry) => !!entry.account);
+    if (accounts.length <= 1) {
+      const account = accounts[0], controls = [root, account].filter((entry): entry is RosterEntry => !!entry);
+      const names = controls.map((entry) => entry.name);
+      rows.push(make("m:" + agent, account && account.name !== agent ? agent + " / " + account.name : agent, "merged",
+        controls.map((entry) => ({ agent: entry.agent, ...(entry.account ? { account: entry.account } : {}), off: entry.state === "disabled" })),
+        names, account?.name ?? agent));
+      continue;
+    }
+    const parentState = root?.state === "disabled" ? "off" : root?.state === "blocked" ? "blocked" : undefined;
+    rows.push(make("a:" + agent, agent, "agent", [{ agent, off: root?.state === "disabled" }], [agent], agent));
+    for (const account of accounts) rows.push(make("c:" + agent + ":" + account.name, account.name, "account",
+      [{ agent, account: account.account, off: account.state === "disabled" }], [account.name], account.name, parentState));
+  }
+  for (const line of lines) if (!claimed.has(line)) rows.push({ key: "o:" + line.name, name: line.name, kind: "orphan", entries: [], names: [], blocks: [], blockName: "", sharedWith: [], state: "on", line, subs: [] });
+  return rows;
+}
+
+/** Plans a row transition using only its own entry flags and blocks. */
+export function hordeSteps(row: HordeRow, to: "on" | "off" | "quota" | "day"): HordeStep[] {
+  const steps: HordeStep[] = [];
+  const run = (action: string, args: Record<string, unknown>) => steps.push({ action, args });
+  if (to === "on") {
+    for (const entry of row.entries) if (entry.off) run("agent.on", { agent: entry.agent, ...(entry.account ? { account: entry.account } : {}) });
+    for (const block of row.blocks) run("unblock", { name: block.name });
+  } else if (to === "off") {
+    const targets = row.kind === "account" ? row.entries : row.entries.filter((entry) => !entry.account);
+    for (const entry of targets) run("agent.off", { agent: entry.agent, ...(entry.account ? { account: entry.account } : {}) });
+    for (const block of row.blocks) run("unblock", { name: block.name });
+  } else {
+    run("block", { name: row.blockName, ...(to === "day" ? { days: 1 } : { quota: true }) });
+    for (const block of row.blocks) if (block.name !== row.blockName) run("unblock", { name: block.name });
+    for (const entry of row.entries) if (entry.off) run("agent.on", { agent: entry.agent, ...(entry.account ? { account: entry.account } : {}) });
+  }
+  return steps;
+}
+
+/** Restores just the changed flags and blocks; old expired blocks are deliberately omitted. */
+export function hordeUndo(before: HordeRow, now: HordeRow, nowSecs: number): HordeStep[] {
+  const steps: HordeStep[] = [], key = (entry: HordeEntry) => entry.agent + "\0" + (entry.account ?? "");
+  const oldEntries = new Map(before.entries.map((entry) => [key(entry), entry])), currentEntries = new Map(now.entries.map((entry) => [key(entry), entry]));
+  const oldBlocks = new Map(before.blocks.map((block) => [block.name, block])), currentBlocks = new Map(now.blocks.map((block) => [block.name, block]));
+  for (const [name, old] of oldBlocks) {
+    if (old.until <= nowSecs) continue;
+    const current = currentBlocks.get(name);
+    if (!current || current.until !== old.until || current.reason !== old.reason)
+      steps.push({ action: "block", args: { name, until: old.until, ...(old.reason === undefined ? {} : { reason: old.reason }) } });
+  }
+  for (const [name] of currentBlocks) if (!oldBlocks.has(name) || oldBlocks.get(name)!.until <= nowSecs)
+    steps.push({ action: "unblock", args: { name } });
+  for (const [id, old] of oldEntries) {
+    const current = currentEntries.get(id);
+    if (current && old.off !== current.off) steps.push({ action: old.off ? "agent.off" : "agent.on", args: { agent: old.agent, ...(old.account ? { account: old.account } : {}) } });
+  }
+  return steps;
+}
+
+/** Compares the exact off flags and block contents represented by two horde rows. */
+export function hordeSame(a: HordeRow, b: HordeRow): boolean {
+  const flags = (row: HordeRow) => row.entries.map((entry) => [entry.agent, entry.account ?? "", entry.off]).sort((x, y) => String(x[0]) .localeCompare(String(y[0])) || String(x[1]).localeCompare(String(y[1])));
+  const blockState = (row: HordeRow) => row.blocks.map((block) => [block.name, block.until, block.reason ?? ""]).sort((x, y) => String(x[0]).localeCompare(String(y[0])));
+  return JSON.stringify(flags(a)) === JSON.stringify(flags(b)) && JSON.stringify(blockState(a)) === JSON.stringify(blockState(b));
+}
+
+/** Validates and formats the dashboard's minute precision restore timestamp. */
+export function dashUntilArg(value: unknown, nowMs = Date.now()): { value?: string; error?: string } {
+  if (typeof value !== "number" || !Number.isFinite(value)) return { error: "Invalid --until timestamp; expected finite epoch seconds" };
+  const rounded = Math.ceil(value / 60) * 60, nowSecs = nowMs / 1000;
+  if (!Number.isFinite(rounded) || rounded <= nowSecs || rounded > nowSecs + 365 * 86400)
+    return { error: "Invalid --until timestamp; it must be in the future and no more than one year ahead" };
+  const date = new Date(rounded * 1000), pad = (n: number) => String(n).padStart(2, "0");
+  return { value: `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}` };
 }
 
 const CSS = `
@@ -133,9 +237,6 @@ h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;
 .chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
 main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .wide{grid-column:1/-1}
-.avail{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:3px 0}
-.avail-acct b{padding-left:16px;font-weight:400}
-.avail-cmd{cursor:copy;font-size:12px;color:var(--mut)}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
 .group+.group{margin-top:16px}
@@ -162,20 +263,16 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 #queue.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
 #queue.compact h2{display:inline;margin:0;font-size:12px}
 #queue.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
-.quota-row{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
-.quota-row:first-child{border-top:0}
-.qname{display:block}
-.qbars{display:grid;gap:3px;min-width:0}
+.horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:fixed}.horde-table th{position:static}.horde-table td:first-child{font-weight:600;overflow-wrap:anywhere}.horde-table select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:0}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-account td:first-child{padding-left:16px}.horde-commands{display:flex;gap:4px;flex-wrap:wrap}.horde-cmd{font-size:11px;color:var(--ink2);background:var(--panel2);border:1px solid var(--line);cursor:copy;overflow-wrap:anywhere}.horde-shared{font-size:11px;color:var(--warn)}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
 .qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
 .qfill.lv-ok{--c:var(--ok)}.qfill.lv-warn{--c:var(--warn)}.qfill.lv-over{--c:var(--err)}.qfill.lv-unknown{--c:var(--line2)}
-.qmeta{font-size:11px;color:var(--mut);white-space:nowrap;text-align:right}
 table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
 th,td{text-align:left;border-top:1px solid var(--line);padding:7px 6px;vertical-align:middle}
 th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
-th:nth-child(1),td:nth-child(1){width:9%}th:nth-child(2),td:nth-child(2){width:14%}th:nth-child(3),td:nth-child(3){width:19%}
-th:nth-child(4),td:nth-child(4){width:8%}th:nth-child(5),td:nth-child(5){width:9%}th:nth-child(6),td:nth-child(6){width:8%}
-th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:14%}
+#scoreboard th:nth-child(1),#scoreboard td:nth-child(1){width:9%}#scoreboard th:nth-child(2),#scoreboard td:nth-child(2){width:14%}#scoreboard th:nth-child(3),#scoreboard td:nth-child(3){width:19%}
+#scoreboard th:nth-child(4),#scoreboard td:nth-child(4){width:8%}#scoreboard th:nth-child(5),#scoreboard td:nth-child(5){width:9%}#scoreboard th:nth-child(6),#scoreboard td:nth-child(6){width:8%}
+#scoreboard th:nth-child(7),#scoreboard td:nth-child(7){width:19%}#scoreboard th:nth-child(8),#scoreboard td:nth-child(8){width:14%}
 .apprcell{display:flex;align-items:center;gap:6px;min-width:0}
 .apprbar{width:64px;height:8px;background:var(--panel2);border:1px solid var(--line);flex:none}
 .apprfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
@@ -183,7 +280,7 @@ th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:
 .issue-card{padding:10px 0;border-top:1px solid var(--line)}.issue-card:first-child{border-top:0}.issue-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.issue-meta,.front-meta{font-size:12px;color:var(--mut)}
 .front-row{margin:8px 0 0 12px;padding:8px;background:var(--panel2);border-left:3px solid var(--line2);min-width:0}.front-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.front-details{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px}.level-ok{color:var(--ok)}.level-warn{color:var(--warn)}.level-stop{color:var(--err)}.issue-answer{margin-top:8px}.issue-answer summary{cursor:pointer;color:var(--accent-bright)}.issue-answer pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:var(--panel);padding:8px;font:12px/1.5 ui-monospace,monospace}
 .flash{animation:pulse .9s ease-out}
-.action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}.avail-actions{display:flex;gap:4px;flex-wrap:wrap}
+.action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}
 #tail-panel{position:fixed;z-index:6;left:16px;right:16px;bottom:16px;max-width:900px;margin:auto;background:var(--panel);color:var(--ink);border:2px solid var(--line2);box-shadow:0 8px 32px var(--shadow);padding:12px}
 #tail-panel[hidden]{display:none}#tail-head{display:flex;justify-content:space-between;align-items:center;gap:8px}#tail-notice{color:var(--mut);font-size:12px;margin:5px 0}#tail-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(55vh,520px);overflow:auto;margin:0;background:var(--panel2);padding:9px;font:12px/1.5 ui-monospace,monospace}
 #toast{position:fixed;right:16px;bottom:16px;z-index:5;max-width:min(520px,90vw);background:var(--panel);border:2px solid var(--line2);padding:10px 14px;white-space:pre-wrap;display:none;box-shadow:0 4px 18px var(--shadow)}
@@ -191,6 +288,7 @@ dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
+@media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
 @media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}.chip{min-width:72px;padding:6px 9px}}
 `;
 
@@ -212,9 +310,8 @@ export const DASH_HTML = `<!doctype html>
 <section id="queue" class="wide pixel-box"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
 <section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
 <section id="inbox" class="wide pixel-box"><div class="frame"><h2>Inbox</h2><div class="cards"></div></div></section>
-<section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
+<section id="horde" class="wide pixel-box"><div class="frame"><div class="horde-head"><h2>The horde</h2><label><input id="horde-cli-toggle" type="checkbox"> Show CLI commands</label></div><table class="horde-table"><thead><tr><th>Name</th><th>5h</th><th>Week</th><th>State</th><th>Control</th></tr></thead><tbody></tbody></table></div></section>
 <section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
-<section id="availability" class="wide pixel-box"><div class="frame"><h2>Availability · orq pick</h2><div class="cards"></div></div></section>
 <section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
 <section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
 <section id="tools" class="wide pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
@@ -230,13 +327,12 @@ ${shortWorkspace}
 ${quotaMetric}
 ${liveSecs}
 ${scoreCols}
-${rosterStatus}
-let endedOpen=false,online=true,lastSnapshot=null;
+let endedOpen=false,online=true,lastSnapshot=null,toastTimer=null;
 let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
-function toast(text){const n=document.getElementById('toast');n.textContent=text;n.style.display='block';clearTimeout(toast.timer);toast.timer=setTimeout(()=>n.style.display='none',4500)}
-async function action(name,args={}){if(!actionToken){toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!data.command||!r.ok)toast(data.output||data.error||'Done');if(r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{toast('Action failed · dashboard offline');return null}}
+function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
+async function action(name,args={},quiet=false){if(!actionToken){if(!quiet)toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!quiet&&(!data.command||!r.ok))toast(data.output||data.error||'Done');if(!quiet&&r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{if(!quiet)toast('Action failed · dashboard offline');return {ok:false,output:'Action failed · dashboard offline'}}}
 async function workAction(name,args,label){
   const preview=await action(name,{...args,preview:true});
   if(!preview?.ok||!preview.command){toast(preview?.error||'Could not preview action');return}
@@ -271,7 +367,7 @@ function actionButton(label,name,args,confirmation){
   return b;
 }
 const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
-const prevState=new Map(), prevLevel=new Map();
+const prevState=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
 function setText(id,value){const node=document.getElementById(id);if(!node)return;const v=String(value);if(node.dataset.v!==undefined&&node.dataset.v!==v)flash(node.parentElement||node);node.dataset.v=v;node.textContent=v}
 function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
@@ -404,30 +500,267 @@ function renderInbox({events,total}){
 
 function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
-function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
-  for(const q of lines){
-    const row=el('div','quota-row'),label=q.name+(q.off?' (off)':''),name=el('span','qname trunc',label,label),bars=el('div','qbars');
-    const fiveLv=quotaLevel(String(q.five)),weekLv=quotaLevel(String(q.week));
-    bars.append(qbar(pctOf(q.five),fiveLv),qbar(pctOf(q.week),weekLv));
-    const resetAt=q.reset5h??q.resetWeek,resetTxt=resetAt?new Date(resetAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
-    const meta=el('div','qmeta',quotaMetric('5h',String(q.five))+' · '+quotaMetric('week',String(q.week))+(resetTxt?' · resets '+resetTxt:''));
-    row.append(name,bars,meta);
-    const worst=fiveLv==='over'||weekLv==='over'?'over':fiveLv==='warn'||weekLv==='warn'?'warn':fiveLv;
-    if(prevLevel.get(q.name)!==undefined&&prevLevel.get(q.name)!==worst)flash(row);
-    prevLevel.set(q.name,worst);
-    c.append(row);
+${hordeRows}
+${hordeSteps}
+${hordeUndo}
+${hordeSame}
+const hordeBusy=new Set(),hordeNodes=new Map(),hordeSubNodes=new Map();
+let showHordeCli=false;
+function hordeReset(q, kind) {
+  const seconds = kind === '5h' ? q.reset5h : q.resetWeek;
+  if (!seconds) return '';
+  return new Date(seconds * 1000).toLocaleString([], {
+    weekday: kind === 'week' ? 'short' : undefined,
+    month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit'
+  });
+}
+function hordeMeter(cell, quota, kind) {
+  if (!quota) { delete cell.dataset.level; cell.textContent = 'no quota data'; return; }
+  const value = String(kind === '5h' ? quota.five : quota.week);
+  const level = quotaLevel(value), previous = cell.dataset.level;
+  if (previous && previous !== level) flash(cell);
+  cell.dataset.level = level;
+  cell.replaceChildren(qbar(pctOf(value), level));
+  const reset = hordeReset(quota, kind);
+  const narrow = window.matchMedia && window.matchMedia('(max-width:620px)').matches;
+  const reading = narrow ? quotaMetric(kind, value) : quotaMetric('', value).trim();
+  cell.append(el('div', 'horde-meta', reading + (reset ? ' · resets ' + reset : '')));
+}
+function hordeStateText(row) {
+  if (row.kind === 'orphan') return 'no agent uses it';
+  let label = row.state;
+  if (row.state === 'blocked') {
+    const block = row.blocks.reduce((latest, item) => !latest || item.until > latest.until ? item : latest, undefined);
+    label = 'blocked' + (block ? ' until ' + new Date(block.until * 1000).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '') +
+      (block && block.reason ? ' · ' + block.reason : '');
   }
-  if(!lines.length)c.append(el('div','muted','No quota data'))}
-
-function renderAvailability(s){const c=box('availability');c.replaceChildren();const list=s.roster||[];
-  const when=t=>new Date(t*1000).toLocaleString([],{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-  for(const e of list){const r=el('div','row avail'+(e.account?' avail-acct':'')),cmd=el('code','avail-cmd',e.command,'Click to copy');
-    cmd.onclick=()=>{navigator.clipboard?.writeText(e.command).then(()=>flash(cmd),()=>{})};
-    const actions=el('span','avail-actions');const target=e.account?{agent:e.agent,account:e.account}:{agent:e.agent};
-    if(e.state==='disabled')actions.append(actionButton('On','agent.on',target));else actions.append(actionButton('Off','agent.off',target));
-    if(e.state==='blocked')actions.append(actionButton('Unblock','unblock',{name:e.name}));else{actions.append(actionButton('Block 1 day','block',{name:e.name,days:1}));actions.append(actionButton('Until quota reset','block',{name:e.name,quota:true}))}
-    r.append(el('b','trunc',e.account?e.account:e.agent),el('span',e.state==='disabled'?'text-err':e.state==='blocked'?'level-warn':'level-ok',rosterStatus(e,when)),cmd,actions);c.append(r)}
-  if(!list.length)c.append(el('div','muted','No agents configured'))}
+  if (row.parent) label += ' · agent ' + row.parent;
+  return label;
+}
+function hordeToast(text, undo, rowKey) {
+  const box = document.getElementById('toast');
+  const oldUndoKey = document.activeElement?.dataset?.hordeUndoKey;
+  clearTimeout(toastTimer);
+  box.onmouseenter = box.onmouseleave = box.onfocusin = box.onfocusout = null;
+  box.replaceChildren(el('span', '', text));
+  box.style.display = 'block';
+  if (undo) {
+    const button = el('button', 'action', 'Undo');
+    button.type = 'button';
+    button.dataset.hordeUndoKey = rowKey;
+    button.addEventListener('click', undo);
+    box.append(document.createTextNode(' '), button);
+  }
+  let left = 10000, started = Date.now(), held = false;
+  const stop = () => {
+    if (held) return;
+    held = true;
+    left -= Date.now() - started;
+    clearTimeout(toastTimer);
+  };
+  const resume = () => {
+    if (box.matches(':hover') || box.contains(document.activeElement)) return;
+    held = false;
+    started = Date.now();
+    toastTimer = setTimeout(() => {
+      if (!box.matches(':hover') && !box.contains(document.activeElement)) box.style.display = 'none';
+    }, left);
+  };
+  box.onmouseenter = stop;
+  box.onmouseleave = resume;
+  box.onfocusin = stop;
+  box.onfocusout = resume;
+  toastTimer = setTimeout(() => {
+    if (!box.matches(':hover') && !box.contains(document.activeElement)) box.style.display = 'none';
+  }, left);
+  if (oldUndoKey) hordeNodes.get(oldUndoKey)?.select?.focus();
+}
+function rowFor(snapshot, key) { return hordeRows(snapshot).find(row => row.key === key); }
+function desiredState(row, choice) {
+  if (choice === 'on') return row.entries.every(entry => !entry.off) && row.blocks.length === 0;
+  if (choice === 'off') return row.entries.length > 0 &&
+    (row.kind === 'merged' ? row.entries[0].off : row.entries.every(entry => entry.off)) && row.blocks.length === 0;
+  return row.blocks.some(block => block.name === row.blockName) && row.entries.every(entry => !entry.off);
+}
+function statusDetail(row) { return row ? row.state + (row.parent ? ' · agent ' + row.parent : '') : 'row missing'; }
+async function freshHordeBoard() {
+  const response = await fetch('/api/board', { cache: 'no-store', headers: { 'Cache-Control': 'no-cache' } });
+  if (!response.ok) throw Error('Board refresh failed');
+  return response.json();
+}
+async function runHordeSteps(steps) {
+  const output = [];
+  for (const step of steps) {
+    const result = await action(step.action, step.args, true);
+    if (result && result.output) output.push(result.output);
+    if (!result || !result.ok) return { failure: result && (result.output || result.error) || 'Action failed', output: output.join('\\n') };
+  }
+  return { output: output.join('\\n') };
+}
+async function hordeChange(key, choice, node) {
+  if (hordeBusy.has(key)) return;
+  const before = node.row;
+  hordeBusy.add(key);
+  try {
+    const outcome = await runHordeSteps(hordeSteps(before, choice));
+    let snapshot;
+    try {
+      snapshot = await freshHordeBoard();
+      update(snapshot, key);
+    } catch (error) { toast('Action ran, but board refresh failed: ' + error.message); return; }
+    const after = rowFor(snapshot, key);
+    if (outcome.failure) { toast('Failed: ' + outcome.failure + ' · real state: ' + statusDetail(after)); return; }
+    if (!after || !desiredState(after, choice)) {
+      toast('Change did not take effect · real state: ' + statusDetail(after) + (outcome.output ? ' · ' + outcome.output : ''));
+      return;
+    }
+    const peers = after.sharedWith.length ? ' · also affects ' + after.sharedWith.join(', ') : '';
+    hordeToast('Updated · ' + statusDetail(after) + peers, () => hordeUndoClick(key, before, after), key);
+  } finally { hordeBusy.delete(key); }
+}
+async function hordeUndoClick(key, before, after) {
+  if (hordeBusy.has(key)) return;
+  hordeBusy.add(key);
+  try {
+    const currentSnapshot = await freshHordeBoard(), current = rowFor(currentSnapshot, key);
+    if (!current || !hordeSame(after, current)) {
+      update(currentSnapshot, key);
+      toast('Changed meanwhile, nothing undone');
+      return;
+    }
+    const nowSecs = Math.floor(Date.now() / 1000), steps = hordeUndo(before, current, nowSecs);
+    const outcome = await runHordeSteps(steps), snapshot = await freshHordeBoard();
+    update(snapshot, key);
+    const restored = rowFor(snapshot, key);
+    const expected = { ...before, blocks: before.blocks.filter(block => block.until > nowSecs).map(block =>
+      steps.some(step => step.action === 'block' && step.args.name === block.name) ? { ...block, until: Math.ceil(block.until / 60) * 60 } : block) };
+    if (outcome.failure) { toast('Undo failed: ' + outcome.failure + ' · real state: ' + statusDetail(restored)); return; }
+    if (!restored || !hordeSame(expected, restored)) {
+      toast('Undo did not take effect · real state: ' + statusDetail(restored) + (outcome.output ? ' · ' + outcome.output : ''));
+      return;
+    }
+    toast('Undo complete · ' + statusDetail(restored));
+  } catch (error) { toast('Undo failed: ' + (error.message || 'dashboard offline')); }
+  finally { hordeBusy.delete(key); }
+}
+function hordeOptions(select, row) {
+  const options = [];
+  if (row.state === 'blocked') {
+    const block = row.blocks.reduce((latest, item) => !latest || item.until > latest.until ? item : latest, undefined);
+    options.push(['blocked', 'Blocked until ' + new Date(block.until * 1000).toLocaleString([], { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }), true]);
+  }
+  const hasReset = Boolean((row.line && (row.line.reset5h || row.line.resetWeek)) || row.subs.some(q => q.reset5h || q.resetWeek));
+  options.push(['on', 'On', false], ['quota', 'Off until quota reset', !hasReset], ['day', 'Off for 1 day', false], ['off', 'Off', false]);
+  const value = row.state === 'blocked' ? 'blocked' : row.state === 'off' ? 'off' : 'on';
+  if (select.dataset.options === JSON.stringify(options) && select.value === value) return;
+  select.replaceChildren();
+  for (const [key, label, disabled] of options) {
+    const option = el('option', '', label);
+    option.value = key;
+    option.disabled = disabled;
+    select.append(option);
+  }
+  select.value = value;
+  select.dataset.options = JSON.stringify(options);
+}
+function commandButton(entry, key, node) {
+  let button = node.commands.get(key);
+  if (!button) {
+    button = el('button', 'horde-cmd');
+    button.type = 'button';
+    button.addEventListener('click', () => navigator.clipboard?.writeText(button.dataset.command).then(() => flash(button), () => {}));
+    node.commands.set(key, button);
+  }
+  button.textContent = entry.command;
+  button.dataset.command = entry.command;
+  button.setAttribute('aria-label', 'Copy command: ' + entry.command);
+  return button;
+}
+function makeHordeNode(row) {
+  const tr = el('tr'), cells = Array.from({ length: 5 }, () => el('td'));
+  if (row.kind === 'account') tr.className = 'horde-account';
+  let select;
+  if (row.kind !== 'orphan') {
+    select = el('select');
+    select.setAttribute('aria-label', 'Control ' + (row.kind === 'account' ? row.entries[0].agent + ' ' : '') + row.name);
+    select.addEventListener('change', () => hordeChange(row.key, select.value, hordeNodes.get(row.key)));
+    select.addEventListener('blur', () => {
+      const current = hordeNodes.get(row.key);
+      if (current) hordeOptions(current.select, current.row);
+    });
+    cells[4].append(select);
+  }
+  const name = el('span', 'horde-name'), commandBox = el('div', 'horde-commands');
+  cells[0].append(name, commandBox);
+  tr.append(...cells);
+  return { tr, cells, select, row, name, commandBox, commands: new Map(), subNodes: new Map() };
+}
+function renderHorde(snapshot, forceKey) {
+  const body = document.querySelector('#horde tbody'), rows = hordeRows(snapshot), desired = [];
+  for (const row of rows) {
+    let node = hordeNodes.get(row.key);
+    if (!node) { node = makeHordeNode(row); hordeNodes.set(row.key, node); }
+    node.row = row;
+    node.tr.className = row.kind === 'account' ? 'horde-account' : '';
+    node.name.textContent = row.name + (row.line && row.line.off ? ' (off)' : '');
+    hordeMeter(node.cells[1], row.line, '5h');
+    hordeMeter(node.cells[2], row.line, 'week');
+    node.cells[3].textContent = hordeStateText(row);
+    node.cells[3].className = row.kind === 'orphan' ? 'muted' : row.state === 'on' ? 'level-ok' : row.state === 'blocked' ? 'level-warn' : 'text-err';
+    if (row.line && row.line.note) node.cells[3].append(el('div', 'muted', row.line.note));
+    if (row.sharedWith.length) node.cells[3].append(el('div', 'horde-shared', 'Block also affects ' + row.sharedWith.join(', ')));
+    if (node.select) {
+      node.select.disabled = !actionToken;
+      node.select.title = node.select.disabled ?
+        (document.body.dataset.actions !== 'enabled' ? 'Actions are disabled by --read-only' : 'Open the token URL printed by this orq dash run to enable actions') : '';
+      if (document.activeElement !== node.select || forceKey === row.key) hordeOptions(node.select, row);
+    }
+    const commandKeys = new Set(), seenCommands = new Set();
+    if (showHordeCli) {
+      for (const entry of row.entries) {
+        const source = (snapshot.roster || []).find(item => item.agent === entry.agent && (item.account || undefined) === entry.account);
+        if (!source) continue;
+        if (seenCommands.has(source.command)) continue;
+        seenCommands.add(source.command);
+        const identity = entry.agent + ':' + (entry.account || '');
+        commandKeys.add(identity);
+        const command = commandButton(source, identity, node);
+        if (command.parentNode !== node.commandBox) node.commandBox.append(command);
+      }
+    } else node.commandBox.hidden = true;
+    if (showHordeCli) node.commandBox.hidden = false;
+    for (const [identity, button] of node.commands) if (!commandKeys.has(identity)) { button.remove(); node.commands.delete(identity); }
+    desired.push(node.tr);
+    for (const sub of row.subs) {
+      const subKey = row.key + '|' + sub.name;
+      let subNode = hordeSubNodes.get(subKey);
+      if (!subNode) {
+        subNode = el('tr', 'horde-sub');
+        subNode.dataset.subKey = subKey;
+        for (let i = 0; i < 5; i++) subNode.append(el('td'));
+        hordeSubNodes.set(subKey, subNode);
+      }
+      subNode.cells[0].textContent = sub.name + (sub.off ? ' (off)' : '');
+      hordeMeter(subNode.cells[1], sub, '5h');
+      hordeMeter(subNode.cells[2], sub, 'week');
+      subNode.cells[3].textContent = sub.note || '';
+      subNode.cells[3].className = sub.note ? 'muted' : '';
+      subNode.cells[4].textContent = '';
+      desired.push(subNode);
+    }
+  }
+  for (const [key, node] of hordeNodes) if (!rows.some(row => row.key === key)) { node.tr.remove(); hordeNodes.delete(key); }
+  const desiredSubKeys = new Set(rows.flatMap(row => row.subs.map(sub => row.key + '|' + sub.name)));
+  for (const [key, node] of hordeSubNodes) if (!desiredSubKeys.has(key)) { node.remove(); hordeSubNodes.delete(key); }
+  for (let index = 0; index < desired.length; index++) {
+    const node = desired[index], current = body.children[index] ?? null;
+    if (current !== node) body.insertBefore(node, current);
+  }
+  if (!(snapshot.roster || []).length) {
+    let empty = document.getElementById('horde-empty');
+    if (!empty) { empty = el('div', 'muted', 'No agents configured'); empty.id = 'horde-empty'; body.parentNode.after(empty); }
+  } else document.getElementById('horde-empty')?.remove();
+}
 
 function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
   for(const e of entries){const r=el('div','row'),state=String(e.state||'unknown');
@@ -476,9 +809,10 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
     if(issue.ended){const d=el('details','ended');d.append(el('summary','muted','Ended issue'));d.append(card);c.append(d)}else c.append(card)
   }}
 
-function update(s){
+function update(s,forceHordeKey){
+  if(lastSnapshot){const age=Date.parse(lastSnapshot.at)-Date.parse(s.at);if(age>0&&age<60000)return}
   lastSnapshot=s;
-  renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);renderAvailability(s);drawStats(s.scoreboard||[]);
+  renderQueue(s);renderAgents(s);renderHorde(s,forceHordeKey);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
   const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;
@@ -508,7 +842,7 @@ async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-sto
 async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)renderInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();pollInbox();
-document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
+const cliToggle=document.getElementById('horde-cli-toggle');try{showHordeCli=localStorage.getItem('orq-horde-cli')==='true';cliToggle.checked=showHordeCli}catch{}cliToggle.addEventListener('change',()=>{showHordeCli=cliToggle.checked;try{localStorage.setItem('orq-horde-cli',String(showHordeCli))}catch{}if(lastSnapshot)renderHorde(lastSnapshot)});document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
 document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 
@@ -895,16 +1229,21 @@ async function performAction(action: DashAction, options: DashServerOptions): Pr
     return { ok: result.code === 0, output: result.output };
   }
   if (action.action === "block" || action.action === "unblock") {
-    if (action.action === "unblock" ? !only("name") : !only("name", "days", "quota", "reason")) return { ok: false, output: "Unexpected block action argument" };
+    if (action.action === "unblock" ? !only("name") : !only("name", "days", "quota", "reason", "until")) return { ok: false, output: "Unexpected block action argument" };
     if (typeof action.name !== "string" || !roster.some((e) => e.name === action.name)) return { ok: false, output: "Unknown agent or account" };
     if (action.action === "unblock") {
       const result = runCli(["block", "-r", action.name]);
       return { ok: result.code === 0, output: result.output };
     }
     const args = ["block", action.name];
-    if (action.quota === true && action.days === undefined) args.push("--quota");
+    if (action.until !== undefined) {
+      if (action.days !== undefined || action.quota !== undefined) return { ok: false, output: "--until cannot be combined with --days or --quota" };
+      const until = dashUntilArg(action.until);
+      if (until.error) return { ok: false, output: until.error };
+      args.push("--until", until.value!);
+    } else if (action.quota === true && action.days === undefined) args.push("--quota");
     else if (action.days === 1 && action.quota !== true) args.push("--days", "1");
-    else return { ok: false, output: "Choose a one day block or quota reset" };
+    else return { ok: false, output: "Choose one block expiry: one day, quota reset, or a valid --until timestamp" };
     if (action.reason !== undefined) {
       if (typeof action.reason !== "string" || action.reason.length > 500) return { ok: false, output: "Invalid reason" };
       args.push("--reason", action.reason);
@@ -1078,6 +1417,7 @@ export function createDashHandler(options: DashServerOptions) {
     try {
       let data: unknown;
       if (path === "/api/board") {
+        // Board data is fetched for every request; keep the post-action refresh independent of any older poll.
         const board = await options.getBoard();
         conductorNames = new Map((board.conductors ?? []).map((conductor) => [conductor.id, conductor.name]));
         data = board;

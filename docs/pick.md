@@ -40,7 +40,7 @@ orq pick fix --same .orquestra/<ID>/impl-<repo>.pick   # a fix round: the implem
 ```
 `orq block` accepts configured agent and quota/account names. A block always expires; `orq agent off` writes
 `enabled = false` under `[agents.<x>]` (or `[agents.<x>.accounts.<n>]`) in your personal config and lasts until
-`orq agent on`. `orq dash` lists every agent and account as on, off or blocked, with the command that flips it. If `orq stats` cannot find `.orquestra/` in the chosen
+`orq agent on`. The dash's **The horde** table combines quota windows with agent/account availability and a control for each pickable row. If `orq stats` cannot find `.orquestra/` in the chosen
 workspace, it exits with a hint listing recent workspaces that have runs; pass one with `-w`.
 
 ## Optional task-level suggestion

@@ -238,6 +238,12 @@ into their agent's unless one is at 70% or more. `--once` prints it once (collec
 collected), `--json` for scripts. Without `-w`, the board also scans workspaces of running agents for conductors; the
 header lists every scanned workspace, and the scoreboard uses the first one. Explicit `-w` limits the scan to those workspaces.
 
+The dashboard's **The horde** table has one row per agent and account: used 5h and weekly quota with each reset, whether
+`orq pick` can use it, and one control (On, Off until quota reset, Off for 1 day, Off). The change runs the matching `orq agent`
+and `orq block` commands, and its message offers **Undo**. A block applies to a name, so a row whose name another agent also uses
+says which one. Per-group quota lines sit under their agent, and a line no agent uses stays visible without a control.
+**Show CLI commands** adds the commands to copy; the browser remembers the setting.
+
 The dashboard's **Issues** section lists each `.orquestra/<issue>/` plan and its fronts, including rounds, verify and
 review results, unreviewed state, worktree path and any locally cached PR. Open an answer row to load its `.out.md`
 file on demand. Ended issues collapse and age out according to `ui.board_retention_hours`.
