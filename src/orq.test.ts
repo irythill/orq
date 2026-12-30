@@ -1436,9 +1436,10 @@ test("dash camp resolves working, idle, off and exhausted quota states and stabl
   assert.equal(campRestoreText(new Date(2027, 0, 5, 19).getTime() / 1000, fixedNow).text, "Tue 19:00");
   assert.equal(campRestoreText(new Date(2027, 0, 6, 19).getTime() / 1000, fixedNow).text, "6 Jan");
   assert.match(campRestoreText(new Date(2026, 11, 30, 19).getTime() / 1000, fixedNow).title, /30 Dec 2026/);
+  assert.match(DASH_HTML, /@media\(prefers-reduced-motion:reduce\)\{\.orc-up,\.orc-down,\.fire-a,\.fire-b\{animation:none!important\}\}/);
   assert.doesNotMatch(DASH_HTML, /#mascot\s*\{\s*display\s*:\s*none/);
-  assert.match(DASH_HTML, /matchMedia\('\(max-width:899px\)'\)/);
-  assert.doesNotMatch(DASH_HTML, /@media\(max-width:899px\).*camp/);
+  assert.match(DASH_HTML, /matchMedia\('\(max-width:1023px\)'\)/);
+  assert.doesNotMatch(DASH_HTML, /@media\(max-width:1023px\).*camp/);
 });
 
 test("dash complete inline script executes end to end and draws an issue card", async () => {
