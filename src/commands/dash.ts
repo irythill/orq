@@ -88,6 +88,112 @@ export function scoreCols(role: string): { rounds: boolean; approved: boolean } 
   return { rounds: role === "fix" || role === "review", approved: role === "impl" };
 }
 
+/** Percentage read from a quota reading string ("82%"), or undefined when there is no reading. Also embedded in
+ *  the page via `${pctOf}` — keep it self-contained. */
+export function pctOf(value: string): number | undefined {
+  const n = /^(\d+)%?$/.exec(value)?.[1];
+  return n === undefined ? undefined : Number(n);
+}
+
+export interface HeadlinePart { text: string; level: "ok" | "warn" | "err"; target?: string }
+export interface HeadlineInput {
+  liveAgents: number;
+  issuesLoaded: boolean; actionIssues: number; pendingDecisions: number;
+  ciRed: number;
+  inboxLoaded: boolean; inboxFailures: number;
+  quota: Quota[];
+}
+
+/** Builds the dashboard's one-sentence headline: what is running, then what needs action, then the tightest quota.
+ *  Zero-count parts are left out (agents excepted); issues/inbox parts are left out entirely until that data has
+ *  loaded at least once. Also embedded in the page via `${headline}` — keep it self-contained. */
+export function headline(x: HeadlineInput): HeadlinePart[] {
+  const parts: HeadlinePart[] = [];
+  parts.push(x.liveAgents > 0
+    ? { text: `${x.liveAgents} agent${x.liveAgents === 1 ? "" : "s"} running`, level: "ok", target: "#agents" }
+    : { text: "No agents running", level: "ok", target: "#agents" });
+  const action: HeadlinePart[] = [];
+  if (x.issuesLoaded && x.actionIssues > 0)
+    action.push({ text: `${x.actionIssues} issue${x.actionIssues === 1 ? "" : "s"} need${x.actionIssues === 1 ? "s" : ""} action`, level: "warn", target: "#issues" });
+  if (x.issuesLoaded && x.pendingDecisions > 0)
+    action.push({ text: `${x.pendingDecisions} pending decision${x.pendingDecisions === 1 ? "" : "s"}`, level: "warn", target: "#issues" });
+  if (x.ciRed > 0) action.push({ text: `CI red on ${x.ciRed}`, level: "err", target: "#ci" });
+  if (x.inboxLoaded && x.inboxFailures > 0)
+    action.push({ text: `${x.inboxFailures} failure${x.inboxFailures === 1 ? "" : "s"} in the inbox`, level: "err", target: "#inbox" });
+  if (action.length) parts.push(...action);
+  else if (x.issuesLoaded && x.inboxLoaded) parts.push({ text: "nothing needs action", level: "ok" });
+  let tightest: { pct: number; name: string; window: "5h" | "week"; reset?: number } | undefined;
+  for (const q of x.quota) {
+    if (q.off) continue;
+    for (const w of [{ window: "5h" as const, value: q.five, reset: q.reset5h }, { window: "week" as const, value: q.week, reset: q.resetWeek }]) {
+      const pct = pctOf(w.value);
+      if (pct === undefined) continue;
+      if (!tightest || pct > tightest.pct) tightest = { pct, name: q.name, window: w.window, reset: w.reset };
+    }
+  }
+  if (tightest) {
+    const lv = quotaLevel(String(tightest.pct));
+    const level = lv === "over" ? "err" : lv === "warn" ? "warn" : "ok";
+    const resetText = tightest.reset ? `, resets ${new Date(tightest.reset * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "";
+    parts.push({ text: `tightest quota: ${tightest.name} ${tightest.window} ${tightest.pct}%${resetText}`, level, target: "#horde" });
+  }
+  return parts;
+}
+
+export type TriageReason = "ci-failed" | "verify-failed" | "changes-requested" | "pending-decisions" | "unreviewed";
+const REASON_RANK: TriageReason[] = ["ci-failed", "verify-failed", "changes-requested", "pending-decisions", "unreviewed"];
+type TriageFront = { ciState?: string; verify?: { result: string }; review?: { verdict: string }; unreviewed: boolean };
+type TriageIssue = { ended?: boolean; age?: number; fronts?: TriageFront[]; plan?: { pendingDecisions?: unknown[] } };
+
+/** Reasons a single front needs attention. While `busy` (an agent is already on it), only red CI still counts —
+ *  failed verify, changes requested and unreviewed are not reasons, since an agent is already handling them. Also
+ *  embedded in the page via `${frontReasons}` — keep it self-contained. */
+export function frontReasons(front: TriageFront, busy: boolean): TriageReason[] {
+  const reasons: TriageReason[] = [];
+  if (front.ciState === "failed") reasons.push("ci-failed");
+  if (!busy) {
+    const changesRequested = front.review?.verdict === "changes" && front.unreviewed;
+    if (front.verify?.result === "fail") reasons.push("verify-failed");
+    if (changesRequested) reasons.push("changes-requested");
+    else if (front.unreviewed) reasons.push("unreviewed");
+  }
+  return reasons;
+}
+
+export interface Triage { group: "action" | "active" | "ended" | "stale" | "hidden"; reasons: TriageReason[] }
+
+/** Groups one issue for the dashboard's Issues section. `busy` is a running agent of the same workspace and issue
+ *  in the latest board snapshot; `keepMs` is the dashboard's ended-run retention. Pending decisions and red CI are
+ *  reasons regardless of `busy`. Also embedded in the page via `${issueTriage}` — keep it self-contained. */
+export function issueTriage(issue: TriageIssue, busy: boolean, keepMs: number): Triage {
+  const present = new Set((issue.fronts ?? []).flatMap((f) => frontReasons(f, busy)));
+  if ((issue.plan?.pendingDecisions?.length ?? 0) > 0) present.add("pending-decisions");
+  const reasons = REASON_RANK.filter((r) => present.has(r));
+  const ended = Boolean(issue.ended), age = issue.age ?? 0, stale = ended && age > keepMs;
+  const group = reasons.length > 0 ? (stale ? "stale" : "action") : !ended ? "active" : age <= keepMs ? "ended" : "hidden";
+  return { group, reasons };
+}
+
+/** Orders `action` issues by the most urgent reason present, then by most recent activity. Also embedded in the
+ *  page via `${compareAction}` — keep it self-contained. */
+export function compareAction(a: { reasons: TriageReason[]; age?: number }, b: { reasons: TriageReason[]; age?: number }): number {
+  const rank = (r: TriageReason[]) => Math.min(...r.map((x) => REASON_RANK.indexOf(x)), REASON_RANK.length);
+  return rank(a.reasons) - rank(b.reasons) || (a.age ?? 0) - (b.age ?? 0);
+}
+
+export interface ScoreSummary { runs: number; okPct: number | null; approvedPct: number | null }
+
+/** Scoreboard summary numbers: OK % weighted by runs, Approved % weighted by judged implementation runs. Also
+ *  embedded in the page via `${scoreboardSummary}` — keep it self-contained. */
+export function scoreboardSummary(rows: { role: string; n: number; ok: number; approved: number | null; n_appr: number }[]): ScoreSummary {
+  const runs = rows.reduce((sum, r) => sum + r.n, 0);
+  const okPct = runs ? Math.round(rows.reduce((sum, r) => sum + r.ok * r.n, 0) / runs) : null;
+  const implRows = rows.filter((r) => r.role === "impl" && r.approved !== null);
+  const weight = implRows.reduce((sum, r) => sum + r.n_appr, 0);
+  const approvedPct = weight ? Math.round(implRows.reduce((sum, r) => sum + (r.approved ?? 0) * r.n_appr, 0) / weight) : null;
+  return { runs, okPct, approvedPct };
+}
+
 export interface HordeEntry { agent: string; account?: string; off: boolean }
 export interface HordeBlock { name: string; until: number; reason?: string }
 export interface HordeRow {
@@ -230,13 +336,13 @@ h1{margin:0;font-size:19px}
 h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;color:var(--ink2)}
 .status{font-size:12px;color:var(--mut);margin-left:auto;text-align:right}
 #offline{display:none;color:var(--err);font-weight:700}
-.summary{display:flex;gap:10px;flex-wrap:wrap}
-.chip{background:var(--panel2);border:1px solid var(--line);padding:6px 12px;min-width:84px}
-.chip .n{display:block;font-size:20px;line-height:1.1}
-.chip .lbl{display:block;font-size:11px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
-.chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
-main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.wide{grid-column:1/-1}
+.headline{flex-basis:100%;margin:0;font-size:13px;color:var(--ink2)}
+.headline .sep{color:var(--mut);margin:0 5px}
+.headline a{color:inherit;text-decoration:underline dotted}
+.lv-warn{color:var(--warn)}
+main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:column;gap:16px}
+.columns{display:grid;gap:16px;grid-template-columns:minmax(0,1fr) minmax(260px,340px);align-items:start;min-width:0}
+.col-main,.col-side{display:flex;flex-direction:column;gap:16px;min-width:0}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
 .group+.group{margin-top:16px}
@@ -260,9 +366,9 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 .pill.unreviewed{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
 .row{padding:8px 0;border-top:1px solid var(--line)}
 .row:first-child{border-top:0}
-#queue.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
-#queue.compact h2{display:inline;margin:0;font-size:12px}
-#queue.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
+.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
+.compact h2{display:inline;margin:0;font-size:12px}
+.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
 .horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:fixed}.horde-table th{position:static}.horde-table td:first-child{font-weight:600;overflow-wrap:anywhere}.horde-table select{width:100%;min-width:0;max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:0}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-account td:first-child{padding-left:16px}.horde-commands{display:flex;gap:4px;flex-wrap:wrap}.horde-cmd{font-size:11px;color:var(--ink2);background:var(--panel2);border:1px solid var(--line);cursor:copy;overflow-wrap:anywhere}.horde-shared{font-size:11px;color:var(--warn)}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
 .qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
@@ -279,6 +385,10 @@ th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;lett
 .scroll{overflow:auto}
 .issue-card{padding:10px 0;border-top:1px solid var(--line)}.issue-card:first-child{border-top:0}.issue-head{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.issue-meta,.front-meta{font-size:12px;color:var(--mut)}
 .front-row{margin:8px 0 0 12px;padding:8px;background:var(--panel2);border-left:3px solid var(--line2);min-width:0}.front-title{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.front-details{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:5px;font-size:12px}.level-ok{color:var(--ok)}.level-warn{color:var(--warn)}.level-stop{color:var(--err)}.issue-answer{margin-top:8px}.issue-answer summary{cursor:pointer;color:var(--accent-bright)}.issue-answer pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:420px;overflow:auto;background:var(--panel);padding:8px;font:12px/1.5 ui-monospace,monospace}
+.issues-more{margin-top:10px}
+.issue-groups details{margin-top:12px;font-size:12px}.issue-groups summary{cursor:pointer}
+.score-line{font-size:13px;margin-bottom:10px}
+#scoreboard-dialog .scroll{max-height:70vh}
 .flash{animation:pulse .9s ease-out}
 .action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}
 #tail-panel{position:fixed;z-index:6;left:16px;right:16px;bottom:16px;max-width:900px;margin:auto;background:var(--panel);color:var(--ink);border:2px solid var(--line2);box-shadow:0 8px 32px var(--shadow);padding:12px}
@@ -287,9 +397,10 @@ th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;lett
 dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--ink);border:2px solid var(--line2);padding:18px;box-shadow:0 8px 32px var(--shadow)}dialog::backdrop{background:rgba(0,0,0,.65)}dialog label{display:block;margin:10px 0 5px;font-size:13px;color:var(--ink2)}dialog textarea,dialog select{width:100%;font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:8px}dialog textarea{resize:vertical;min-height:150px}dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
-@media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
+@media(max-width:1000px){.columns{grid-template-columns:1fr}}
+@media(max-width:780px){main{padding:12px}header{padding:12px}.pixel-box>.frame{padding:12px}}
 @media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
-@media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}.chip{min-width:72px;padding:6px 9px}}
+@media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}}
 `;
 
 export const DASH_HTML = `<!doctype html>
@@ -298,24 +409,27 @@ export const DASH_HTML = `<!doctype html>
 <style>${CSS}</style></head><body data-actions="enabled">
 <header>
 <div class="brand"><div id="mascot" data-pose="idle">${mascotSvgs()}</div><h1 class="pixel">orq dashboard</h1></div>
-<div class="summary">
-<div class="chip" id="chip-agents"><span class="n" id="n-agents">0</span><span class="lbl">Running</span></div>
-<div class="chip" id="chip-queue"><span class="n" id="n-queue">0</span><span class="lbl">Queued</span></div>
-<div class="chip" id="chip-ci"><span class="n" id="n-ci">0</span><span class="lbl">CI red</span></div>
-<div class="chip" id="chip-quota"><span class="n" id="n-quota">—</span><span class="lbl" id="l-quota">Tightest quota</span></div>
-</div>
+<p class="headline" id="headline" aria-live="off">Waiting for data…</p>
 <div class="status"><span id="offline">Offline · reconnecting</span><span id="updated">Waiting for data…</span></div>
 </header>
 <main>
-<section id="queue" class="wide pixel-box"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
-<section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
-<section id="inbox" class="wide pixel-box"><div class="frame"><h2>Inbox</h2><div class="cards"></div></div></section>
-<section id="horde" class="wide pixel-box"><div class="frame"><div class="horde-head"><h2>The horde</h2><label><input id="horde-cli-toggle" type="checkbox"> Show CLI commands</label></div><table class="horde-table"><thead><tr><th>Name</th><th>5h</th><th>Week</th><th>State</th><th>Control</th></tr></thead><tbody></tbody></table></div></section>
-<section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
-<section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
-<section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
-<section id="tools" class="wide pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
+<section id="agents" class="pixel-box" tabindex="-1"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
+<section id="issues" class="pixel-box" tabindex="-1"><div class="frame"><h2>Issues</h2><div class="cards"></div><div class="issues-more"></div><div class="issue-groups"></div></div></section>
+<div class="columns">
+<div class="col-main">
+<section id="inbox" class="pixel-box" tabindex="-1"><div class="frame"><h2>Inbox</h2><div class="cards"></div></div></section>
+<section id="horde" class="pixel-box" tabindex="-1"><div class="frame"><div class="horde-head"><h2>The horde</h2><label><input id="horde-cli-toggle" type="checkbox"> Show CLI commands</label></div><table class="horde-table"><thead><tr><th>Name</th><th>5h</th><th>Week</th><th>State</th><th>Control</th></tr></thead><tbody></tbody></table></div></section>
+</div>
+<aside class="col-side">
+<section id="queue" class="pixel-box" tabindex="-1"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
+<section id="ci" class="pixel-box" tabindex="-1"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
+<section id="ended-agents" class="pixel-box"><div class="frame"><h2>Ended agents</h2><div class="cards"></div></div></section>
+<section id="score-summary" class="pixel-box"><div class="frame"><h2>Scoreboard</h2><p class="score-line"></p><button id="full-scoreboard" class="action" type="button">Full scoreboard</button></div></section>
+<section id="tools" class="pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
+</aside>
+</div>
 </main>
+<dialog id="scoreboard-dialog" aria-label="Full scoreboard · 7 days"><div class="scroll"></div><div class="dialog-actions"><button id="scoreboard-close" class="action" type="button">Close</button></div></dialog>
 <section id="tail-panel" role="region" tabindex="-1" aria-label="Agent tail" hidden><div id="tail-head"><strong id="tail-title">Agent tail</strong><button id="tail-close" class="action" type="button" aria-label="Close agent tail">Close</button></div><div id="tail-notice" role="status"></div><pre id="tail-output"></pre></section>
 <div id="toast" role="status" aria-live="polite"></div>
 <script>
@@ -327,12 +441,20 @@ ${shortWorkspace}
 ${quotaMetric}
 ${liveSecs}
 ${scoreCols}
+${pctOf}
+${headline}
+${frontReasons}
+${issueTriage}
+${compareAction}
+${scoreboardSummary}
 let endedOpen=false,online=true,lastSnapshot=null,toastTimer=null;
+let lastIssues=null,issuesLoaded=false,inboxLoaded=false,inboxFailures=0,actionExpanded=false;
+const issueCache=new Map(),groupOpen={active:false,ended:false,stale:false};
 let tailUnit=null,tailTimer=null,tailBusy=false,tailGeneration=0;
 let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(location.search).get('token'):null;if(location.search){history.replaceState(null,'',location.pathname+location.hash)}
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
-async function action(name,args={},quiet=false){if(!actionToken){if(!quiet)toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!quiet&&(!data.command||!r.ok))toast(data.output||data.error||'Done');if(!quiet&&r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)renderIssues(await i.json())}return data}catch{if(!quiet)toast('Action failed · dashboard offline');return {ok:false,output:'Action failed · dashboard offline'}}}
+async function action(name,args={},quiet=false){if(!actionToken){if(!quiet)toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!quiet&&(!data.command||!r.ok))toast(data.output||data.error||'Done');if(!quiet&&r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)applyIssues(await i.json())}return data}catch{if(!quiet)toast('Action failed · dashboard offline');return {ok:false,output:'Action failed · dashboard offline'}}}
 async function workAction(name,args,label){
   const preview=await action(name,{...args,preview:true});
   if(!preview?.ok||!preview.command){toast(preview?.error||'Could not preview action');return}
@@ -366,10 +488,8 @@ function actionButton(label,name,args,confirmation){
   b.addEventListener('click',()=>{if(!confirmation||confirm(confirmation))action(name,args)});
   return b;
 }
-const pctOf=v=>{const n=/^(\\d+)%?$/.exec(v)?.[1];return n===undefined?undefined:Number(n)};
 const prevState=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
-function setText(id,value){const node=document.getElementById(id);if(!node)return;const v=String(value);if(node.dataset.v!==undefined&&node.dataset.v!==v)flash(node.parentElement||node);node.dataset.v=v;node.textContent=v}
 function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
 function qbar(pct,level){const track=el('div','qbar'),fill=el('div','qfill lv-'+level);fill.style.width=Math.max(0,Math.min(100,pct??0))+'%';track.append(fill);return track}
 function closeTail(){const unit=tailUnit;tailUnit=null;tailGeneration++;clearTimeout(tailTimer);tailTimer=null;document.getElementById('tail-panel').hidden=true;const button=[...document.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===unit);if(button)button.focus()}
@@ -389,7 +509,8 @@ function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
 const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
-function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit;const c=box('agents');c.replaceChildren();const {live,ended}=splitAgents(s.agents||[]),groups=new Map();
+function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit;const c=box('agents');c.replaceChildren();const {live}=splitAgents(s.agents||[]),groups=new Map();
+  document.getElementById('agents').classList.toggle('compact',!live.length);
   for(const a of live){const k=shortWorkspace(a.workspace)+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
   for(const [name,items] of groups){
     const head=el('div','group-head');head.append(el('span','',name),el('span','n','· '+items.length));
@@ -410,14 +531,18 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     }
     c.append(g);
   }
-  if(!live.length)c.append(el('div','muted','No live agents'));
-  if(ended.length){
-    const d=el('details','ended');d.open=endedOpen;d.addEventListener('toggle',()=>{endedOpen=d.open});
-    d.append(el('summary','muted',ended.length+' ended in the last 24h'));
-    for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
-      r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
-        el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
-    c.append(d)}if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
+  if(!live.length)c.append(el('span','muted','No live agents'));
+  if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
+
+function renderEndedAgents(s){const c=box('ended-agents'),{ended}=splitAgents(s.agents||[]);c.replaceChildren();
+  document.getElementById('ended-agents').classList.toggle('compact',!ended.length);
+  if(!ended.length){c.append(el('span','muted','No ended agents')); return}
+  const d=el('details','ended');d.open=endedOpen;d.addEventListener('toggle',()=>{endedOpen=d.open});
+  d.append(el('summary','muted',ended.length+' ended in the last 24h'));
+  for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
+    r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
+      el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
+  c.append(d)}
 
 let inboxMoreOpen=false;
 let inboxDrawn;
@@ -763,13 +888,21 @@ function renderHorde(snapshot, forceKey) {
 }
 
 function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
-  for(const e of entries){const r=el('div','row'),state=String(e.state||'unknown');
+  document.getElementById('ci').classList.toggle('compact',!entries.length);
+  const rank=state=>state==='failed'?0:state==='pending'?1:state==='passed'?2:3;
+  for(const e of entries.slice().sort((a,b)=>rank(a.state)-rank(b.state))){const r=el('div','row'),state=String(e.state||'unknown');
     r.append(el('b','',e.issue+' · '+(e.repo||'')),el('span',state==='failed'?'text-err':'muted',' · '+state));c.append(r)}
-  if(!entries.length)c.append(el('div','muted',s.ci&&s.ci.age===undefined?'Collecting…':'No CI data'))}
+  if(!entries.length)c.append(el('span','muted',s.ci&&s.ci.age===undefined?'Collecting…':'No CI data'))}
 
 const COL_TITLE={Rounds:'Fix/review iterations on the same front; blank for impl rows',Approved:"Review's verdict rate; blank for fix/review rows"};
-function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceChildren();
-  const table=el('table'),head=el('tr');
+let scoreboardDrawnSig=null;
+/** Redraws the full scoreboard table (inside its dialog) only when the rows actually changed. */
+function drawStats(rows){
+  const sig=JSON.stringify(rows);
+  if(sig===scoreboardDrawnSig)return;
+  scoreboardDrawnSig=sig;
+  const scoreboard=box('scoreboard-dialog');scoreboard.replaceChildren();
+  const table=el('table');table.id='scoreboard';const head=el('tr');
   for(const h of ['Role','Agent','Model','Runs','Rounds','OK %','Approved','Minutes'])head.append(el('th','',h,COL_TITLE[h]));
   table.append(head);
   for(const x of rows){
@@ -785,64 +918,224 @@ function drawStats(rows){const scoreboard=box('scoreboard');scoreboard.replaceCh
   }
   if(!rows.length)scoreboard.append(el('div','muted','No runs yet'));else scoreboard.append(table)}
 
-function renderIssues(payload){const c=box('issues');c.replaceChildren();const issues=payload.issues||[],keep=(payload.retentionHours||24)*3600000;
-  const visible=issues.filter(i=>!i.ended||(i.age||0)<=keep);if(!visible.length){c.append(el('div','muted','No issues'));return}
-  for(const issue of visible){const card=el('div','issue-card'),head=el('div','issue-head');head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)),el('span','issue-meta',issue.owner?'Owner · '+issue.owner:''));
-    if(issue.owner)head.append(actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
+function renderScoreSummary(rows){
+  const s=scoreboardSummary(rows);
+  document.querySelector('#score-summary .score-line').textContent=
+    'Runs '+s.runs+' · OK '+(s.okPct===null?'—':s.okPct+'%')+' · Approved '+(s.approvedPct===null?'—':s.approvedPct+'%')+' (7 days)';
+}
+
+const REASON_LABEL={'ci-failed':'CI red','verify-failed':'Verify failed','changes-requested':'Changes requested','pending-decisions':'Pending decision','unreviewed':'Unreviewed'};
+const issueKey=(ws,id)=>JSON.stringify([ws,id]);
+function cardEntry(ws,id){
+  const key=issueKey(ws,id);
+  let entry=issueCache.get(key);
+  if(!entry){entry={card:el('div','issue-card'),ui:{moreFrontsOpen:false,answersOpen:new Set()},sig:null,ageNode:null};issueCache.set(key,entry)}
+  return entry;
+}
+function issueBusy(issue,board){return Boolean(board)&&(board.agents||[]).some(a=>a.state==='running'&&a.workspace===issue.workspace&&a.issue===issue.id)}
+
+/** One front's row, reusing the answer disclosure's open state by front key. Returns the row plus its answer
+ *  summary (if any), so the card builder can restore focus to it by key after a rebuild. */
+function frontRow(issue,f,entry){
+  const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||f.worktree.split(/[\\/]/).pop()||'Front'),el('span','issue-meta',f.head?f.head.slice(0,10):''));
+  if(f.level)title.append(el('span','level-'+f.level,'Rounds '+(f.rounds??0)+'/'+(f.max??'?')));
+  if(f.verify)title.append(el('span',f.verify.result==='pass'?'pill':'pill unreviewed','Verify · '+f.verify.result+(f.verify.at?' · '+new Date(f.verify.at).toLocaleString():'')));
+  if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
+  if(f.unreviewed)title.append(el('span','pill unreviewed','Unreviewed'));
+  const unavailable=f.actionUnavailable||{};title.append(workButton('Verify','verify',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.verify),workButton('Re-pick reviewer','review.repick',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.repick),workButton('Resume…','agent.resume',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.resume));
+  row.append(title);const meta=el('div','front-details');const path=el('code','trunc',f.worktree,f.worktree);path.style.maxWidth='min(72vw,800px)';path.title=f.worktree;
+  const copy=el('button','','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));meta.append(path,copy);
+  if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
+  row.append(meta);
+  let answerSummary;
+  if(f.answer){
+    const details=el('details','issue-answer'),summary=el('summary','',f.answer),body=el('pre','muted','Open to load answer…');
+    answerSummary=summary;
+    details.open=entry.ui.answersOpen.has(f.worktree);
+    details.append(summary,body);
+    let loaded=false;
+    details.addEventListener('toggle',async()=>{
+      if(details.open)entry.ui.answersOpen.add(f.worktree);else entry.ui.answersOpen.delete(f.worktree);
+      if(!details.open||loaded)return;loaded=true;
+      try{const r=await fetch('/api/issues/'+encodeURIComponent(issue.id)+'/answer?file='+encodeURIComponent(f.answer),{cache:'no-store'});body.textContent=r.ok?await r.text():'Answer unavailable'}catch{body.textContent='Answer unavailable'}
+    });
+    row.append(details);
+  }
+  return {row,answerSummary};
+}
+
+/** Rebuilds one issue card's content, restoring the previously open front answer or "more fronts" disclosure (by
+ *  key) and refocusing it if it held focus before the rebuild. */
+function renderIssueCardInto(entry,issue,busy,group,keep){
+  const active=document.activeElement,inCard=entry.card.contains(active);
+  const focusedFrontKey=inCard?active?.dataset?.frontKey:undefined;
+  const focusedMore=inCard&&active?.dataset?.moreFronts;
+  const card=entry.card;card.replaceChildren();
+  const head=el('div','issue-head');
+  head.append(el('b','pixel',issue.name),el('span','issue-meta',shortWorkspace(issue.workspace)));
+  if(issue.owner){
+    head.append(el('span','issue-meta','Owner · '+issue.owner));
+    head.append(actionButton('Release claim','claim.release',{id:issue.id,workspace:issue.workspace},
       'Release '+issue.name+' in '+shortWorkspace(issue.workspace)+'? Current owner: '+issue.owner));
-    const age=issue.age?dur(issue.age/1000)+' ago':'';if(age)head.append(el('span','issue-meta',age));card.append(head);
-    if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
-    const pending=(issue.plan&&issue.plan.pendingDecisions)||[];if(pending.length)card.append(el('div','pill unreviewed','Decisions · '+pending.length));
-    const fronts=issue.fronts||[];if(!fronts.length)card.append(el('div','issue-meta','No fronts recorded'));
-    for(const f of fronts){const row=el('div','front-row'),title=el('div','front-title');title.append(el('b','',f.branch||f.worktree.split(/[\\/]/).pop()||'Front'),el('span','issue-meta',f.head?f.head.slice(0,10):''));
-      if(f.level)title.append(el('span','level-'+f.level,'Rounds '+(f.rounds??0)+'/'+(f.max??'?')));
-      if(f.verify)title.append(el('span',f.verify.result==='pass'?'pill':'pill unreviewed','Verify · '+f.verify.result+(f.verify.at?' · '+new Date(f.verify.at).toLocaleString():'')));
-      if(f.review)title.append(el('span',f.review.verdict==='approved'?'pill':'pill unreviewed','Review · '+f.review.verdict+' · '+f.review.agent));
-      if(f.unreviewed)title.append(el('span','pill unreviewed','Unreviewed'));
-      const unavailable=f.actionUnavailable||{};title.append(workButton('Verify','verify',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.verify),workButton('Re-pick reviewer','review.repick',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.repick),workButton('Resume…','agent.resume',{id:issue.id,workspace:issue.workspace,front:f.worktree},unavailable.resume));
-      row.append(title);const meta=el('div','front-details');const path=el('code','trunc',f.worktree,f.worktree);path.style.maxWidth='min(72vw,800px)';path.title=f.worktree;
-      const copy=el('button','','Copy path');copy.type='button';copy.addEventListener('click',()=>navigator.clipboard.writeText(f.worktree));meta.append(path,copy);
-      if(f.pr!==undefined){const repo=(issue.githubRepo||'');if(repo){const a=el('a','','PR #'+f.pr);a.href='https://github.com/'+repo+'/pull/'+encodeURIComponent(f.pr);a.target='_blank';a.rel='noreferrer';meta.append(a)}else meta.append(el('span','','PR #'+f.pr));if(f.ciState)meta.append(el('span','issue-meta','CI · '+f.ciState))}
-      row.append(meta);
-      if(f.answer){const details=el('details','issue-answer'),summary=el('summary','',f.answer),body=el('pre','muted','Open to load answer…');details.append(summary,body);let loaded=false;details.addEventListener('toggle',async()=>{if(!details.open||loaded)return;loaded=true;try{const r=await fetch('/api/issues/'+encodeURIComponent(issue.id)+'/answer?file='+encodeURIComponent(f.answer),{cache:'no-store'});body.textContent=r.ok?await r.text():'Answer unavailable'}catch{body.textContent='Answer unavailable'}});row.append(details)}
-      card.append(row)}
-    if(issue.ended){const d=el('details','ended');d.append(el('summary','muted','Ended issue'));d.append(card);c.append(d)}else c.append(card)
-  }}
+  }
+  const ageNode=el('span','issue-meta',issue.age?dur(issue.age/1000)+' ago':'');entry.ageNode=ageNode;head.append(ageNode);
+  if(group==='active'&&busy)head.append(el('span','issue-meta','agent working'));
+  card.append(head);
+  if(issue.plan&&issue.plan.title)card.append(el('div','issue-meta',issue.plan.title));
+  const reasons=issueTriage(issue,busy,keep).reasons;
+  if(reasons.length){const pills=el('div','');for(const r of reasons)pills.append(el('span','pill unreviewed',REASON_LABEL[r]));card.append(pills)}
+  const fronts=issue.fronts||[];
+  if(!fronts.length)card.append(el('div','issue-meta','No fronts recorded'));
+  const flagged=fronts.filter(f=>frontReasons(f,busy).length),rest=fronts.filter(f=>!frontReasons(f,busy).length);
+  const answerSummaries=new Map();let moreSummary;
+  for(const f of flagged){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}card.append(built.row)}
+  if(rest.length){
+    if(flagged.length){
+      const d=el('details','ended');d.open=entry.ui.moreFrontsOpen;
+      const summary=el('summary','muted',rest.length+' more front'+(rest.length===1?'':'s'));
+      summary.dataset.moreFronts='1';moreSummary=summary;
+      d.addEventListener('toggle',()=>{entry.ui.moreFrontsOpen=d.open});
+      d.append(summary);
+      for(const f of rest){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}d.append(built.row)}
+      card.append(d);
+    } else for(const f of rest){const built=frontRow(issue,f,entry);if(built.answerSummary){built.answerSummary.dataset.frontKey=f.worktree;answerSummaries.set(f.worktree,built.answerSummary)}card.append(built.row)}
+  }
+  if(focusedFrontKey)answerSummaries.get(focusedFrontKey)?.focus();
+  else if(focusedMore)moreSummary?.focus();
+}
+
+let lastActionCount=0,lastPendingTotal=0,lastKeep=86400000;
+const groupLists={active:[],ended:[],stale:[]};
+let groupEls=null;
+function ensureGroupEls(){
+  if(groupEls)return groupEls;
+  const host=document.querySelector('#issues .issue-groups');
+  const make=name=>{
+    const d=el('details');d.open=groupOpen[name];
+    const summary=el('summary','muted','');
+    d.addEventListener('toggle',()=>{groupOpen[name]=d.open;if(d.open)populateGroup(name)});
+    d.append(summary);host.append(d);
+    return {details:d,summary};
+  };
+  groupEls={active:make('active'),ended:make('ended'),stale:make('stale')};
+  return groupEls;
+}
+function populateGroup(name){
+  const g=groupEls[name],list=groupLists[name];
+  const desired=list.map(it=>{
+    const entry=cardEntry(it.issue.workspace,it.issue.id);
+    const {age,...rest}=it.issue;const sig=JSON.stringify(rest)+'|'+it.busy+'|'+it.group;
+    if(entry.sig!==sig){renderIssueCardInto(entry,it.issue,it.busy,it.group,lastKeep);entry.sig=sig}
+    else if(entry.ageNode)entry.ageNode.textContent=it.issue.age?dur(it.issue.age/1000)+' ago':'';
+    return entry.card;
+  });
+  for(let i=0;i<desired.length;i++){const current=g.details.children[i+1]??null;if(current!==desired[i])g.details.insertBefore(desired[i],current)}
+  while(g.details.children.length>desired.length+1)g.details.children[g.details.children.length-1].remove();
+}
+
+/** Groups and renders the Issues section: 'action' cards open (first 10, "Show N more" kept), the rest in three
+ *  collapsed groups whose cards are only built once opened. Cards are cached by workspace+id and only rebuilt when
+ *  their own data (besides 'age') changed, so open answers, open "more fronts" and focus survive a refresh. */
+function renderIssuesSection(){
+  if(!lastIssues)return;
+  const keep=(lastIssues.retentionHours||24)*3600000;lastKeep=keep;
+  const items=(lastIssues.issues||[]).map(issue=>{const busy=issueBusy(issue,lastSnapshot);return {issue,busy,...issueTriage(issue,busy,keep)}});
+  const groups={action:[],active:[],ended:[],stale:[],hidden:[]};
+  for(const it of items)groups[it.group].push(it);
+  groups.action.sort((a,b)=>compareAction({reasons:a.reasons,age:a.issue.age},{reasons:b.reasons,age:b.issue.age}));
+  lastActionCount=groups.action.length;
+  lastPendingTotal=items.reduce((sum,it)=>sum+((it.issue.plan&&it.issue.plan.pendingDecisions)||[]).length,0);
+  const liveKeys=new Set(items.map(it=>issueKey(it.issue.workspace,it.issue.id)));
+  for(const key of [...issueCache.keys()])if(!liveKeys.has(key))issueCache.delete(key);
+
+  const cardsBox=box('issues');
+  if(!groups.action.length)cardsBox.replaceChildren(el('div','muted','Nothing needs action'));
+  else{
+    const shown=actionExpanded?groups.action:groups.action.slice(0,10);
+    const desired=shown.map(it=>{
+      const entry=cardEntry(it.issue.workspace,it.issue.id);
+      const {age,...rest}=it.issue;const sig=JSON.stringify(rest)+'|'+it.busy+'|'+it.group;
+      if(entry.sig!==sig){renderIssueCardInto(entry,it.issue,it.busy,it.group,keep);entry.sig=sig}
+      else if(entry.ageNode)entry.ageNode.textContent=it.issue.age?dur(it.issue.age/1000)+' ago':'';
+      return entry.card;
+    });
+    for(let i=0;i<desired.length;i++){const current=cardsBox.children[i]??null;if(current!==desired[i])cardsBox.insertBefore(desired[i],current)}
+    while(cardsBox.children.length>desired.length)cardsBox.children[cardsBox.children.length-1].remove();
+  }
+  const moreBox=document.querySelector('#issues .issues-more');moreBox.replaceChildren();
+  if(groups.action.length>10){
+    const btn=el('button','action',actionExpanded?'Show fewer':'Show '+(groups.action.length-10)+' more');btn.type='button';
+    btn.addEventListener('click',()=>{actionExpanded=!actionExpanded;renderIssuesSection()});
+    moreBox.append(btn);
+  }
+
+  groupLists.active=groups.active;groupLists.ended=groups.ended;groupLists.stale=groups.stale;
+  const g=ensureGroupEls();
+  g.active.summary.textContent=groups.active.length+' other active issue'+(groups.active.length===1?'':'s');
+  g.active.details.hidden=!groups.active.length;
+  g.ended.summary.textContent=groups.ended.length+' ended in the last '+Math.round(keep/3600000)+'h';
+  g.ended.details.hidden=!groups.ended.length;
+  g.stale.summary.textContent=groups.stale.length+' older issue'+(groups.stale.length===1?'':'s')+' with unfinished fronts';
+  g.stale.details.hidden=!groups.stale.length;
+  for(const name of ['active','ended','stale'])if(g[name].details.open)populateGroup(name);
+}
+function applyIssues(payload){lastIssues=payload;issuesLoaded=true;renderIssuesSection();renderHeadline()}
+function applyInbox(payload){inboxLoaded=true;inboxFailures=(payload.events||[]).filter(e=>e.loud).length;renderInbox(payload);renderHeadline()}
+function applyStats(rows){lastStats=rows;renderScoreSummary(rows);if(document.getElementById('scoreboard-dialog').open)drawStats(rows)}
+
+let headlineDrawn=null;
+/** Renders the one-sentence headline, only touching the DOM when its text actually changes. */
+function renderHeadline(){
+  const s=lastSnapshot;
+  const liveAgents=s?splitAgents(s.agents||[]).live.length:0;
+  const ciRed=s?((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length:0;
+  const quota=(s&&s.quota&&s.quota.lines)||[];
+  const parts=headline({liveAgents,issuesLoaded,actionIssues:lastActionCount,pendingDecisions:lastPendingTotal,ciRed,inboxLoaded,inboxFailures,quota});
+  const sig=JSON.stringify(parts);
+  if(sig===headlineDrawn)return;
+  headlineDrawn=sig;
+  const host=document.getElementById('headline');host.replaceChildren();
+  parts.forEach((p,i)=>{
+    if(i>0)host.append(el('span','sep',' · '));
+    const cls=p.level==='warn'?'lv-warn':p.level==='err'?'text-err':'';
+    if(p.target){
+      const a=document.createElement('a');a.href=p.target;if(cls)a.className=cls;a.textContent=p.text;
+      a.addEventListener('click',event=>{event.preventDefault();const target=document.querySelector(p.target);if(target){target.scrollIntoView({block:'start'});target.focus()}});
+      host.append(a);
+    } else host.append(el('span',cls,p.text));
+  });
+}
 
 function update(s,forceHordeKey){
   if(lastSnapshot){const age=Date.parse(lastSnapshot.at)-Date.parse(s.at);if(age>0&&age<60000)return}
   lastSnapshot=s;
-  renderQueue(s);renderAgents(s);renderHorde(s,forceHordeKey);renderCi(s);drawStats(s.scoreboard||[]);
+  renderAgents(s);renderEndedAgents(s);renderIssuesSection();renderHorde(s,forceHordeKey);renderCi(s);renderQueue(s);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
-  const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;
   const redCi=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
-  let tightest,tightestName;
+  let tightest;
   for(const q of (s.quota&&s.quota.lines)||[]){if(q.off)continue;
-    for(const [pct,lv] of [[pctOf(q.five),quotaLevel(String(q.five))],[pctOf(q.week),quotaLevel(String(q.week))]]){
-      if(pct===undefined)continue;
-      if(tightest===undefined||pct>tightest){tightest=pct;tightestName=q.name}
-    }
+    for(const value of [q.five,q.week]){const pct=pctOf(value);if(pct===undefined)continue;if(tightest===undefined||pct>tightest)tightest=pct}
   }
   const tightestLv=tightest===undefined?'unknown':quotaLevel(String(tightest));
-  setText('n-agents',runningAgents);setText('n-queue',queueSize);setText('n-ci',redCi);
-  setText('n-quota',tightest===undefined?'—':tightest+'%'+(tightestName?' · '+tightestName:''));
-  for(const [id,lv] of [['chip-agents',runningAgents>0?'ok':'unknown'],['chip-queue','unknown'],['chip-ci',redCi>0?'over':'unknown'],['chip-quota',tightestLv]]){
-    const chip=document.getElementById(id);chip.className='chip'+(lv&&lv!=='unknown'?' lv-'+lv:'')
-  }
   document.getElementById('mascot').dataset.pose=posture({runningAgents,redCi,failedAgents,tightest:tightestLv});
   document.getElementById('updated').textContent='Last updated · '+new Date(s.at).toLocaleTimeString();
   document.getElementById('offline').style.display='none';
+  renderHeadline();
 }
 async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();online=true;update(await r.json())}
   catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';setTimeout(poll,3000);return}
   setTimeout(poll,3000)}
-async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)drawStats(await r.json())}catch{}setTimeout(pollStats,15000)}
-async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)renderIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
-async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)renderInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
+let lastStats=[];
+async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)applyStats(await r.json())}catch{}setTimeout(pollStats,15000)}
+async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(r.ok)applyIssues(await r.json())}catch{}setTimeout(pollIssues,15000)}
+async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)applyInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();pollInbox();
 const cliToggle=document.getElementById('horde-cli-toggle');try{showHordeCli=localStorage.getItem('orq-horde-cli')==='true';cliToggle.checked=showHordeCli}catch{}cliToggle.addEventListener('change',()=>{showHordeCli=cliToggle.checked;try{localStorage.setItem('orq-horde-cli',String(showHordeCli))}catch{}if(lastSnapshot)renderHorde(lastSnapshot)});document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
+const scoreboardDialog=document.getElementById('scoreboard-dialog');
+document.getElementById('full-scoreboard').addEventListener('click',()=>{drawStats(lastStats);scoreboardDialog.showModal()});
+document.getElementById('scoreboard-close').addEventListener('click',()=>scoreboardDialog.close());
 document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 

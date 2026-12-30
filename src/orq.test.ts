@@ -32,7 +32,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { compareAction, createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, frontReasons, headline, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, issueTriage, liveSecs, pctOf, posture, quotaLevel, quotaMetric, scoreboardSummary, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -1097,6 +1097,213 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
   assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash headline: plurals, nothing to do, data not loaded, both quota windows and off lines", () => {
+  const base = { liveAgents: 0, issuesLoaded: true, actionIssues: 0, pendingDecisions: 0, ciRed: 0, inboxLoaded: true, inboxFailures: 0, quota: [] };
+  assert.deepEqual(headline(base), [{ text: "No agents running", level: "ok", target: "#agents" }, { text: "nothing needs action", level: "ok" }]);
+  assert.deepEqual(headline({ ...base, liveAgents: 1 })[0], { text: "1 agent running", level: "ok", target: "#agents" });
+  assert.deepEqual(headline({ ...base, liveAgents: 3 })[0], { text: "3 agents running", level: "ok", target: "#agents" });
+  const full = headline({ ...base, liveAgents: 3, actionIssues: 2, pendingDecisions: 1, ciRed: 1, inboxFailures: 4 });
+  assert.deepEqual(full.map((p) => p.text), [
+    "3 agents running", "2 issues need action", "1 pending decision", "CI red on 1", "4 failures in the inbox",
+  ]);
+  assert.deepEqual(headline({ ...base, actionIssues: 1 }).map((p) => p.text), ["No agents running", "1 issue needs action"]);
+  // Before the first /api/issues or /api/inbox answer (or when one failed), say nothing about issues or inbox —
+  // never claim "nothing needs action" without knowing either.
+  assert.deepEqual(headline({ ...base, issuesLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, inboxLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, issuesLoaded: false, ciRed: 1 }).map((p) => p.text), ["No agents running", "CI red on 1"]);
+  const resetTime = (secs: number) => new Date(secs * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const resetWeek = Math.floor(Date.now() / 1000) + 3600;
+  const quota = headline({ ...base, quota: [
+    { name: "amber", five: "40%", week: "20%" },
+    { name: "jade", five: "50%", week: "77%", resetWeek },
+    { name: "maple", five: "99%", week: "5%", off: true },
+  ] });
+  assert.deepEqual(quota.at(-1), { text: `tightest quota: jade week 77%, resets ${resetTime(resetWeek)}`, level: "warn", target: "#horde" });
+  assert.equal(headline({ ...base, quota: [{ name: "amber", five: "-", week: "?" }] }).length, 2, "no reading on either window: the quota part is left out");
+});
+
+test("dash issue triage: every reason, busy suppression, each group and action ordering", () => {
+  type TestFront = { worktree: string; head: string; unreviewed: boolean; ciState?: string; verify?: { result: string }; review?: { verdict: string } };
+  type TestIssue = { ended?: boolean; age?: number; fronts?: TestFront[]; plan?: { pendingDecisions: string[] } };
+  const front = (over: Partial<TestFront> = {}): TestFront => ({ worktree: "front-a", head: "abc", unreviewed: false, ...over });
+  const issue = (over: Partial<TestIssue> = {}): TestIssue => ({ ended: false, age: 0, fronts: [], plan: { pendingDecisions: [] }, ...over });
+  const day = 86_400_000;
+  assert.deepEqual(frontReasons(front({ ciState: "failed" }), false), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" } }), false), ["verify-failed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true }), false), ["changes-requested"]);
+  assert.deepEqual(frontReasons(front({ unreviewed: true }), false), ["unreviewed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true, ciState: "failed" }), false), ["ci-failed", "changes-requested"]);
+  // Busy: an agent is already on it, so only red CI still counts.
+  assert.deepEqual(frontReasons(front({ ciState: "failed", verify: { result: "fail" }, review: { verdict: "changes" }, unreviewed: true }), true), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" }, unreviewed: true }), true), []);
+
+  assert.deepEqual(issueTriage(issue({}), false, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2 }), false, day), { group: "ended", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2 }), false, day), { group: "hidden", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ ciState: "failed" })] }), false, day), { group: "action", reasons: ["ci-failed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "action", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "stale", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), false, day), { group: "action", reasons: ["pending-decisions"] });
+  // Pending decisions and red CI are reasons regardless of busy; an issue that is only busy-suppressed goes to active.
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ unreviewed: true })] }), true, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), true, day), { group: "action", reasons: ["pending-decisions"] });
+
+  const items: { reasons: ReturnType<typeof frontReasons>; age: number }[] = [
+    { reasons: ["unreviewed"], age: 1000 },
+    { reasons: ["ci-failed"], age: 5000 },
+    { reasons: ["ci-failed"], age: 1000 },
+  ];
+  assert.deepEqual([...items].sort(compareAction).map((x) => x.age), [1000, 5000, 1000]);
+});
+
+test("dash scoreboard summary weights OK % by runs and Approved % by judged implementation runs", () => {
+  const rows = [
+    { role: "impl", n: 10, ok: 80, approved: 50, n_appr: 8 },
+    { role: "impl", n: 10, ok: 100, approved: 100, n_appr: 2 },
+    { role: "fix", n: 5, ok: 60, approved: null, n_appr: 0 },
+  ];
+  assert.deepEqual(scoreboardSummary(rows), { runs: 25, okPct: 84, approvedPct: 60 });
+  assert.deepEqual(scoreboardSummary([]), { runs: 0, okPct: null, approvedPct: null });
+  assert.equal(scoreboardSummary([{ role: "fix", n: 3, ok: 50, approved: null, n_appr: 0 }]).approvedPct, null, "no judged impl rows: Approved is left out");
+});
+
+test("dash pctOf reads a plain percentage and leaves unreadable values out", () => {
+  assert.deepEqual([pctOf("42%"), pctOf("42"), pctOf("-"), pctOf("?")], [42, 42, undefined, undefined]);
+});
+
+test("dash issues page: cached cards keep an open answer and focus across refreshes, collapsed groups build no cards until opened, and 60 action issues show 10", () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; className = ""; id = ""; title = "";
+    disabled = false; hidden = false; open = false; value = ""; parentNode?: Node;
+    listeners = new Map<string, (...a: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get classList() {
+      const self = this;
+      return { toggle(name: string, force?: boolean) {
+        const set = new Set(self.className.split(" ").filter(Boolean)), has = set.has(name), want = force === undefined ? !has : force;
+        if (want) set.add(name); else set.delete(name);
+        self.className = [...set].join(" ");
+      } };
+    }
+    get textContent(): string { return this._text + this.children.map((c) => c.textContent).join(""); }
+    set textContent(v: string) { this.replaceChildren(); this._text = String(v); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const c of this.children) c.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = undefined; }
+    addEventListener(name: string, fn: (...a: unknown[]) => unknown) { this.listeners.set(name, fn); }
+    setAttribute() {}
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((c) => c.contains(node)); }
+    focus() { focused = this; }
+  }
+  let focused: Node | undefined;
+  const findAll = (node: Node, pred: (n: Node) => boolean, out: Node[] = []): Node[] => { if (pred(node)) out.push(node); for (const c of node.children) findAll(c, pred, out); return out; };
+  const matches = (n: Node, token: string): boolean => token.startsWith("#") ? n.id === token.slice(1) : token.startsWith(".") ? n.className.split(" ").filter(Boolean).includes(token.slice(1)) : false;
+  const root = new Node("root"), issuesSection = new Node("section"), cardsDiv = new Node("div"), moreDiv = new Node("div"), groupsDiv = new Node("div"), headlineP = new Node("p");
+  issuesSection.id = "issues"; cardsDiv.className = "cards"; moreDiv.className = "issues-more"; groupsDiv.className = "issue-groups"; headlineP.id = "headline";
+  issuesSection.append(cardsDiv, moreDiv, groupsDiv);
+  root.append(issuesSection, headlineP);
+  const document = {
+    get activeElement() { return focused; },
+    createElement: (tag: string) => new Node(tag),
+    getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
+    querySelector(sel: string) {
+      const tokens = sel.trim().split(/\s+/);
+      const first = findAll(root, (n) => matches(n, tokens[0]))[0];
+      if (tokens.length === 1 || !first) return first;
+      return findAll(first, (n) => n !== first && matches(n, tokens[1]))[0];
+    },
+  };
+  const elDef = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(elDef);
+  const sliceAStart = DASH_HTML.indexOf("function workButton(label,name,args,unavailable){");
+  const boxStart = DASH_HTML.indexOf("function box(id){return document.querySelector");
+  const sliceAEnd = DASH_HTML.indexOf("\n", boxStart);
+  const sliceBStart = DASH_HTML.indexOf("const REASON_LABEL=");
+  const sliceBEnd = DASH_HTML.indexOf("function update(s,forceHordeKey){");
+  assert.ok(sliceAStart >= 0 && boxStart > sliceAStart && sliceBStart > boxStart && sliceBEnd > sliceBStart);
+  const script = `${elDef}\n${DASH_HTML.slice(sliceAStart, sliceAEnd)}\n${DASH_HTML.slice(sliceBStart, sliceBEnd)}\n` +
+    "({apply:applyIssues,drawHeadline:()=>renderHeadline(),entry:(ws,id)=>cardEntry(ws,id),groups:()=>groupEls,setSnapshot:s=>{lastSnapshot=s}})";
+  const runtime = runInNewContext(script, {
+    document, actionToken: "token", confirm: () => true, Date,
+    lastIssues: null, issuesLoaded: false, inboxLoaded: false, inboxFailures: 0, actionExpanded: false,
+    issueCache: new Map(), groupOpen: { active: false, ended: false, stale: false }, lastSnapshot: null,
+    dur: dashDur, shortWorkspace, splitAgents, quotaLevel, pctOf, headline, frontReasons, issueTriage, compareAction,
+  }) as { apply: (payload: unknown) => void; drawHeadline: () => void; entry: (ws: string, id: string) => { ui: { answersOpen: Set<string> }; card: Node }; groups: () => { active: { details: Node }; ended: { details: Node }; stale: { details: Node } } | null; setSnapshot: (s: unknown) => void };
+
+  runtime.drawHeadline();
+  assert.doesNotMatch(document.getElementById("headline")!.textContent, /issue/i, "the headline says nothing about issues before they load");
+  assert.match(document.getElementById("headline")!.textContent, /No agents running/);
+
+  const front = (over: Record<string, unknown> = {}) => ({ worktree: "front-a", head: "abc1234567", unreviewed: false, answer: "impl-front-a.out.md", ...over });
+  const issueA = { id: "atlas-1", name: "<b>atlas-1</b>", workspace: "/repo/alpha", owner: "chevron", age: 1000, plan: { pendingDecisions: [] }, fronts: [front({ ciState: "failed" })] };
+  // Seed the answer as already open, as if a user had expanded it in an earlier session: frontRow reads this from
+  // the cache entry's UI state, so the very first render already reflects it.
+  runtime.entry("/repo/alpha", "atlas-1").ui.answersOpen.add("front-a");
+  runtime.apply({ issues: [issueA], retentionHours: 24 });
+  const cardsBox1 = document.querySelector("#issues .cards")!;
+  assert.equal(cardsBox1.children.length, 1);
+  assert.match(cardsBox1.textContent, /CI red/);
+  assert.equal(cardsBox1.textContent.includes("<b>atlas-1</b>"), true, "an HTML-looking issue name stays literal text");
+  const answerSummary = (scope: Node) => findAll(scope, (n) => n.tag === "summary" && n.dataset.frontKey === "front-a")[0];
+  const answerDetails = (scope: Node) => answerSummary(scope)?.parentNode;
+  const details1 = answerDetails(cardsBox1);
+  assert.ok(details1); assert.equal(details1!.open, true, "the pre-seeded open answer is reflected on first build");
+  const summary1 = answerSummary(cardsBox1)!;
+  focused = summary1;
+
+  // Only `age` changes: the card must not be rebuilt, so the very same nodes (and their open state) survive, and
+  // focus is never disturbed because nothing was torn down.
+  runtime.apply({ issues: [{ ...issueA, age: 2000 }], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details1, "an age-only refresh does not rebuild the card");
+  assert.equal(details1!.open, true);
+  assert.equal(focused, summary1);
+
+  // A real change to this issue forces a rebuild; the open answer and focus are restored by key even though the
+  // DOM nodes are freshly built.
+  runtime.apply({ issues: [{ ...issueA, owner: "jade" }], retentionHours: 24 });
+  const details2 = answerDetails(cardsBox1);
+  assert.notEqual(details2, details1, "a genuine data change rebuilds the card");
+  assert.equal(details2!.open, true, "the open answer is restored by key after a rebuild");
+  assert.equal(focused, answerSummary(cardsBox1), "focus moves to the rebuilt node with the same key");
+
+  // Another issue's card is untouched by a refresh that only changes a different issue.
+  const issueB = { id: "atlas-2", name: "atlas-2", workspace: "/repo/alpha", age: 500, plan: { pendingDecisions: [] }, fronts: [front({ worktree: "front-b", ciState: "failed" })] };
+  runtime.apply({ issues: [{ ...issueA, owner: "jade" }, issueB], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details2, "rendering a second issue does not touch the first issue's card");
+
+  // Once the front's CI is no longer red and nothing else needs attention, the issue moves from `action` to
+  // `active`; the card (and its still-open answer) moves with it rather than being rebuilt from scratch.
+  runtime.apply({ issues: [{ ...issueA, owner: "jade", fronts: [front()] }, issueB], retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 1, "atlas-1 left the action group");
+  const groups = runtime.groups()!;
+  assert.equal(groups.active.details.hidden, false);
+  assert.equal(groups.active.details.children.length, 1, "the collapsed group starts closed, holding only its summary");
+  assert.equal(groups.active.details.open, false);
+  assert.equal(answerSummary(root), undefined, "the moved card is detached, not rendered, while its group stays collapsed");
+  assert.equal(runtime.entry("/repo/alpha", "atlas-1").ui.answersOpen.has("front-a"), true, "its open-answer state is still remembered while hidden");
+
+  // Opening the collapsed group only now builds its card — not before.
+  groups.active.details.open = true;
+  groups.active.details.listeners.get("toggle")?.();
+  assert.equal(groups.active.details.children.length, 2, "summary plus the one active issue's card");
+  const reopened = answerDetails(groups.active.details);
+  assert.ok(reopened); assert.equal(reopened!.open, true);
+
+  // 60 issues all needing action show only the first 10, with a "Show N more" count.
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `atlas-${i + 10}`, name: `atlas-${i + 10}`, workspace: "/repo/alpha", age: i, plan: { pendingDecisions: [] }, fronts: [front({ worktree: `front-${i}`, ciState: "failed" })] }));
+  runtime.apply({ issues: many, retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 10);
+  assert.match(document.querySelector("#issues .issues-more")!.textContent, /Show 50 more/);
 });
 
 test("dash complete inline script parses", () => {

@@ -8,6 +8,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 ### Changed
 - `orq dash` combines quota and agent/account availability in the wide **The horde** table, with used 5h and weekly
   readings, reset times, one control per row with Undo, and an optional remembered CLI command display. (#399)
+- `orq dash` now orders its page around what needs attention: a one-sentence headline under the title links to
+  running agents, issues needing action, pending decisions, red CI, inbox failures and the tightest quota; Agents
+  and Issues sit full width, then Inbox and The horde in a main column against the test queue, CI, ended agents, a
+  scoreboard summary (opening the full table in a dialog) and tools in a side column. Issues needing action (red CI,
+  failed verify, changes requested, a pending decision, or an unreviewed front — unless an agent is already on it)
+  sort to the top, open; the rest collapse by group and build their cards only once opened. Issue cards are cached
+  by workspace and issue, so an open answer, an open "more fronts" and focus survive a refresh. (#399)
 
 ## [0.40.0] — 2026-12-30
 
