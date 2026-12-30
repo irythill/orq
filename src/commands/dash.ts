@@ -560,6 +560,7 @@ ${dur}
 ${quotaLevel}
 ${posture}
 ${campColorSlots}
+${campRestoreText}
 ${campOrcs}
 ${splitAgents}
 ${shortWorkspace}

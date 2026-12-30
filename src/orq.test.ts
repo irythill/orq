@@ -1581,7 +1581,9 @@ test("dash complete inline script executes end to end and draws an issue card", 
   update({ ...boardPayload, at: new Date(start + 15_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "disabled", command: "" }] });
   assert.equal(document.getElementById("camp-orcs")!.children[0], orc, "a changed orc updates its existing node");
   assert.equal(orc.textContent, "<img>off", "agent names remain text rather than markup");
-  update({ ...boardPayload, at: new Date(start + 18_000).toISOString(), roster: [] });
+  update({ ...boardPayload, at: new Date(start + 18_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "blocked", until: 2_000_000_000, command: "" }] });
+  assert.match(orc.textContent, /^<img>off until /, "a blocked agent shows its restore time");
+  update({ ...boardPayload, at: new Date(start + 21_000).toISOString(), roster: [] });
   assert.equal(document.getElementById("camp-orcs")!.children.length, 0, "removed agents leave the camp");
 });
 
