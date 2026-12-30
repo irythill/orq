@@ -30,7 +30,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTi
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
-import { conductorIdentity } from "./claim.js";
+import { conductorIdentity, renewConductor } from "./claim.js";
 import { ackIssue, persistDone, persistProgress, supersedeProgress, supersedeTentativeDone, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
 import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
@@ -184,6 +184,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (!a) { console.error("missing -a (if it came from orq pick, it found no candidate): nothing started"); return 2; }
   a = ALIASES[a] ?? a;
   const { cfg } = loadConfig();
+  renewConductor(cfg._workspace as string | undefined); // best effort: keeps this conductor's lease fresh on every launch
   if (process.env.ORQ_CONDUCTOR_AGENT) cfg._conductorAgent = process.env.ORQ_CONDUCTOR_AGENT;
   if (process.env.ORQ_CONDUCTOR_ACCOUNT && process.env.ORQ_CONDUCTOR_ACCOUNT !== "default")
     cfg._conductorAccount = process.env.ORQ_CONDUCTOR_ACCOUNT;

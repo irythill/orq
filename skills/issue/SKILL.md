@@ -65,8 +65,11 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
 
 ## 1. Read the issue
 - **First, claim it:** `orq claim -w $WS <ID>`. Exit 1 = another conductor owns it: **stop** and tell the user
-  (don't read it, don't dispatch anything). Exit 2 "no conductor identity" = **stop** and give the user the fix it
-  prints; never make up an `ORQ_CONDUCTOR_ID` yourself. Taking it over (e.g. switching accounts) only with the user's OK:
+  (don't read it, don't dispatch anything). The message may say its status is "unknown" instead of naming it dead: that
+  owner hasn't been confirmed gone (no herdr, no process proof), only that its claim is old — it is still refused, and
+  only taken over automatically once `ORQ_CLAIM_TTL_H` has passed, same as if it were confirmed alive. Exit 2 "no
+  conductor identity" = **stop** and give the user the fix it prints; never make up an `ORQ_CONDUCTOR_ID` yourself.
+  Taking it over (e.g. switching accounts) only with the user's OK:
   `orq claim -w $WS -f <ID>`. Several conductors may share a workspace; `orq claim -w $WS -l` lists who has what,
   with each conductor's name (its herdr workspace label, e.g. "emp: orq-cms-dsgn"; outside herdr, the `ORQ_CONDUCTOR_ID` the user chose, else none).
 - **The user names another conductor** ("take over orq-cms-dsgn's work"): never guess a pane id. Run

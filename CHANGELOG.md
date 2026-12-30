@@ -5,7 +5,19 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- A conductor renews its own claim as it works (its registration's `at`, at most once a minute — a timer in `orq
+  conductor`, and every `claim`, `agent`, `verify`, `baseline`, `issue`, `wait` and `inbox` call), so it stays owner
+  of every issue it holds past both the 15-minute lease and `ORQ_CLAIM_TTL_H`, however long the task takes. A second
+  `orq conductor`/`orq up` under the same fixed `ORQ_CONDUCTOR_ID` is now refused while the first is confirmed still
+  running (exit 2, naming the holder); a crashed or finished one never blocks a restart. (#122)
+
 ### Changed
+- One liveness rule (`alive`/`unknown`/`dead`) for `orq claim`, `-l`, `--from`, the board, `orq gc` and `orq ci`, with
+  or without herdr, replacing each command's own ad hoc alive/dead guess. A confirmed-dead owner (herdr says so, or
+  its recorded process is gone or reused) is taken over at once, with exactly one winner of two racing claims; one
+  with no such proof is `unknown` — refused like `alive`, but taken over automatically once `ORQ_CLAIM_TTL_H` (default
+  24h) has passed, sooner with `-f`. Records from older orq versions are judged by the same rule. (#122)
 - `orq agent -R`'s context warning now also fires when the session's turns are past `policy.budget.turns`'s soft limit,
   not only at the `policy.budget.context` hard limit: it asks for a fresh agent (`--fresh "context"`, the same pick and
   a summary) just as the hard limit does, showing both readings, both limits and the previous run's last `.guard`

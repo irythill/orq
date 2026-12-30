@@ -11,7 +11,7 @@ import { killedRc } from "../process.js";
 import { stateDir } from "../paths.js";
 import { ARCHIVE_DIR, buildArchiveSummary, findArchivedIssue } from "../stats.js";
 import { describe, stopWorktreeProcesses, worktreeProcesses } from "../worktree-processes.js";
-import { aliveOwner } from "./claim.js";
+import { canTakeOver } from "./claim.js";
 import { endedAgentRetained, endedRun } from "./board.js";
 
 export const USAGE = `orq gc [-w <workspace>] [--yes] [--days N] [--json]   remove merged issue worktrees, stale agent state and idle issue folders
@@ -168,7 +168,7 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
       let reason = "", verdict: Row["verdict"] = "REMOVABLE";
       if (status) { verdict = "KEEP"; reason = "uncommitted changes"; }
       const ownerFile = issue && join(ws, ".orquestra", issue, "owner");
-      if (verdict !== "KEEP" && ownerFile && existsSync(ownerFile) && aliveOwner(readFileSync(ownerFile, "utf8"))) {
+      if (verdict !== "KEEP" && ownerFile && existsSync(ownerFile) && !canTakeOver(ws, readFileSync(ownerFile, "utf8"))) {
         verdict = "KEEP"; reason = "issue has a live owner";
       }
       // A child agent of the issue whose state says running and whose pid is alive (the board's rule).
@@ -240,7 +240,7 @@ export async function gc(argv: string[], clock: () => number = Date.now): Promis
       continue;
     }
     const dir = join(orq, name), ownerFile = join(dir, "owner");
-    if (existsSync(ownerFile) && aliveOwner(readFileSync(ownerFile, "utf8"))) {
+    if (existsSync(ownerFile) && !canTakeOver(ws, readFileSync(ownerFile, "utf8"))) {
       archiveRows.push({ issue: name, verdict: "KEEP", reason: "issue has a live owner" });
     } else if (issuesWithWorktree.has(name.toLowerCase())) {
       archiveRows.push({ issue: name, verdict: "KEEP", reason: "issue has a worktree" });

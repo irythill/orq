@@ -12,7 +12,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { spawnSync } from "./spawn.js";
-import { aliveOwner } from "./commands/claim.js";
+import { canTakeOver } from "./commands/claim.js";
 import { writeAtomic } from "./fsutil.js";
 import { persistCiEvent } from "./inbox.js";
 import { issueFromName, issuePattern } from "./issue.js";
@@ -72,10 +72,10 @@ export function claimedIssues(ws: string, worktrees = listWorktrees(ws), pattern
     if (!issueBranches(ws, d, worktrees, pattern).length) continue;
     const f = join(O, d, "owner");
     const t = existsSync(f) ? readFileSync(f, "utf8").trim() : "";
-    const currentAlive = !!t && aliveOwner(t), lastFile = join(O, d, "last-owner");
+    const currentAlive = !!t && !canTakeOver(ws, t), lastFile = join(O, d, "last-owner");
     const lastRaw = existsSync(lastFile) ? readFileSync(lastFile, "utf8").trim() : "";
     const last = !currentAlive ? lastRaw : "";
-    const chosen = currentAlive ? t : last && aliveOwner(last) ? last : "";
+    const chosen = currentAlive ? t : last && !canTakeOver(ws, last) ? last : "";
     const recorded = t || lastRaw;
     out.push({ id: d, owner: /pane=(\S+)/.exec(chosen)?.[1] ?? "", kind: /kind=(\S+)/.exec(chosen)?.[1] ?? "herdr",
       recordedOwner: /pane=(\S+)/.exec(recorded)?.[1] ?? "" });

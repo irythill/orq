@@ -15,7 +15,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "../spawn.js";
-import { conductorIdentity } from "./claim.js";
+import { conductorIdentity, renewConductor } from "./claim.js";
 import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { ackIssue } from "../inbox.js";
@@ -42,6 +42,7 @@ export async function verify(argv: string[]): Promise<number> {
   for (const f of "wrdbo") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
   const out = resolve(o.o), ws = resolve(o.w);
   mkdirSync(dirname(out), { recursive: true });
+  renewConductor(ws); // best effort: keeps this conductor's lease fresh on every launch
   ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
   ackIssue(ws, basename(dirname(out)), conductorIdentity().me);
   rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
