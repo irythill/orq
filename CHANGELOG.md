@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.40.0] — 2026-12-30
+
 ### Added
 - A conductor renews its own claim as it works (its registration's `at`, at most once a minute — a timer in `orq
   conductor`, and every `claim`, `agent`, `verify`, `baseline`, `issue`, `wait` and `inbox` call), so it stays owner
