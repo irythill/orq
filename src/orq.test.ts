@@ -1270,8 +1270,6 @@ test("dash horde page keeps controls keyed, reports transitions, undoes, and ren
     },
   }) as { draw: (s: unknown, force?: string) => void; change: (key: string, choice: string) => Promise<void>; node: (key: string) => { tr: Node; select: Node; commands: Map<string, Node> }; setShow: (value: boolean) => void };
   snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", note: "<b>login expired</b>" }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
-  runtime.draw(snapshot);
-  const select = runtime.node("m:maple").select, options = [...select.children];
   const multiAccount = { ...snapshot, roster: [
     { name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" },
     { name: "amber", agent: "maple", account: "amber", state: "enabled", command: "orq agent off maple amber" },
@@ -1280,6 +1278,7 @@ test("dash horde page keeps controls keyed, reports transitions, undoes, and ren
   runtime.draw(multiAccount);
   assert.equal(runtime.node("c:maple:amber").select.attributes.get("aria-label"), "Control maple amber");
   runtime.draw(snapshot);
+  const select = runtime.node("m:maple").select, options = [...select.children];
   assert.match(tbody.children[0].cells[0].textContent, /maple/);
   assert.match(tbody.children[0].cells[3].textContent, /<b>login expired<\/b>/);
   assert.equal(tbody.children[0].cells[1].textContent.includes("login expired"), false);
