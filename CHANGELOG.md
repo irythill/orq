@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.41.0] — 2026-12-30
+
 ### Changed
 - `orq dash` combines quota and agent/account availability in the wide **The horde** table, with used 5h and weekly
   readings, reset times, one control per row with Undo, and an optional remembered CLI command display. (#399)
