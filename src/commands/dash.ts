@@ -6,6 +6,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync, type ChildProcess } from "../spawn.js";
 import type { Snapshot } from "./board.js";
+import type { Quota } from "./board.js";
+import type { RosterEntry } from "../enabled.js";
 import { boardScope, retentionHours, snapshot } from "./board.js";
 import { FORMATS } from "../agents.js";
 import { stateDir } from "../paths.js";
@@ -94,6 +96,70 @@ export function rosterStatus(e: { state: string; until?: number; reason?: string
   return "on";
 }
 
+export interface HordeRow { key: string; name: string; target: { agent: string; account?: string }; names: string[]; entries?: RosterEntry[]; state: "enabled" | "disabled" | "blocked"; until?: number; reason?: string; block?: { until: number; reason?: string }; lines: Quota[]; kind: "merged" | "agent" | "account" | "orphan"; parentOff?: boolean; parentBlock?: { until: number; reason?: string } }
+
+/** Builds quota and availability rows from a board snapshot, retaining unmatched quota lines. */
+export function hordeRows(roster: RosterEntry[], lines: Quota[], blocks: Record<string, { until: number; reason?: string }>): HordeRow[] {
+  const groups = new Map<string, RosterEntry[]>();
+  for (const entry of roster) groups.set(entry.agent, [...(groups.get(entry.agent) ?? []), entry]);
+  const rows: HordeRow[] = [], used = new Set<Quota>();
+  const status = (entries: RosterEntry[]) => entries.some((e) => e.state === "disabled") ? "disabled" as const : entries.some((e) => e.state === "blocked") ? "blocked" as const : "enabled" as const;
+  for (const [agent, entries] of groups) {
+    const root = entries.find((e) => !e.account), accounts = entries.filter((e) => !!e.account);
+    const matched = (name: string) => lines.filter((q) => q.name.split("/")[0] === name);
+    if (accounts.length <= 1) {
+      const acc = accounts[0], parts = [root, acc].filter((e): e is RosterEntry => !!e), lineNames = [agent, ...(acc ? [acc.name] : [])];
+      const ownLines = lines.filter((q) => lineNames.includes(q.name.split("/")[0])); ownLines.forEach((q) => used.add(q));
+      const state = status(parts), blocked = parts.find((e) => e.state === "blocked");
+      const block = lineNames.map((n) => blocks[n]).find(Boolean);
+      rows.push({ key: "m:" + agent, name: acc ? agent + " / " + acc.name : agent, target: { agent }, names: lineNames, entries: parts, state, ...(blocked ? { until: blocked.until, reason: blocked.reason } : {}), ...(block ? { block } : {}), lines: ownLines, kind: "merged" });
+    } else {
+      const rootState = root?.state ?? "enabled", own = matched(agent); own.forEach((q) => used.add(q));
+      const rootBlock = blocks[agent];
+      rows.push({ key: "a:" + agent, name: agent, target: { agent }, names: [agent], state: rootState, ...(root?.until ? { until: root.until, reason: root.reason } : {}), ...(rootBlock ? { block: rootBlock } : {}), lines: own, kind: "agent" });
+      for (const acc of accounts) {
+        const ownLines = matched(acc.name); ownLines.forEach((q) => used.add(q));
+        const parentBlock = rootState === "blocked" ? { until: root?.until ?? 0, reason: root?.reason } : undefined;
+        rows.push({ key: "c:" + agent + ":" + acc.name, name: acc.name, target: { agent, account: acc.account }, names: [acc.name], state: acc.state === "disabled" ? "disabled" : rootState === "disabled" ? "disabled" : rootState === "blocked" ? "blocked" : acc.state,
+          ...(acc.state === "blocked" ? { until: acc.until, reason: acc.reason } : parentBlock ? parentBlock : {}), ...(blocks[acc.name] ? { block: blocks[acc.name] } : {}), lines: ownLines, kind: "account", parentOff: rootState === "disabled", parentBlock });
+      }
+    }
+  }
+  for (const q of lines) if (!used.has(q)) rows.push({ key: "o:" + q.name, name: q.name, target: { agent: "" }, names: [], state: "enabled", lines: [q], kind: "orphan" });
+  return rows;
+}
+
+/** Plans one-row transitions as existing CLI actions, preserving block ordering and exact undo state. */
+export function hordeSteps(row: HordeRow, to: string, previous?: HordeRow): { action: string; args: Record<string, unknown> }[] {
+  const names = row.names, target = row.target, steps: { action: string; args: Record<string, unknown> }[] = [];
+  const off = (t: HordeRow["target"]) => steps.push({ action: "agent.off", args: t });
+  const on = (t: HordeRow["target"]) => steps.push({ action: "agent.on", args: t });
+  if (to === "off") { off(row.kind === "merged" ? { agent: target.agent } : target); for (const n of names) if (row.block || row.state === "blocked" || previous?.state === "blocked") steps.push({ action: "unblock", args: { name: n } }); }
+  else if (to === "on") {
+    const targets = row.kind === "merged" ? (row.entries ?? []).filter((e) => e.state === "disabled").map((e) => e.account ? { agent: e.agent, account: e.account } : { agent: e.agent }) : row.state === "disabled" ? [target] : [];
+    for (const t of targets) on(t);
+    for (const n of names) if (row.block || row.state === "blocked" || row.parentBlock) steps.push({ action: "unblock", args: { name: n } });
+  }
+  else if (to === "day" || to === "quota") { const name = row.kind === "account" ? row.name : row.target.agent; steps.push({ action: "block", args: { name, ...(to === "day" ? { days: 1 } : { quota: true }) } }); if (row.state === "disabled") on(target); }
+  else if (to === "restore" && previous) {
+    if (previous.state === "disabled") off(target); else if (row.state === "disabled") on(target);
+    for (const n of names) { const old = (previous as HordeRow & { block?: { until: number; reason?: string } }).block; const cur = (row as HordeRow & { block?: { until: number; reason?: string } }).block;
+      if (old && old.until * 1000 > Date.now()) steps.push({ action: "block", args: { name: n, until: old.until, reason: old.reason ?? "" } }); else if (!old && cur) steps.push({ action: "unblock", args: { name: n } }); }
+  }
+  return steps;
+}
+
+/** Self-contained row builder embedded in the dashboard page for its polling renderer. */
+export function hordeRowsPage(s: { roster?: RosterEntry[]; quota?: { lines: Quota[] }; blocks?: Record<string, { until: number; reason?: string }> }): unknown[] {
+  const entries=s.roster||[],lines=(s.quota&&s.quota.lines)||[],groups=new Map<string,RosterEntry[]>(),used=new Set<Quota>(),out: unknown[]=[];
+  for(const e of entries)groups.set(e.agent,[...(groups.get(e.agent)||[]),e]);
+  const match=(n:string)=>lines.filter(q=>q.name.split('/')[0]===n);
+  for(const [agent,es] of groups){const root=es.find(e=>!e.account),accs=es.filter(e=>e.account),st=(xs:RosterEntry[])=>xs.some(e=>e.state==='disabled')?'disabled':xs.some(e=>e.state==='blocked')?'blocked':'enabled';
+    if(accs.length<=1){const a=accs[0],names=[agent,...(a?[a.name]:[])],qs=lines.filter(q=>names.includes(q.name.split('/')[0]));qs.forEach(q=>used.add(q));const state=st([root,a].filter(Boolean) as RosterEntry[]),b=[root,a].find(e=>e&&e.state==='blocked');out.push({key:'m:'+agent,name:a?agent+' / '+a.name:agent,target:{agent,...(a?{account:a.account}:{})},names,state,until:b?.until,reason:b?.reason,lines:qs,kind:'merged',block:names.map(n=>(s.blocks||{})[n]).find(Boolean)});
+    }else{const state=root?.state||'enabled',qs=match(agent);qs.forEach(q=>used.add(q));out.push({key:'a:'+agent,name:agent,target:{agent},names:[agent],state,until:root?.until,reason:root?.reason,lines:qs,kind:'agent',block:(s.blocks||{})[agent]});for(const a of accs){const own=match(a.name);own.forEach(q=>used.add(q));const parentBlock=state==='blocked'?{until:root?.until,reason:root?.reason}:undefined;out.push({key:'c:'+agent+':'+a.name,name:a.name,target:{agent,account:a.account},names:[a.name],state:a.state==='disabled'||state==='disabled'?'disabled':state==='blocked'?'blocked':a.state,until:a.until||parentBlock?.until,reason:a.reason||parentBlock?.reason,lines:own,kind:'account',parentOff:state==='disabled',parentBlock,block:(s.blocks||{})[a.name]})}}}
+  for(const q of lines)if(!used.has(q))out.push({key:'o:'+q.name,name:q.name,target:{},names:[],state:'enabled',lines:[q],kind:'orphan'});return out;
+}
+
 const CSS = `
 :root{color-scheme:dark light;
   --bg:#18161e;--panel:#221f29;--panel2:#2a2634;--ink:#f0ece0;--ink2:#cac5b8;--mut:#9089a0;--line:#3e3c4c;--line2:#68647c;
@@ -133,9 +199,6 @@ h2{font-size:14px;margin:0 0 12px;text-transform:uppercase;letter-spacing:.06em;
 .chip.lv-warn .n{color:var(--warn)}.chip.lv-over .n{color:var(--err)}.chip.lv-ok .n{color:var(--ok)}
 main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .wide{grid-column:1/-1}
-.avail{display:grid;grid-template-columns:minmax(0,180px) minmax(0,1fr) auto;gap:12px;align-items:baseline;padding:3px 0}
-.avail-acct b{padding-left:16px;font-weight:400}
-.avail-cmd{cursor:copy;font-size:12px;color:var(--mut)}
 .muted{color:var(--mut)}
 .text-err{color:var(--err)}
 .group+.group{margin-top:16px}
@@ -162,10 +225,7 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 #queue.compact .cards{display:flex;align-items:center;gap:8px;font-size:13px}
 #queue.compact h2{display:inline;margin:0;font-size:12px}
 #queue.compact>.frame{display:flex;align-items:center;gap:10px;padding:10px 16px}
-.quota-row{display:grid;grid-template-columns:96px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid var(--line)}
-.quota-row:first-child{border-top:0}
-.qname{display:block}
-.qbars{display:grid;gap:3px;min-width:0}
+.horde-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}.horde-table{table-layout:auto}.horde-table th{position:static}.horde-table td:first-child{font-weight:600}.horde-table select{max-width:100%;font:inherit;font-size:12px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:4px}.horde-meter{min-width:130px}.horde-meta{font-size:11px;color:var(--mut);overflow-wrap:anywhere}.horde-sub td:first-child{padding-left:24px;font-weight:400}.horde-cmd{font-size:11px;color:var(--mut);cursor:copy}.horde-shared{font-size:11px;color:var(--warn)}
 .qbar{height:9px;background:var(--panel2);border:1px solid var(--line);position:relative}
 .qfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--c) 0 6px,transparent 6px 8px)}
 .qfill.lv-ok{--c:var(--ok)}.qfill.lv-warn{--c:var(--warn)}.qfill.lv-over{--c:var(--err)}.qfill.lv-unknown{--c:var(--line2)}
@@ -173,9 +233,6 @@ main{max-width:1320px;margin:auto;padding:20px;display:grid;gap:16px;grid-templa
 table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
 th,td{text-align:left;border-top:1px solid var(--line);padding:7px 6px;vertical-align:middle}
 th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em}
-th:nth-child(1),td:nth-child(1){width:9%}th:nth-child(2),td:nth-child(2){width:14%}th:nth-child(3),td:nth-child(3){width:19%}
-th:nth-child(4),td:nth-child(4){width:8%}th:nth-child(5),td:nth-child(5){width:9%}th:nth-child(6),td:nth-child(6){width:8%}
-th:nth-child(7),td:nth-child(7){width:19%}th:nth-child(8),td:nth-child(8){width:14%}
 .apprcell{display:flex;align-items:center;gap:6px;min-width:0}
 .apprbar{width:64px;height:8px;background:var(--panel2);border:1px solid var(--line);flex:none}
 .apprfill{height:100%;background-image:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
@@ -191,6 +248,7 @@ dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
 @media(max-width:780px){main{grid-template-columns:1fr;padding:12px}.wide{grid-column:auto}header{padding:12px}.pixel-box>.frame{padding:12px}}
+@media(max-width:620px){.horde-table,.horde-table tbody{display:block}.horde-table thead{position:absolute;clip:rect(0 0 0 0);clip-path:inset(50%);height:1px;width:1px;overflow:hidden}.horde-table tr{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);padding:6px 0}.horde-table td{width:auto!important;border:0;padding:4px}.horde-table td:first-child{grid-column:1/-1}.horde-table td:nth-child(4){grid-column:1}.horde-table td:nth-child(5){grid-column:2;grid-row:3}.horde-meter{min-width:0}}
 @media(max-width:420px){#mascot{width:64px;height:77px}h1{font-size:16px}.chip{min-width:72px;padding:6px 9px}}
 `;
 
@@ -212,9 +270,8 @@ export const DASH_HTML = `<!doctype html>
 <section id="queue" class="wide pixel-box"><div class="frame"><h2>Test queue</h2><div class="cards"></div></div></section>
 <section id="agents" class="wide pixel-box"><div class="frame"><h2>Agents</h2><div class="cards"></div></div></section>
 <section id="inbox" class="wide pixel-box"><div class="frame"><h2>Inbox</h2><div class="cards"></div></div></section>
-<section id="quota" class="pixel-box"><div class="frame"><h2>Quota</h2><div class="cards"></div></div></section>
+<section id="horde" class="wide pixel-box"><div class="frame"><div class="horde-head"><h2>The horde</h2><label><input id="horde-cli-toggle" type="checkbox"> Show CLI commands</label></div><table class="horde-table"><thead><tr><th>Name</th><th>5h</th><th>Week</th><th>State</th><th>Control</th></tr></thead><tbody></tbody></table></div></section>
 <section id="ci" class="pixel-box"><div class="frame"><h2>CI</h2><div class="cards"></div></div></section>
-<section id="availability" class="wide pixel-box"><div class="frame"><h2>Availability · orq pick</h2><div class="cards"></div></div></section>
 <section id="scoreboard" class="wide pixel-box"><div class="frame"><h2>Scoreboard · 7 days</h2><div class="scroll"></div></div></section>
 <section id="issues" class="wide pixel-box"><div class="frame"><h2>Issues</h2><div class="cards"></div></div></section>
 <section id="tools" class="wide pixel-box"><div class="frame"><h2>Tools</h2><button id="gc" class="action" type="button">GC report</button></div></section>
@@ -404,30 +461,15 @@ function renderInbox({events,total}){
 
 function tickAgents(){if(!online||!lastSnapshot)return;const at=Date.parse(lastSnapshot.at),now=Date.now();for(const a of lastSnapshot.agents||[]){const card=[...document.querySelectorAll('.agent[data-unit]')].find(n=>n.dataset.unit===a.unit),state=card?.querySelector('.agent-state');if(state)state.textContent=a.state+' · '+dur(liveSecs(a.secs||0,a.state,at,now,online))}}
 
-function renderQuota(s){const c=box('quota');c.replaceChildren();const lines=(s.quota&&s.quota.lines)||[];
-  for(const q of lines){
-    const row=el('div','quota-row'),label=q.name+(q.off?' (off)':''),name=el('span','qname trunc',label,label),bars=el('div','qbars');
-    const fiveLv=quotaLevel(String(q.five)),weekLv=quotaLevel(String(q.week));
-    bars.append(qbar(pctOf(q.five),fiveLv),qbar(pctOf(q.week),weekLv));
-    const resetAt=q.reset5h??q.resetWeek,resetTxt=resetAt?new Date(resetAt*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
-    const meta=el('div','qmeta',quotaMetric('5h',String(q.five))+' · '+quotaMetric('week',String(q.week))+(resetTxt?' · resets '+resetTxt:''));
-    row.append(name,bars,meta);
-    const worst=fiveLv==='over'||weekLv==='over'?'over':fiveLv==='warn'||weekLv==='warn'?'warn':fiveLv;
-    if(prevLevel.get(q.name)!==undefined&&prevLevel.get(q.name)!==worst)flash(row);
-    prevLevel.set(q.name,worst);
-    c.append(row);
-  }
-  if(!lines.length)c.append(el('div','muted','No quota data'))}
-
-function renderAvailability(s){const c=box('availability');c.replaceChildren();const list=s.roster||[];
-  const when=t=>new Date(t*1000).toLocaleString([],{month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-  for(const e of list){const r=el('div','row avail'+(e.account?' avail-acct':'')),cmd=el('code','avail-cmd',e.command,'Click to copy');
-    cmd.onclick=()=>{navigator.clipboard?.writeText(e.command).then(()=>flash(cmd),()=>{})};
-    const actions=el('span','avail-actions');const target=e.account?{agent:e.agent,account:e.account}:{agent:e.agent};
-    if(e.state==='disabled')actions.append(actionButton('On','agent.on',target));else actions.append(actionButton('Off','agent.off',target));
-    if(e.state==='blocked')actions.append(actionButton('Unblock','unblock',{name:e.name}));else{actions.append(actionButton('Block 1 day','block',{name:e.name,days:1}));actions.append(actionButton('Until quota reset','block',{name:e.name,quota:true}))}
-    r.append(el('b','trunc',e.account?e.account:e.agent),el('span',e.state==='disabled'?'text-err':e.state==='blocked'?'level-warn':'level-ok',rosterStatus(e,when)),cmd,actions);c.append(r)}
-  if(!list.length)c.append(el('div','muted','No agents configured'))}
+const hordeRowsPage=${hordeRowsPage};
+const hordeBusy=new Set(),hordeNodes=new Map(),hordePrevious=new Map();
+let showHordeCli=false;
+function hordeReset(q,kind){const n=kind==='5h'?q.reset5h:q.resetWeek;return n?new Date(n*1000).toLocaleString([],{weekday:kind==='week'?'short':undefined,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):''}
+function hordeMeter(q,kind){if(!q)return el('span','muted','no quota data');const v=String(kind==='5h'?q.five:q.week),pct=pctOf(v),lv=quotaLevel(v),wrap=el('div','horde-meter'),bar=qbar(pct,lv),meta=el('div','horde-meta',quotaMetric(kind,v)+(hordeReset(q,kind)?' · '+hordeReset(q,kind):''));wrap.append(bar,meta);return wrap}
+function hordePageRows(s){const entries=s.roster||[],lines=(s.quota&&s.quota.lines)||[],groups=new Map(),used=new Set(),out=[];for(const e of entries){if(!groups.has(e.agent))groups.set(e.agent,[]);groups.get(e.agent).push(e)}const match=n=>lines.filter(q=>q.name.split('/')[0]===n);for(const [agent,es] of groups){const root=es.find(e=>!e.account),accs=es.filter(e=>e.account),st=xs=>xs.some(e=>e.state==='disabled')?'disabled':xs.some(e=>e.state==='blocked')?'blocked':'enabled';if(accs.length<=1){const a=accs[0], names=[agent,...(a?[a.name]:[])], qs=lines.filter(q=>names.includes(q.name.split('/')[0]));qs.forEach(q=>used.add(q));const state=st([root,a].filter(Boolean)),b=[root,a].find(e=>e&&e.state==='blocked');out.push({key:'m:'+agent,name:a?agent+' / '+a.name:agent,target:{agent,...(a?{account:a.account}:{})},names,state,until:b&&b.until,reason:b&&b.reason,lines:qs,kind:'merged',block:names.map(n=>(s.blocks||{})[n]).find(Boolean)})}else{const state=root?root.state:'enabled',qs=match(agent);qs.forEach(q=>used.add(q));out.push({key:'a:'+agent,name:agent,target:{agent},names:[agent],state,until:root&&root.until,reason:root&&root.reason,lines:qs,kind:'agent',block:(s.blocks||{})[agent]});for(const a of accs){const own=match(a.name);own.forEach(q=>used.add(q));const parentBlock=state==='blocked'?{until:root.until,reason:root.reason}:null;out.push({key:'c:'+agent+':'+a.name,name:a.name,target:{agent,account:a.account},names:[a.name],state:a.state==='disabled'||state==='disabled'?'disabled':state==='blocked'?'blocked':a.state,until:a.until||(parentBlock&&parentBlock.until),reason:a.reason||(parentBlock&&parentBlock.reason),lines:own,kind:'account',parentOff:state==='disabled',parentBlock,block:(s.blocks||{})[a.name]})}}}for(const q of lines)if(!used.has(q))out.push({key:'o:'+q.name,name:q.name,target:{},names:[],state:'enabled',lines:[q],kind:'orphan'});return out}
+function hordeState(row){if(row.state==='disabled')return 'off'+(row.block?' · block also active':'');if(row.state==='blocked')return rosterStatus({state:'blocked',until:row.until,reason:row.reason},t=>new Date(t*1000).toLocaleString());if(row.parentOff)return 'off · agent '+row.name+' is off';if(row.parentBlock)return 'blocked via agent';return 'on'}
+async function hordeChange(row,select){if(hordeBusy.has(row.key))return;hordeBusy.add(row.key);const target=select.value,steps=target==='on'?(row.state==='disabled'?[{action:'agent.on',args:row.target}]:[]).concat(row.names.filter(n=>row.block).map(name=>({action:'unblock',args:{name}}))):target==='off'?[{action:'agent.off',args:row.target},...row.names.filter(n=>row.block).map(name=>({action:'unblock',args:{name}}))]:[{action:'block',args:{name:row.kind==='account'?row.name:row.target.agent,...(target==='day'?{days:1}:target==='quota'?{quota:true}:{})}},...(row.state==='disabled'?[{action:'agent.on',args:row.target}]:[])];let failure='';for(const step of steps){const result=await action(step.action,step.args);if(!result||!result.ok){failure=result&&(result.output||result.error)||'Action failed';break}}const r=await fetch('/api/board',{cache:'no-store'});if(r.ok){const next=await r.json();update(next);const actual=hordePageRows(next).find(x=>x.key===row.key);toast(failure?'Failed: '+failure+' · now '+(actual?hordeState(actual):'row missing'):('Updated · '+(actual?hordeState(actual):'state refreshed')))}else toast('Action failed · dashboard offline');hordeBusy.delete(row.key)}
+function renderHorde(s){const body=document.querySelector('#horde tbody'),rows=hordeRowsPage(s),keep=new Set(rows.map(x=>x.key));for(const [k,n] of hordeNodes)if(!keep.has(k)){n.remove();hordeNodes.delete(k)}for(const row of rows){let tr=hordeNodes.get(row.key);if(!tr){tr=el('tr');tr.dataset.key=row.key;const name=el('td'),five=el('td'),week=el('td'),state=el('td'),control=el('td'),select=el('select');select.setAttribute('aria-label','Control '+row.name);for(const [v,l] of [['on','On'],['quota','Off until quota reset'],['day','Off for 1 day'],['off','Off']]){const o=el('option','',l);o.value=v;select.append(o)}select.addEventListener('change',()=>hordeChange(hordeNodes.get(row.key).dataset.rowData,select));control.append(select);tr.append(name,five,week,state,control);hordeNodes.set(row.key,tr)}tr.dataset.rowData=row;tr.cells[0].textContent=row.name;tr.cells[1].replaceChildren(...row.lines.slice(0,1).map(q=>hordeMeter(q,'5h')));tr.cells[2].replaceChildren(...row.lines.slice(0,1).map(q=>hordeMeter(q,'week')));if(!row.lines.length){tr.cells[1].textContent='no quota data';tr.cells[2].textContent='no quota data'}tr.cells[3].textContent=hordeState(row);const select=tr.cells[4].firstChild;select.disabled=!actionToken||row.kind==='orphan';select.title=select.disabled?(!actionToken?'Open the token URL printed by this orq dash run to enable actions':'Actions are disabled for this row'):'';if(document.activeElement!==select){const old=select.value;while(select.options.length>4)select.remove(4);if(row.state==='blocked'){const blocked=el('option','','Blocked until '+hordeState(row));blocked.value='blocked';blocked.disabled=true;select.insertBefore(blocked,select.firstChild)}select.value=row.state==='disabled'?'off':'on';if(row.lines.some(q=>q.reset5h||q.resetWeek))select.options[2].disabled=false;else select.options[2].disabled=true;if(old==='quota'&&select.options[2].disabled)select.value=row.state==='disabled'?'off':'on'}if(showHordeCli&&row.kind!=='orphan'){let cmd=tr.querySelector('.horde-cmd');if(!cmd){cmd=el('code','horde-cmd');tr.cells[0].append(document.createElement('br'),cmd)}cmd.textContent='orq agent off '+row.target.agent+(row.target.account?' '+row.target.account:'')+' · orq agent on '+row.target.agent+(row.target.account?' '+row.target.account:'');cmd.onclick=()=>navigator.clipboard?.writeText(cmd.textContent).then(()=>flash(cmd),()=>{})}else tr.querySelector('.horde-cmd')?.remove();body.append(tr)}}
 
 function renderCi(s){const c=box('ci');c.replaceChildren();const entries=(s.ci&&s.ci.entries)||[];
   for(const e of entries){const r=el('div','row'),state=String(e.state||'unknown');
@@ -478,7 +520,7 @@ function renderIssues(payload){const c=box('issues');c.replaceChildren();const i
 
 function update(s){
   lastSnapshot=s;
-  renderQueue(s);renderAgents(s);renderQuota(s);renderCi(s);renderAvailability(s);drawStats(s.scoreboard||[]);
+  renderQueue(s);renderAgents(s);renderHorde(s);renderCi(s);drawStats(s.scoreboard||[]);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
   const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
   const queueSize=((s.queue&&s.queue.holders)||[]).length+((s.queue&&s.queue.waiters)||[]).length;
@@ -508,7 +550,7 @@ async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-sto
 async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(r.ok)renderInbox(await r.json())}catch{}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();pollInbox();
-document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
+const cliToggle=document.getElementById('horde-cli-toggle');try{showHordeCli=localStorage.getItem('orq-horde-cli')==='true';cliToggle.checked=showHordeCli}catch{}cliToggle.addEventListener('change',()=>{showHordeCli=cliToggle.checked;try{localStorage.setItem('orq-horde-cli',String(showHordeCli))}catch{}if(lastSnapshot)renderHorde(lastSnapshot)});document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
 document.getElementById('tail-close').addEventListener('click',closeTail);document.addEventListener('keydown',event=>{if(event.key==='Escape'&&!document.getElementById('tail-panel').hidden&&!document.querySelector('dialog[open]'))closeTail()});
 </script></body></html>`;
 
@@ -895,15 +937,19 @@ async function performAction(action: DashAction, options: DashServerOptions): Pr
     return { ok: result.code === 0, output: result.output };
   }
   if (action.action === "block" || action.action === "unblock") {
-    if (action.action === "unblock" ? !only("name") : !only("name", "days", "quota", "reason")) return { ok: false, output: "Unexpected block action argument" };
+    if (action.action === "unblock" ? !only("name") : !only("name", "days", "quota", "reason", "until")) return { ok: false, output: "Unexpected block action argument" };
     if (typeof action.name !== "string" || !roster.some((e) => e.name === action.name)) return { ok: false, output: "Unknown agent or account" };
     if (action.action === "unblock") {
       const result = runCli(["block", "-r", action.name]);
       return { ok: result.code === 0, output: result.output };
     }
     const args = ["block", action.name];
-    if (action.quota === true && action.days === undefined) args.push("--quota");
-    else if (action.days === 1 && action.quota !== true) args.push("--days", "1");
+    if (typeof action.until === "number" && action.days === undefined && action.quota === undefined && Number.isFinite(action.until) && action.until * 1000 > Date.now() && action.until * 1000 <= Date.now() + 365 * 86400_000) {
+      const d = new Date(Math.ceil(action.until / 60) * 60_000);
+      const pad = (n: number) => String(n).padStart(2, "0");
+      args.push("--until", `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+    } else if (action.quota === true && action.days === undefined && action.until === undefined) args.push("--quota");
+    else if (action.days === 1 && action.quota !== true && action.until === undefined) args.push("--days", "1");
     else return { ok: false, output: "Choose a one day block or quota reset" };
     if (action.reason !== undefined) {
       if (typeof action.reason !== "string" || action.reason.length > 500) return { ok: false, output: "Invalid reason" };

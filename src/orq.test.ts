@@ -32,7 +32,7 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, DASH_HTML, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { createDashServer, DASH_HTML, evictExpiredTailCache, hordeRows, hordeSteps, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
 import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
@@ -1079,6 +1079,30 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
   assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash horde rows merge one account, keep several accounts separate, and retain quota-only lines", () => {
+  const entries = roster({ agents: { maple: { quota: ["amber", "jade"], accounts: { amber: {}, jade: {} } }, birch: {}, cedar: { quota: "cedar-login" } } }, {});
+  const lines = [
+    { name: "maple/fast", five: "72%", week: "20%" }, { name: "amber", five: "30%", week: "40%" },
+    { name: "cedar-login", five: "?", week: "-", note: "login expired: renew" }, { name: "ghost/group", five: "90%", week: "81%" },
+  ];
+  const rows = hordeRows(entries, lines, {});
+  assert.deepEqual(rows.map((r) => [r.name, r.kind, r.lines.map((q) => q.name)]), [
+    ["maple", "agent", ["maple/fast"]], ["amber", "account", ["amber"]], ["jade", "account", []],
+    ["birch", "merged", []], ["cedar / cedar-login", "merged", ["cedar-login"]], ["ghost/group", "orphan", ["ghost/group"]],
+  ]);
+  assert.equal(rows[0].lines[0], rows[0].lines[0]);
+});
+
+test("dash horde transition steps keep blocks first and target only the selected account", () => {
+  const row = { key: "c:maple:amber", name: "amber", target: { agent: "maple", account: "amber" }, names: ["amber"], state: "disabled" as const, lines: [], kind: "account" as const, block: { until: 5000, reason: "busy" } };
+  assert.deepEqual(hordeSteps(row, "day"), [{ action: "block", args: { name: "amber", days: 1 } }, { action: "agent.on", args: row.target }]);
+  assert.deepEqual(hordeSteps(row, "off"), [{ action: "agent.off", args: row.target }]);
+  assert.deepEqual(hordeSteps({ ...row, state: "blocked" }, "on"), [{ action: "unblock", args: { name: "amber" } }]);
+  assert.deepEqual(hordeSteps(row, "on"), [{ action: "agent.on", args: row.target }, { action: "unblock", args: { name: "amber" } }]);
+  const previous = { ...row, state: "blocked" as const, block: { until: Math.floor(Date.now() / 1000) + 300, reason: "quota" } };
+  assert.deepEqual(hordeSteps(row, "restore", previous).map((x) => x.action), ["agent.off", "block"]);
 });
 
 test("dash: only live agents get cards, recent ended ones are listed, old ones dropped", () => {
