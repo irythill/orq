@@ -15,6 +15,7 @@ import { stateDir } from "../paths.js";
 import { readPane } from "./agent.js";
 import { ANSWER_MAX_BYTES, answerFile, assembleIssues } from "../issues.js";
 import { alive } from "../lock.js";
+import { field } from "../lease.js";
 import { recordPick } from "./pick.js";
 import { campSceneSvg, campSpriteSymbols, faviconDataUri, mascotSvgs } from "./dash-art.js";
 import { DASH_FONT } from "./dash-font.js";
@@ -57,6 +58,12 @@ export function splitAgents<T extends { state: string; age?: number }>(list: T[]
   const ended = list.filter((a) => a.state !== "running" && a.state !== "idle" && (a.age ?? Infinity) <= recentSecs)
     .sort((x, y) => (x.age ?? 0) - (y.age ?? 0));
   return { live, ended };
+}
+
+/** A run's state for display: one the user asked to stop is recorded as a failure with reason=stopped, but is not one.
+ *  Also embedded in the page via `${runState}` — keep it self-contained. */
+export function runState(run: { state: string; reason?: string }): string {
+  return run.state === "fail" && run.reason === "stopped" ? "stopped" : run.state;
 }
 
 /** Last path segment of a workspace path, for group headings. Also embedded in the page via `${shortWorkspace}`. */
@@ -568,6 +575,7 @@ ${campColorSlots}
 ${campRestoreText}
 ${campOrcs}
 ${splitAgents}
+${runState}
 ${shortWorkspace}
 ${quotaMetric}
 ${liveSecs}
@@ -658,11 +666,13 @@ async function stopAgent(a){
   if(stops.has(a.unit))return;
   stops.set(a.unit,'asking');
   try{
-    const note='Stop '+(a.display||a.agent||'agent')+(a.title?' · '+a.title:'')+' ('+a.issue+'/'+a.label+')?\\n\\nThere is no undo. Uncommitted work stays in the worktree.';
+    const name=a.display||a.agent||'agent',run=a.issue+'/'+a.label;
+    const note='Stop '+name+(a.title?' · '+a.title:'')+' ('+run+')?\\n\\nThere is no undo. Uncommitted work stays in the worktree.';
     if(!await confirmWork('agent.stop',{unit:a.unit},note))return;
     stops.set(a.unit,'stopping');paintStops();
     const result=await action('agent.stop',{unit:a.unit,confirm:true},true);
-    toast((result?.message||result?.error||result?.output||'Could not stop the agent')+(result?.dirty?'\\nUncommitted changes were left in the worktree.':''));
+    toast(result?.outcome==='stopped'?'Stopped '+name+' · '+run+'.'+(result.dirty?' Uncommitted changes stay in the worktree.':''):
+      result?.message||result?.error||result?.output||'Could not stop the agent');
     await Promise.allSettled([loadBoard(),loadInbox()]);
   }finally{stops.delete(a.unit);paintStops()}
 }
@@ -712,7 +722,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
   }
   if(!live.length)c.append(el('span','muted','No live agents'));
   if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus();else focusAgents()}
-  if(focusedStop){const entry=stopButtons.get(focusedStop);if(entry)entry.button.focus();if(document.activeElement!==entry?.button)focusAgents()}}
+  if(focusedStop){const entry=stopButtons.get(focusedStop);if(entry)entry.button.focus();if(!entry||document.activeElement!==entry.button)focusAgents()}}
 /** Where the focus goes when the card that held it is gone. */
 function focusAgents(){document.getElementById('agents').focus({preventScroll:true})}
 
@@ -721,9 +731,9 @@ function renderEndedAgents(s){const c=box('ended-agents'),{ended}=splitAgents(s.
   if(!ended.length){c.append(el('span','muted','No ended agents')); return}
   const d=el('details','ended');d.open=endedOpen;d.addEventListener('toggle',()=>{endedOpen=d.open});
   d.append(el('summary','muted',ended.length+' ended in the last 24h'));
-  for(const a of ended){const r=el('div','row'),st=endText[a.state]||a.state;
+  for(const a of ended){const r=el('div','row'),state=runState(a),st=endText[state]||state;
     r.append(el('b','',a.issue+'/'+a.label),el('span','muted',' · '+(a.display||a.agent||'?')+' · '),
-      el('span',a.state==='ok'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
+      el('span',state==='ok'||state==='stopped'?'':'text-err',st),el('span','muted',' · '+dur(a.age||0)+' ago'));d.append(r)}
   c.append(d)}
 
 function tintOrc(node,slot){
@@ -1443,7 +1453,7 @@ function update(s,forceHordeKey){
   lastSnapshot=s;
   renderCamp(s);renderAgents(s);renderEndedAgents(s);renderIssuesSection();renderHorde(s,forceHordeKey);renderCi(s);renderQueue(s);
   const runningAgents=(s.agents||[]).filter(a=>a.state==='running').length;
-  const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>a.state==='fail'||a.state==='died'||a.state==='killed').length;
+  const failedAgents=splitAgents(s.agents||[]).ended.filter(a=>['fail','died','killed'].includes(runState(a))).length;
   const redCi=((s.ci&&s.ci.entries)||[]).filter(e=>e.state==='failed').length;
   let tightest;
   for(const q of (s.quota&&s.quota.lines)||[]){if(q.off)continue;
@@ -1528,7 +1538,7 @@ function cleanTail(text: string): string {
 
 /** Resolves tail data from a unit in the current dashboard snapshot, never from a client supplied path. */
 function agentTail(unit: string, board: Snapshot, options: DashServerOptions): TailReply | undefined {
-  const agent = board.agents.find((item) => item.unit === unit);
+  const found = board.agents.find((item) => item.unit === unit), agent = found && { ...found, state: runState(found) };
   if (!agent || !agent.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(agent.workspace)) return undefined;
   const stateFile = join(stateDir(), "agents", `${unit}.json`);
   let run: { prefix?: string; at?: string };
@@ -1794,7 +1804,7 @@ async function stopAction(action: DashAction, options: DashServerOptions, previe
   const agent = board.agents.find((item) => item.unit === unit);
   if (!agent) return refuse("Unknown agent");
   if (!agent.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(agent.workspace)) return refuse("Agent belongs to a workspace outside this dash");
-  if (agent.state !== "running" && agent.state !== "idle") return refuse(`This agent has already ended (${agent.state})`);
+  if (agent.state !== "running" && agent.state !== "idle") return refuse(`This agent has already ended (${runState(agent)})`);
   if (stopping.has(unit)) return refuse("This agent is already being stopped", 409);
   const key = JSON.stringify([action.action, unit]);
   if (action.preview === true) {
@@ -2028,6 +2038,14 @@ function scrub(value: unknown): unknown {
   return value;
 }
 
+/** Gives the event of a run the user stopped its own quiet status. The event records the reason only in its line,
+ *  between the title and the answer's path, which are free text. */
+function inboxOutcome(event: Listed): Listed {
+  const fields = event.line.slice(event.line.indexOf(event.title) + event.title.length).split(" answer: ")[0];
+  const status = event.kind === "done" ? runState({ state: event.status, reason: field(fields, "reason") }) : event.status;
+  return status === event.status ? event : { ...event, status, loud: false };
+}
+
 /** Creates the dashboard handler with token and same-origin authorization for its small action API. */
 export function createDashHandler(options: DashServerOptions) {
   let statsAt = 0, statsValue: unknown, issuesAt = 0, issuesValue: unknown;
@@ -2137,7 +2155,7 @@ export function createDashHandler(options: DashServerOptions) {
         if (!inboxValue || inboxSig !== sig || Date.now() - inboxAt >= 15_000) {
           const all = options.getInbox ? await options.getInbox() : undefined;
           const source = all?.events ?? listUnacked(workspaces);
-          const events = source.toSorted((a, b) => Number(b.loud) - Number(a.loud) || b.at - a.at).slice(0, 100)
+          const events = source.map(inboxOutcome).sort((a, b) => Number(b.loud) - Number(a.loud) || b.at - a.at).slice(0, 100)
             .map(({ id, at, kind, state, owner, issue, title, status, loud, answer }) => {
               const file = answer && basename(answer);
               return { id, at, kind, state, owner, issue, title, status, loud,

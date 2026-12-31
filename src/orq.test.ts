@@ -635,6 +635,21 @@ test("dash inbox API puts even the oldest failure first before capping the paylo
   } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
 });
 
+test("dash inbox shows a requested stop as stopped, not among the failures", async (t) => {
+  const event = (id: string, at: number, title: string, fields: string, loud = true) => ({ id, at, kind: "done" as const, owner: "alice", title, loud, state: "pending" as const,
+    status: /status=(\S+)/.exec(fields)![1], line: `[ORQ AGENT DONE] ${title} ${fields} answer: /ws/reason=stopped/impl.out.md` });
+  const events = [event("ok", 4, "t", "status=ok rc=0", false), event("stopped", 3, "fix reason=filter", "status=fail rc=3 reason=stopped dirty=yes"),
+    event("killed", 2, "t", "status=killed rc=137"), event("failed", 1, "fix reason=stopped", "status=fail rc=3 reason=filter")];
+  const server = createDashServer({ getBoard: async () => { throw Error("not needed"); }, getInbox: async () => ({ events, total: events.length }) });
+  try { await new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(0, "127.0.0.1", ok); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  try {
+    const payload = await (await fetch(`http://127.0.0.1:${address.port}/api/inbox`)).json() as { events: { id: string; status: string; loud: boolean }[] };
+    assert.deepEqual(payload.events.map((e) => [e.id, e.status, e.loud]), [["killed", "killed", true], ["failed", "fail", true], ["ok", "ok", false], ["stopped", "stopped", false]]);
+  } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
+});
+
 test("dash inbox API scopes, orders, scrubs and caps read-only inbox events", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "orq-dash-inbox-")), ws = join(root, "workspace"), other = join(root, "other");
   try { await withInboxState(async () => {
@@ -781,6 +796,8 @@ test("dash agent tails use recorded run artifacts, bound logs, scrub output and 
     assert.match(String((await tail("missing")).notice), /Log file is missing/);
     assert.match(String((await tail("reused")).notice), /prefix has been reused/);
     assert.equal((await tail("absent")).status, 404);
+    board.agents.push({ ...live("halted", "ABC-123"), state: "fail", reason: "stopped" });
+    assert.equal((await tail("halted")).state, "stopped");
     const crossSite = await fetch(`${base}/api/agents/headless/tail`, { headers: { "Sec-Fetch-Site": "cross-site" } }); assert.equal(crossSite.status, 403); await crossSite.text();
     board.agents.push({ ...live("foreign", "ABC-123"), workspace: join(root, "outside") });
     assert.equal((await tail("foreign")).status, 404);
@@ -1134,7 +1151,7 @@ test("dash agent stop previews, confirms and reports each outcome without a seco
   const workspace = mkdtempSync(join(tmpdir(), "orq-dash-stop-")), token = "stop-token";
   t.after(() => rmSync(workspace, { recursive: true, force: true }));
   const live = (unit: string, state = "running", ws = workspace) => ({ unit, title: "Build", agent: "codex", workspace: ws, pid: 1, issue: "ABC-1", label: "impl", state, secs: 1, age: 1 });
-  const board = { at: new Date().toISOString(), workspaces: [workspace], agents: [live("run-1"), live("idle-1", "idle"), live("done-1", "ok"), live("far-1", "running", join(workspace, "outside"))] } as unknown as Snapshot;
+  const board = { at: new Date().toISOString(), workspaces: [workspace], agents: [live("run-1"), live("idle-1", "idle"), live("done-1", "ok"), { ...live("halted-1", "fail"), reason: "stopped" }, live("far-1", "running", join(workspace, "outside"))] } as unknown as Snapshot;
   // The launcher is a bare emitter, so each test decides when and how the command ends.
   const launches: { args: string[]; cwd?: string; end: (code: number) => void }[] = [];
   let reply: { output: string; code: number } | undefined, launchError: Error | undefined;
@@ -1168,7 +1185,7 @@ test("dash agent stop previews, confirms and reports each outcome without a seco
   try {
     assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, { "x-orq-token": "" })).status, 403);
     assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, {}, portOf(readonly))).status, 405);
-    for (const [unit, reason] of [["absent", /Unknown agent/], ["done-1", /already ended \(ok\)/], ["far-1", /outside this dash/], [undefined, /required/], [7, /required/]] as const) {
+    for (const [unit, reason] of [["absent", /Unknown agent/], ["done-1", /already ended \(ok\)/], ["halted-1", /already ended \(stopped\)/], ["far-1", /outside this dash/], [undefined, /required/], [7, /required/]] as const) {
       const refused = await preview(unit);
       assert.equal(refused.status, 400); assert.match(String(refused.data.error), reason);
     }
@@ -1274,13 +1291,14 @@ test("dash Stop button keeps its state and focus across refreshes and reports th
     assert.deepEqual([stop().textContent, off(), focused === stop()], ["Stopping…", true, true]);
     page.draw(snapshot());
   }
-  finish({ ok: true, outcome: "stopped", message: "Stopped Builder", dirty: true });
+  finish({ ok: true, outcome: "stopped", message: "Stopped codex; uncommitted changes stay in /a/long/worktree/path", dirty: true });
   await running;
-  assert.match(toasts.at(-1)!, /^Stopped Builder\nUncommitted changes/);
+  assert.equal(toasts.at(-1), "Stopped Builder <b> · ABC-1/impl. Uncommitted changes stay in the worktree.");
   assert.deepEqual(refreshed, ["board", "inbox"]);
   assert.deepEqual([stop().textContent, off()], ["Stop", false]);
 
-  for (const [result, expected] of [[{ ok: true, outcome: "pending", message: "Still stopping" }, "Still stopping"], [{ ok: false, error: "no readable result" }, "no readable result"]] as const) {
+  for (const [result, expected] of [[{ ok: true, outcome: "stopped", message: "Stopped codex", dirty: false }, "Stopped Builder <b> · ABC-1/impl."],
+    [{ ok: true, outcome: "pending", message: "Still stopping", dirty: true }, "Still stopping"], [{ ok: false, error: "no readable result" }, "no readable result"]] as const) {
     const again = click(); await settle(); finish(result); await again;
     assert.equal(toasts.at(-1), expected);
   }
@@ -1796,6 +1814,17 @@ test("dash complete inline script executes end to end and draws an issue card", 
   assert.match(orc.textContent, /^<img>off until /, "a blocked agent shows its restore time");
   update({ ...boardPayload, at: new Date(start + 21_000).toISOString(), roster: [] });
   assert.equal(document.getElementById("camp-orcs")!.children.length, 0, "removed agents leave the camp");
+  const endedAs = (state: string, reason: string, seconds: number) => {
+    update({ ...boardPayload, agents: [{ ...liveAgent, state, reason, age: 1 }], at: new Date(start + seconds * 1_000).toISOString() });
+    const row = document.querySelector("#ended-agents .cards")!.querySelectorAll(".row")[0];
+    return { text: row.textContent, red: row.querySelectorAll(".text-err").length, pose: document.getElementById("mascot")!.dataset.pose };
+  };
+  const stopped = endedAs("fail", "stopped", 24);
+  assert.match(stopped.text, / · stopped · /);
+  assert.deepEqual([stopped.red, stopped.pose], [0, "idle"], "a requested stop is not a failure");
+  const failed = endedAs("fail", "filter", 27);
+  assert.match(failed.text, / · failed · /);
+  assert.deepEqual([failed.red, failed.pose], [1, "alert"]);
 });
 
 test("dash update ignores a board snapshot delivered after a newer snapshot", () => {

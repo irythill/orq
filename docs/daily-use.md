@@ -273,7 +273,8 @@ count them. The base comes from the front's last `orq verify`, else from the rep
 On a live agent card, **Stop** ends a running or idle agent with `orq agent stop`. It shows the command and asks first:
 there is no undo, and uncommitted work stays in the worktree. The button reads "Stopping…" until the command ends, also
 after a page reload, and a message then gives the result and says whether uncommitted changes were left. If the agent
-takes longer than the command waits, the message says it is still stopping. Like the other actions, Stop needs the
+takes longer than the command waits, the message says it is still stopping. The dashboard shows the ended run as
+"stopped", not as a failure. Like the other actions, Stop needs the
 per-run token URL and is off with `--read-only`.
 
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
