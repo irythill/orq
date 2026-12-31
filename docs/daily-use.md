@@ -231,6 +231,8 @@ You only come back when it asks for a decision or says it's done.
 
 To see everything at once, keep **`orq board`** open in a tab or window (any terminal, any OS; `herdr-board` calls it), or run **`orq dash --open`** for a local browser dashboard (default `http://127.0.0.1:4747`). Each run prints a URL with a private per-run token for dashboard actions; the page removes it from the address bar after loading. Actions require a same-origin request and can be disabled with `--read-only`. Select **Tail** on a live agent card to follow its screen or recent formatted output; the panel stays open as cards refresh and shows the final answer when the agent ends. Its **Inbox** section polls every five seconds for unacked events across the dashboard workspaces, putting failures first and leaving acknowledgement with each event's conductor. The section shows ten events at a time with an expandable remainder.
 
+The dashboard has a sticky `orq` headline bar above a camp scene: working, idle or ready agents have colored orcs, while off and out-of-quota agents shelter under tents. Running and idle agents outside the roster join the end; the scene follows the system theme and becomes a compact grid on narrow screens or when more than nine agents are configured.
+
 The page orders itself around what needs you: a one-sentence headline under the title (agents running, agents idle,
 issues needing action, pending decisions, red CI, inbox failures, then the tightest quota reading and its reset —
 with the weekday added when that reset is the weekly one, since a bare time is ambiguous a week out), each clause a
