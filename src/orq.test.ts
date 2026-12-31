@@ -23,7 +23,7 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childEnv, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, promptOnStdin, usesPrompt, useThrowaway } from "./agents.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
@@ -5301,6 +5301,133 @@ test("process: on Windows a .cmd shim on PATH starts through cmd.exe and gets it
     assert.equal(await runCapped("orq-shim-418", [out, ...args], { mode: "off", quote: true, stdio: "ignore", env, cwd: root }), 0);
     assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [resolve(root), ...args]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+/** Fake `copilot` and `opencode` in `dir`: each records its arguments and stdin in $ORQ_FAKE_OUT.args/.stdin and prints
+ *  $ORQ_FAKE_SAY. With $ORQ_FAKE_NOREAD the script ones exit without reading. "exe" is a native Windows program. */
+function promptSinks(dir: string, kind: "script" | "exe"): void {
+  mkdirSync(dir, { recursive: true });
+  if (kind === "exe") {
+    const src = join(dir, "sink.cs");
+    writeFileSync(src, `using System; using System.IO;
+class Sink { static void Main(string[] a) {
+  string o = Environment.GetEnvironmentVariable("ORQ_FAKE_OUT");
+  File.WriteAllLines(o + ".args", a);
+  using (var f = File.Create(o + ".stdin")) Console.OpenStandardInput().CopyTo(f);
+  Console.WriteLine(Environment.GetEnvironmentVariable("ORQ_FAKE_SAY"));
+} }\n`);
+    for (const name of ["copilot", "opencode"]) {
+      const c = spawnSync(CSC, ["/nologo", `/out:${join(dir, `${name}.exe`)}`, src], { encoding: "utf8" });
+      assert.equal(c.status, 0, c.stdout + c.stderr);
+    }
+    return;
+  }
+  const js = `const fs = require("fs"), o = process.env.ORQ_FAKE_OUT;
+fs.writeFileSync(o + ".args", process.argv.slice(2).join("\\n") + "\\n");
+const stdin = () => { try { return fs.readFileSync(0); } catch (e) { if (e.code === "EOF") return ""; throw e; } }; // Windows, empty
+if (!process.env.ORQ_FAKE_NOREAD) fs.writeFileSync(o + ".stdin", stdin());
+console.log(process.env.ORQ_FAKE_SAY);\n`;
+  for (const name of ["copilot", "opencode"]) {
+    if (process.platform === "win32") {
+      writeFileSync(join(dir, `${name}.cjs`), js);
+      writeFileSync(join(dir, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+    } else writeFileSync(join(dir, name), `#!${process.execPath}\n${js}`, { mode: 0o755 });
+  }
+}
+/** The C# compiler every Windows has (.NET Framework). */
+const CSC = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+
+/** A sandbox with a git repo and the fake CLIs first on PATH; `go` runs one to its end and returns what it received. */
+function promptSandbox(kind: "script" | "exe", agents: Obj = {}) {
+  const { root, env, run } = sandbox(), e = env as Record<string, string | undefined>;
+  for (const k of ["TMUX", "AGENT"]) delete e[k];
+  const bin = join(root, "bin"), repo = join(root, "w");
+  promptSinks(bin, kind);
+  Object.assign(e, { ORQ_TERMINAL: "plain", PATH: [bin, process.env.PATH].join(delimiter),
+    ORQ_FAKE_SAY: JSON.stringify({ type: "text", sessionID: "ses_1", part: { text: "all done" } }) });
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    copilot: { mem_max: "off", ...(agents.copilot as Obj) }, opencode: { mem_max: "off", ...(agents.opencode as Obj) } } }));
+  mkdirSync(repo);
+  const git = (...a: string[]) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  git("add", "-A");
+  assert.equal(git("commit", "-q", "-m", "init").status, 0);
+  const go = (name: string, agent: string, prompt: Buffer, ...extra: string[]) => {
+    const O = join(root, "out", name), P = join(root, "p.md");
+    e.ORQ_FAKE_OUT = join(root, name);
+    writeFileSync(P, prompt);
+    const r = run("agent", "-a", agent, "-t", name, "-d", repo, "-o", O, ...extra, "--", P);
+    assert.equal(r.status, 0, `${name}: ${r.stdout}${r.stderr}`);
+    const w = run("wait", "--timeout", "60", O);
+    assert.equal(w.status, 0, `${name}: ${w.stdout}${w.stderr}`);
+    const got = (ext: string) => existsSync(e.ORQ_FAKE_OUT + ext) ? readFileSync(e.ORQ_FAKE_OUT + ext) : undefined;
+    return { args: got(".args")!.toString("utf8"), stdin: got(".stdin"), job: JSON.parse(readFileSync(`${O}.job.json`, "utf8")) };
+  };
+  return { root, repo, env: e, git, go };
+}
+
+for (const kind of ["script", "exe"] as const)
+  test(`agent: a prompt over 32 KB reaches Copilot and OpenCode whole on stdin, run and resume (${kind === "exe" ? "native .exe" : "script or .cmd shim"}) (#415)`,
+    { skip: kind === "exe" && !(process.platform === "win32" && existsSync(CSC)) && "needs Windows and its C# compiler" }, () => {
+      const { root, repo, git, go } = promptSandbox(kind);
+      try {
+        const long = Buffer.from(`${"revisão: ação, ñandú, 日本 %PATH% \"q\" & <x>\r\nsecond line\n".repeat(1500)}última linha`, "utf8");
+        assert.ok(long.length > 64 * 1024);
+        for (const [name, agent, ...extra] of [
+          ["cp-new", "copilot", "-r"], ["cp-again", "copilot", "-r", "-R", "sid-1"],
+          ["oc-read", "opencode", "-r"], ["oc-read-again", "opencode", "-r", "-R", "ses_1"],
+          ["oc-write", "opencode"], ["oc-write-again", "opencode", "-R", "ses_1"],
+        ]) {
+          const { args, stdin, job } = go(name, agent, long, ...extra);
+          assert.ok(stdin && stdin.equals(long), `${name}: got ${stdin?.length} of ${long.length} bytes`);
+          assert.doesNotMatch(args, /revisão|última/, name);
+          const words = args.split(/\r?\n/);
+          if (agent === "copilot") {
+            assert.ok(!words.includes("-p"), name);
+            assert.equal(words[words.indexOf("--deny-tool") + 1], "write", name);
+          } else {
+            const ro = extra.includes("-r");
+            assert.equal(JSON.parse(job.env.OPENCODE_CONFIG_CONTENT).permission.edit, ro ? "deny" : "allow", name);
+            assert.equal(words.includes("--auto"), !ro, name);
+          }
+          assert.equal(git("status", "--porcelain", "--ignored").stdout, "", name); // no prompt file left in the worktree
+        }
+        assert.deepEqual(readdirSync(repo).sort(), [".git", "a.txt"]);
+      } finally { rmSync(root, { recursive: true, force: true }); }
+    });
+
+test("agent: a user's own Copilot template with {prompt_text} gets the prompt once and an empty stdin; not reading stdin is no crash (#415)", () => {
+  const { root, env, go } = promptSandbox("script", { copilot: { run: "copilot -s -p {prompt_text}" } });
+  try {
+    const own = go("own", "copilot", Buffer.from("only-once"), "-r");
+    assert.match(own.args, /^-s\r?\n-p\r?\nonly-once\r?\n$/);
+    assert.equal(own.stdin?.length, 0);
+    const again = go("again", "copilot", Buffer.from("only-once"), "-r", "-R", "sid-1"); // the built-in resume
+    assert.doesNotMatch(again.args, /only-once/);
+    assert.equal(again.stdin?.toString(), "only-once");
+    env.ORQ_FAKE_NOREAD = "1";
+    assert.equal(go("noread", "opencode", Buffer.alloc(1 << 20, "x"), "-r").stdin, undefined);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("agents: the template in use decides whether the prompt goes on stdin, so it arrives exactly once (#415)", () => {
+  for (const name of ["claude", "codex", "copilot", "opencode"])
+    for (const tpl of [BUILTIN_AGENTS[name].run, BUILTIN_AGENTS[name].resume!]) {
+      assert.equal(promptOnStdin({}, name, tpl), true, tpl);
+      assert.doesNotMatch(tpl, /\{prompt/);
+    }
+  assert.equal(promptOnStdin({}, "antigravity", BUILTIN_AGENTS.antigravity.run), false);
+  const on = (user: Obj, tpl: string, name = "copilot") => promptOnStdin({ agents: { [name]: user } }, name, tpl);
+  for (const ph of ["{prompt_text}", "{prompt}", "{prompt_hint}"]) assert.equal(on({}, `copilot -p ${ph}`), false, ph);
+  assert.equal(on({}, "copilot -s --my-flag"), true); // inherited
+  assert.equal(on({ prompt_in_dir: true }, "copilot -s"), false);
+  assert.equal(on({ stdin: false }, "copilot -s"), false);
+  assert.equal(on({ stdin: false }, BUILTIN_AGENTS.copilot.resume!), true); // it was for the user's own `run`
+  assert.equal(on({ stdin: true }, "copilot -p {prompt_text}"), false);
+  assert.equal(on({ stdin: true }, "acme --label {prompt}", "acme"), true); // explicit: kept
+  assert.equal(on({}, "acme", "acme"), false);
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {

@@ -11,6 +11,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   for approval. Read-only: no dispatch and no tracker change. Run `orq setup --install` to link it. The tracker verb map
   gains **list open issues**. (#446)
 
+### Fixed
+- Headless Copilot and OpenCode runs (new and `-R`) get their prompt through stdin, like Claude and Codex, so a prompt
+  over the Windows command-line limit (~8 KB through a `.cmd` shim, ~32 KB for a native `.exe`) no longer stops them from
+  starting. An `[agents.copilot]`/`[agents.opencode]` `run` or `resume` of your own that has `{prompt_text}`, `{prompt}` or
+  `{prompt_hint}` keeps working as before and doesn't get the prompt twice; one with no prompt placeholder now gets it on
+  stdin (`stdin = false` turns that off). (#415)
+
 ## [0.42.0] — 2026-12-31
 
 ### Added
