@@ -85,6 +85,11 @@ function latestMtime(dir: string): number {
   return latest;
 }
 
+/** Runs the first `tar` on PATH inside `.orquestra/` on `.archive/<issue>.tar.gz`. Paths stay relative, with forward
+ *  slashes: GNU tar (Git Bash) reads the `E:` of an absolute Windows path as a remote host. */
+const issueTar = (orq: string, mode: "-czf" | "-tzf" | "-xzf", issue: string, ...members: string[]) =>
+  spawnSync("tar", [mode, `${ARCHIVE_DIR}/${issue}.tar.gz`, ...members], { cwd: orq, encoding: "utf8" });
+
 /** Archives `.orquestra/<issue>/` to `.archive/<issue>.tar.gz` + `.json` (collectRuns/secondReviewerStats's view of it,
  *  frozen before the folder goes away) and removes the folder; on any failure the folder is left untouched. */
 function archiveIssue(ws: string, issue: string, maxRounds: number): boolean {
@@ -93,9 +98,9 @@ function archiveIssue(ws: string, issue: string, maxRounds: number): boolean {
   try {
     mkdirSync(archiveDir, { recursive: true });
     writeFileSync(summary, JSON.stringify(buildArchiveSummary(ws, issue, maxRounds)));
-    const pack = spawnSync("tar", ["-czf", tar, "-C", orq, issue], { encoding: "utf8" });
+    const pack = issueTar(orq, "-czf", issue, issue);
     if (pack.status !== 0) throw new Error(pack.stderr || `tar exit ${pack.status}`);
-    const verify = spawnSync("tar", ["-tzf", tar], { encoding: "utf8" });
+    const verify = issueTar(orq, "-tzf", issue);
     if (verify.status !== 0 || !verify.stdout.trim()) throw new Error(verify.stderr || "tar listing is empty");
     rmSync(join(orq, issue), { recursive: true, force: true });
     return true;
@@ -112,7 +117,7 @@ function restoreIssue(ws: string, rawId: string): number {
   const issue = findArchivedIssue(ws, rawId), tar = issue && join(archiveDir, `${issue}.tar.gz`);
   if (!issue || !tar || !existsSync(tar)) { console.error(`no archive found for ${rawId}`); return 1; }
   if (existsSync(join(orq, issue))) { console.error(`${issue} already exists; remove it before restoring`); return 1; }
-  const r = spawnSync("tar", ["-xzf", tar, "-C", orq], { encoding: "utf8" });
+  const r = issueTar(orq, "-xzf", issue);
   if (r.status !== 0) { console.error(`restore failed: ${(r.stderr || "").trim()}`); return 1; }
   rmSync(tar, { force: true }); rmSync(join(archiveDir, `${issue}.json`), { force: true });
   console.log(`restored ${issue} to ${join(orq, issue)}`);
