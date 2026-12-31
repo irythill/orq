@@ -4901,8 +4901,10 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
   const t = new Map<number, [number, number]>([[1, [0, 10]], [2, [1, 5]], [3, [2, 1]], [4, [9, 100]]]);
   assert.equal(treeMem(1, t), 16); assert.equal(treeMem(2, t), 6);
   // The hog stops at ~1 GB: unbounded growth starved the (slow) Windows sampler on CI runners and the test flaked.
+  let mem: { used: number; cap: number; count: number } | undefined;
   const hog ="const a=[];setInterval(()=>a.length<20&&a.push(Buffer.alloc(50e6,1)),100);setTimeout(()=>process.exit(0),90000)";
-  assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300 }), 137);
+  assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300, onMemKill: (k) => { mem = k; } }), 137);
+  assert.ok(mem && mem.used > mem.cap && mem.count >= 1, "the kill reports its reading");
   assert.equal(await runCapped(process.execPath, ["-e", "process.exit(3)"], { cap: 2 ** 30, mode: "watchdog" }), 3);
   assert.equal(await runCapped(process.execPath, ["-e", "0"], { mode: "auto" }), 0); // no cap
   const childScript = "setInterval(()=>{},30000)";
@@ -9299,12 +9301,59 @@ test("process table: parses pid/ppid/mem/cpu for Linux, macOS and Windows text",
   const mac = parseTable("  1 0 4096 0:02.34\n  2 1 8192 1-02:03:04\n", "darwin");
   assert.deepEqual(mac.get(1), [0, 4096 * 1024, 234]);
   assert.deepEqual(mac.get(2), [1, 8192 * 1024, (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 100]);
-  const win = parseTable("1 0 4096 1234500\n2 1 8192 -\n", "win32");
-  assert.deepEqual(win.get(1), [0, 4096, 12]);
-  assert.deepEqual(win.get(2), [1, 8192, undefined]); // protected process: unreadable, never 0
+  const win = parseTable("1 0 4096 1234500 639343224671931900\r\n2 1 8192 - -\r\n3 1 8192 -\r\n", "win32");
+  assert.deepEqual(win.get(1), [0, 4096, 12, 639343224671931900]);
+  assert.deepEqual(win.get(2), [1, 8192, undefined, null]); // protected process: unreadable, never 0
+  assert.deepEqual(win.get(3), [1, 8192, undefined, null]);
   assert.equal(parseCpuTime("garbage"), undefined);
   assert.equal(parseWindowsTicks(""), undefined);
   assert.equal(parseWindowsTicks("200000"), 2);
+});
+
+test("process tree on Windows: a reused parent id never brings in processes older than their supposed parent (GH-440)", async () => {
+  const { killPids, memKillField, memKillText, memReading, parseTable, readDoneField, treeMem, treePids } = await import("./process.js");
+  const { treeCpuTicks } = await import("./cpu.js");
+  const MB = 2 ** 20, sorted = (pids: number[]) => pids.sort((a, b) => a - b);
+  // 100 = the agent; 120 = its git.exe, which got the id of the dead process that once started 500 (wininit.exe).
+  const row = (pid: number, ppid: number, mem: number, at: string) => `${pid} ${ppid} ${mem * MB} 100000 ${at}`;
+  const system = [row(500, 120, 50, "639343224000000000"), row(600, 500, 20, "639343224000000010"), row(700, 600, 1039, "639343225000000000")];
+  const t = parseTable([row(100, 9, 200, "639343230000000000"), row(110, 100, 100, "639343230000000000"), // same instant as its parent
+    row(120, 110, 10, "639343230500000000"), ...system].join("\r\n"), "win32");
+  assert.deepEqual(sorted(treePids(100, t)), [100, 110, 120]);
+  assert.equal(treeMem(100, t), 310 * MB);
+  assert.equal(treeCpuTicks(100, t, "win32"), 3);
+  assert.deepEqual(sorted(killPids(100, t)), [100, 110, 120]);
+  assert.deepEqual(sorted(treePids(500, t)), [500, 600, 700]); // the system tree itself is intact
+
+  // The reused id can be the root's own.
+  const rootReused = parseTable([row(120, 9, 10, "639343230500000000"), ...system].join("\n"), "win32");
+  assert.deepEqual(treePids(120, rootReused), [120]);
+
+  const reading = memReading(100, 300 * MB, t);
+  assert.deepEqual(reading, { used: 310 * MB, cap: 300 * MB, count: 3,
+    largest: [{ pid: 100, mem: 200 * MB }, { pid: 110, mem: 100 * MB }, { pid: 120, mem: 10 * MB }] });
+  assert.match(memKillText(reading), /memory 0\.3 GB over the cap \(0\.3 GB\), 3 processes, largest: pid 100 200MB, pid 110 100MB, pid 120 10MB/);
+  const field = memKillField(reading);
+  assert.equal(field, "memory=used:310MB,cap:300MB,processes:3,largest:100:200MB+110:100MB+120:10MB");
+  assert.equal(readDoneField(`status=killed rc=137 ${field} at=x`, "memory"), field.slice("memory=".length));
+});
+
+test("process tree on Windows: an unreadable creation time is followed only from the root, and one level deep (GH-440)", async () => {
+  const { killPids, parseTable, treePids } = await import("./process.js");
+  const sorted = (pids: number[]) => pids.sort((a, b) => a - b);
+  // 2: child of the root without a time; 3: below it; 4: good child; 5: below 4, without a time; 6: below 5.
+  const child = parseTable("1 0 1 0 100\n2 1 1 0 -\n3 2 1 0 300\n4 1 1 0 200\n5 4 1 0 -\n6 5 1 0 300\n", "win32");
+  assert.deepEqual(sorted(treePids(1, child)), [1, 2, 4]);
+  // The root's own time is unreadable: its direct children only, never a whole tree that may be older than it.
+  const root = parseTable("1 0 1 0 -\n2 1 1 0 200\n3 2 1 0 300\n", "win32");
+  assert.deepEqual(sorted(treePids(1, root)), [1, 2]);
+  // No time at all is not taken for a table without times (Linux, macOS), which follows every link.
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1 0 -\n2 1 1 0 -\n3 2 1 0 -\n", "win32"))), [1, 2]);
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1\n2 1 1\n3 2 1\n", "linux"))), [1, 2, 3]);
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1 0:01\n2 1 1 0:01\n3 2 1 0:01\n", "darwin"))), [1, 2, 3]);
+  // An unreadable table, or a root that is gone from it: only the root is ended.
+  assert.deepEqual(killPids(1, new Map()), [1]);
+  assert.deepEqual(killPids(9, parseTable("2 9 1 0 200\n", "win32")), [9]);
 });
 
 test("cpu.treeCpuTicks: sums the table's own CPU reading on macOS/Windows when every process in the tree is readable; a missing or unreadable root, or an unreadable descendant still in the table, means no reading, never an understated sum", async () => {

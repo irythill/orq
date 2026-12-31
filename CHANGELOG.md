@@ -5,6 +5,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Fixed
+- On Windows, the memory watchdog, `orq dash`/`orq board` and idle detection no longer count unrelated processes when a
+  process id is reused: a process created before its supposed parent is not part of the tree. A healthy agent could be
+  killed with `status=killed rc=137`. Stopping an agent ends only the processes of that tree, no longer `taskkill /T`. (#440)
+- When the watchdog kills an agent for memory, the run's `.log` and a `memory=` field in its `.done` say why: used, cap,
+  number of processes and the 3 largest ones. (#440)
+
 ## [0.41.0] — 2026-12-31
 
 ### Fixed
