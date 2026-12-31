@@ -96,19 +96,22 @@ export function resolveMode(mode: MemMode, cap: number | undefined): "kernel" | 
 
 const LIST: [string, string[]] = process.platform === "win32"
   ? ["powershell", ["-NoProfile", "-NonInteractive", "-Command",
-    "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime | ForEach-Object "
+    "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,WorkingSetSize,KernelModeTime,UserModeTime,CreationDate | ForEach-Object "
     + "{ $c = if ($_.KernelModeTime -ne $null -and $_.UserModeTime -ne $null) { $_.KernelModeTime + $_.UserModeTime } else { '-' }; "
-    + "\"$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $c\" }"]]
+    + "$b = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks } else { '-' }; "
+    + "\"$($_.ProcessId) $($_.ParentProcessId) $($_.WorkingSetSize) $c $b\" }"]]
   : process.platform === "darwin"
   ? ["ps", ["-A", "-o", "pid=,ppid=,rss=,time="]]
   : ["ps", ["-A", "-o", "pid=,ppid=,rss="]];
 
 /** ppid, memory (bytes), and CPU (clock ticks, 1/100 s) when it could be read from the table itself: macOS (`ps
- *  time=`) and Windows (CIM `KernelModeTime + UserModeTime`); Linux reads CPU separately, from /proc (see src/cpu.ts). */
-export type ProcEntry = [ppid: number, mem: number, ticks?: number];
+ *  time=`) and Windows (CIM `KernelModeTime + UserModeTime`); Linux reads CPU separately, from /proc (see src/cpu.ts).
+ *  `created` is Windows only: creation time in 100 ns ticks, null when it could not be read. As a double it is rounded
+ *  to ~2 µs, which never reverses the order of two times. */
+export type ProcEntry = [ppid: number, mem: number, ticks?: number, created?: number | null];
 export type ProcTable = Map<number, ProcEntry>;
 
-/** pid → [ppid, bytes, ticks?] for every process (ps on Linux/macOS, CIM on Windows). */
+/** pid → [ppid, bytes, ticks?, created?] for every process (ps on Linux/macOS, CIM on Windows). */
 export function processTable(): ProcTable {
   return parseTable(spawnSync(LIST[0], LIST[1], { encoding: "utf8", timeout: 15_000 }).stdout ?? "");
 }
@@ -136,6 +139,12 @@ export function parseWindowsTicks(raw: string): number | undefined {
   return Number.isFinite(n) ? Math.round(n / 100_000) : undefined;
 }
 
+/** Windows creation time (100 ns ticks); null for the "-" sentinel or anything else that is not a time. */
+function parseCreated(raw: string | undefined): number | null {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
 /** Pure parser for a process-table listing, for any platform's text (the live table always uses its own). */
 export function parseTable(text: string, platform: NodeJS.Platform = process.platform): ProcTable {
   const t: ProcTable = new Map();
@@ -143,23 +152,33 @@ export function parseTable(text: string, platform: NodeJS.Platform = process.pla
     const f = line.trim().split(/\s+/);
     const pid = Number(f[0]), ppid = Number(f[1]);
     if (!pid) continue;
-    if (platform === "win32") t.set(pid, [ppid, Number(f[2]), parseWindowsTicks(f[3] ?? "-")]);
+    if (platform === "win32") t.set(pid, [ppid, Number(f[2]), parseWindowsTicks(f[3] ?? "-"), parseCreated(f[4])]);
     else if (platform === "darwin") t.set(pid, [ppid, Number(f[2]) * 1024, f[3] === undefined ? undefined : parseCpuTime(f[3])]);
     else t.set(pid, [ppid, Number(f[2]) * 1024]);
   }
   return t;
 }
 
-/** `root` and all its descendants. */
+/**
+ * `root` and all its descendants. Windows keeps the ppid of a parent that exited and reuses pids, so there a process
+ * created before its supposed parent is not its child (GH-440). When either time is unknown the link is not followed,
+ * except from `root`: such a child counts, but its own children don't, so it can't bring in an unrelated tree.
+ */
 export function treePids(root: number, table: ProcTable = processTable()): number[] {
   const kids = new Map<number, number[]>();
   for (const [pid, [ppid]] of table) kids.set(ppid, [...(kids.get(ppid) ?? []), pid]);
-  const seen = new Set<number>(), todo = [root];
+  const seen = new Set<number>([root]), todo = [root];
   while (todo.length) {
-    const p = todo.pop()!;
-    if (seen.has(p)) continue;
-    seen.add(p);
-    todo.push(...(kids.get(p) ?? []));
+    const p = todo.pop()!, parentAt = table.get(p)?.[3];
+    for (const kid of kids.get(p) ?? []) {
+      if (seen.has(kid)) continue;
+      const at = table.get(kid)![3];
+      const noTimes = at === undefined; // Linux, macOS: the ppid is always current
+      const known = at != null && parentAt != null;
+      if (!noTimes && (known ? at < parentAt : p !== root)) continue;
+      seen.add(kid);
+      if (noTimes || known) todo.push(kid);
+    }
   }
   return [...seen];
 }
@@ -168,6 +187,27 @@ export function treePids(root: number, table: ProcTable = processTable()): numbe
 export function treeMem(root: number, table: ProcTable = processTable()): number {
   return treePids(root, table).reduce((t, p) => t + (table.get(p)?.[1] ?? 0), 0);
 }
+
+/** What the watchdog saw when it killed a tree for memory: bytes used, the cap, and the tree's processes. */
+export interface MemKill { used: number; cap: number; count: number; largest: { pid: number; mem: number }[] }
+
+/** Memory reading of `root`'s tree against `cap`, with its 3 largest processes. */
+export function memReading(root: number, cap: number, table: ProcTable): MemKill {
+  const procs = treePids(root, table).filter((pid) => table.has(pid)).map((pid) => ({ pid, mem: table.get(pid)![1] }));
+  return { used: treeMem(root, table), cap, count: procs.length, largest: procs.sort((a, b) => b.mem - a.mem).slice(0, 3) };
+}
+
+const gb = (b: number) => `${(b / 2 ** 30).toFixed(1)} GB`;
+const mb = (b: number) => `${Math.round(b / 2 ** 20)}MB`;
+
+/** The kill's reason as a sentence, for logs. */
+export const memKillText = (k: MemKill): string =>
+  `memory ${gb(k.used)} over the cap (${gb(k.cap)}), ${k.count} processes, largest: `
+  + `${k.largest.map((p) => `pid ${p.pid} ${mb(p.mem)}`).join(", ")}: killing the process tree`;
+
+/** The kill's reason as one `.done` field, with no whitespace so it stays readable unencoded. */
+export const memKillField = (k: MemKill): string => doneField("memory",
+  `used:${mb(k.used)},cap:${mb(k.cap)},processes:${k.count},largest:${k.largest.map((p) => `${p.pid}:${mb(p.mem)}`).join("+")}`);
 
 /** An exit code of 128+signal (137 = SIGKILL): the process was killed, it did not finish. */
 export const killedRc = (rc: number | undefined) => rc !== undefined && rc > 128 && rc <= 128 + 64;
@@ -218,8 +258,14 @@ export function readableDeniedField(line: string): string {
   return `${without} denied: ${readable}`;
 }
 
-export function killTree(pid: number, group = true): void {
-  if (process.platform === "win32") spawnSync("taskkill", ["/T", "/F", "/PID", String(pid)], { stdio: "ignore" });
+/** The pids to end on Windows for `root`: its tree, or `root` alone when the table is empty or doesn't list it. */
+export const killPids = (root: number, table: ProcTable): number[] => table.has(root) ? treePids(root, table) : [root];
+
+/** Ends `pid` and its descendants. Windows: not `taskkill /T`, which follows stale parent ids; `table` saves reading
+ *  the process table again (slow there) when the caller has a fresh one. */
+export function killTree(pid: number, group = true, table?: ProcTable): void {
+  if (process.platform === "win32")
+    spawnSync("taskkill", ["/F", ...killPids(pid, table ?? processTable()).flatMap((p) => ["/PID", String(p)])], { stdio: "ignore" });
   else if (group) try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
   else for (const p of treePids(pid)) try { process.kill(p, "SIGKILL"); } catch { /* gone */ } // no group of its own
 }
@@ -228,6 +274,7 @@ export interface RunOpts {
   cap?: number; swap?: number; mode?: MemMode; unit?: string; intervalMs?: number; timeoutMs?: number; cwd?: string; priority?: Priority;
   stdio?: StdioOptions; env?: NodeJS.ProcessEnv; onSpawn?: (c: ChildProcess) => void;
   onTimeout?: () => void;
+  onMemKill?: (k: MemKill) => void; // the watchdog killed the tree (a kernel cap reports nothing)
   quote?: boolean; // Windows: keep each argument intact (a native program starts without a shell, a .cmd shim gets quoted arguments) instead of passing a command line as is
   tty?: boolean; // an interactive screen (-T): stays in the terminal's session; the watchdog kills its tree pid by pid
   onError?: (e: NodeJS.ErrnoException) => void; // the command could not start (E2BIG, ENOENT, EACCES...): rc is SPAWN_FAILED
@@ -273,8 +320,6 @@ export function resolveCommand(cmd: string, env: NodeJS.ProcessEnv = process.env
 export const viaCmdExe = (cmd: string, ext?: string): boolean =>
   !/\.exe$/i.test(cmd) && (/[\\/:]/.test(cmd) || !/^\.(exe|com)$/i.test(ext ?? ""));
 
-const gb = (b: number) => `${(b / 2 ** 30).toFixed(1)} GB`;
-
 /** Run `cmd args` with stdio inherited, under the cap; resolves to the exit code (137 = killed for memory). */
 export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise<number> {
   const mode = resolveMode(o.mode ?? "auto", o.cap);
@@ -310,12 +355,15 @@ export function runCapped(cmd: string, args: string[], o: RunOpts = {}): Promise
   const timer = setInterval(async () => {
     if (sampling || killed) return; // a slow sample (Windows) never overlaps the next
     sampling = true;
-    const used = treeMem(child.pid!, await processTableAsync());
+    const table = await processTableAsync();
     sampling = false;
-    if (used > o.cap! && !killed) {
+    if (child.exitCode !== null || child.signalCode !== null) return; // ended meanwhile: its pid may be another process now
+    const reading = memReading(child.pid!, o.cap!, table);
+    if (reading.used > o.cap! && !killed) {
       killed = true;
-      console.error(`orq: memory ${gb(used)} over the cap (${gb(o.cap!)}): killing the process tree`);
-      killTree(child.pid!, !o.tty);
+      console.error(`orq: ${memKillText(reading)}`);
+      killTree(child.pid!, !o.tty, table);
+      o.onMemKill?.(reading);
     }
   }, o.intervalMs ?? 1000);
   return timedWait(child, o).then((code) => {
@@ -342,7 +390,7 @@ function timedWait(c: ChildProcess, o: RunOpts): Promise<number> {
       if (c.pid) {
         // Kill descendants first; kernel-cap children may not have their own process group.
         killTree(c.pid, false);
-        if (!o.tty) killTree(c.pid, true);
+        if (!o.tty && process.platform !== "win32") killTree(c.pid, true); // Windows has no groups: already done
       }
       grace = setTimeout(() => finish(124), 2000);
     }, timeoutMs);

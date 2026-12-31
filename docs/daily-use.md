@@ -270,6 +270,13 @@ per-run token URL, and are unavailable when the recorded front lacks the require
 Files follow the `/issue` names (`verify-<front>`, `review-<front>-<n>`, `fix-<n>.md`), so `orq rounds` and `orq stats`
 count them. The base comes from the front's last `orq verify`, else from the repo's `origin/HEAD`.
 
+On a live agent card, **Stop** ends a running or idle agent with `orq agent stop`. It shows the command and asks first:
+there is no undo, and uncommitted work stays in the worktree. The button reads "Stopping…" until the command ends, also
+after a page reload, and a message then gives the result and says whether uncommitted changes were left. If the agent
+takes longer than the command waits, the message says it is still stopping. The dashboard shows the ended run as
+"stopped", not as a failure. Like the other actions, Stop needs the
+per-run token URL and is off with `--read-only`.
+
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
 before pushing or opening a PR. Past five such fronts, the board shows four and one `+N more unreviewed` count line; `orq dash` and `--json` list all. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`
@@ -293,6 +300,12 @@ subagent runs (herdr shows the agent idle in the meantime — no false no-hook s
 signals it anyway, tentatively, as `status=unconfirmed reason=subagents` with the turn's own last answer; unlike
 `reason=no-hook`, `orq wait` reports this one right away (exit 1) instead of holding it, since the wait was already
 bounded. A later turn (the hook firing once the subagent returns, or another wait) still replaces it the same way.
+To end a child early, run `orq agent stop <prefix>` (or its `herdr-agent-...` unit). It leaves a request in
+`<prefix>.stop`; the run's own runner notices it within about a second, stops the agent and writes `.done` with
+`reason=stopped`, so `orq wait` returns as for any other end. Uncommitted work is neither touched nor committed, and the
+output says when there is any. A turn that had already ended keeps its result: the command then refuses, and an open `-T`
+screen stays open.
+
 A failure (tests red, agent `status=fail`, CI red) is also **loud**: besides the line typed into the conductor's pane
 (delivered by orq with retries and a log, `orq notice`), you get a `✗` title on the conductor's pane (herdr) and, on
 Linux, a desktop notification (`[ui] desktop_notify = false` turns that one off; needs `notify-send`). Successes are

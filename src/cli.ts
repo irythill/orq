@@ -2,6 +2,7 @@
 // orq — one CLI for the orchestration. The old names (orq-config, orq-set, orq-block) call into this.
 import { ConfigError, loadConfig } from "./config.js";
 import { banner, infoLines, version } from "./banner.js";
+import { USAGE as AGENT_STOP } from "./commands/agent-stop.js";
 import { agent, USAGE as AGENT } from "./commands/agent.js";
 import { USAGE as AGENT_SWITCH } from "./enabled.js";
 import { board, USAGE as BOARD } from "./commands/board.js";
@@ -54,6 +55,7 @@ ${DASH}
 ${LOCK}
 ${RUN}
 ${AGENT}
+${AGENT_STOP}
 ${AGENT_SWITCH}
 ${WAIT}
 ${INBOX}

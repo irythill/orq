@@ -5,6 +5,25 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.42.0] — 2026-12-31
+
+### Added
+- `orq agent stop <unit|prefix> [--json]` stops a running child agent, headless or `-T`, on every OS and terminal. The run
+  ends normally with `reason=stopped`, so `orq wait` returns and no lock is left; uncommitted work stays in the worktree
+  and the output says when there is any. A stopped review is not retried, and `orq stats`/`orq pick` don't count a
+  stopped run. (#398)
+- `orq dash`: a **Stop** button on each live agent card, next to **Tail**. It shows the exact `orq agent stop` command and
+  asks for confirmation, reads "Stopping…" while the command runs, and reports the result, including uncommitted changes
+  left in the worktree. A second stop can't start for the same agent meanwhile. The dashboard shows a run stopped on
+  request as "stopped", not as a failure. (#398)
+
+### Fixed
+- On Windows, the memory watchdog, `orq dash`/`orq board` and idle detection no longer count unrelated processes when a
+  process id is reused: a process created before its supposed parent is not part of the tree. A healthy agent could be
+  killed with `status=killed rc=137`. Stopping an agent ends only the processes of that tree, no longer `taskkill /T`. (#440)
+- When the watchdog kills an agent for memory, the run's `.log` and a `memory=` field in its `.done` say why: used, cap,
+  number of processes and the 3 largest ones. (#440)
+
 ## [0.41.0] — 2026-12-31
 
 ### Fixed

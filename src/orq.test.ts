@@ -3,8 +3,9 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import childProcess, { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -634,6 +635,21 @@ test("dash inbox API puts even the oldest failure first before capping the paylo
   } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
 });
 
+test("dash inbox shows a requested stop as stopped, not among the failures", async (t) => {
+  const event = (id: string, at: number, title: string, fields: string, loud = true) => ({ id, at, kind: "done" as const, owner: "alice", title, loud, state: "pending" as const,
+    status: /status=(\S+)/.exec(fields)![1], line: `[ORQ AGENT DONE] ${title} ${fields} answer: /ws/reason=stopped/impl.out.md` });
+  const events = [event("ok", 4, "t", "status=ok rc=0", false), event("stopped", 3, "fix reason=filter", "status=fail rc=3 reason=stopped dirty=yes"),
+    event("killed", 2, "t", "status=killed rc=137"), event("failed", 1, "fix reason=stopped", "status=fail rc=3 reason=filter")];
+  const server = createDashServer({ getBoard: async () => { throw Error("not needed"); }, getInbox: async () => ({ events, total: events.length }) });
+  try { await new Promise<void>((ok, bad) => { server.once("error", bad); server.listen(0, "127.0.0.1", ok); }); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
+  const address = server.address(); assert.ok(address && typeof address !== "string");
+  try {
+    const payload = await (await fetch(`http://127.0.0.1:${address.port}/api/inbox`)).json() as { events: { id: string; status: string; loud: boolean }[] };
+    assert.deepEqual(payload.events.map((e) => [e.id, e.status, e.loud]), [["killed", "killed", true], ["failed", "fail", true], ["ok", "ok", false], ["stopped", "stopped", false]]);
+  } finally { await new Promise<void>((ok, bad) => server.close((error) => error ? bad(error) : ok())); }
+});
+
 test("dash inbox API scopes, orders, scrubs and caps read-only inbox events", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "orq-dash-inbox-")), ws = join(root, "workspace"), other = join(root, "other");
   try { await withInboxState(async () => {
@@ -780,6 +796,8 @@ test("dash agent tails use recorded run artifacts, bound logs, scrub output and 
     assert.match(String((await tail("missing")).notice), /Log file is missing/);
     assert.match(String((await tail("reused")).notice), /prefix has been reused/);
     assert.equal((await tail("absent")).status, 404);
+    board.agents.push({ ...live("halted", "ABC-123"), state: "fail", reason: "stopped" });
+    assert.equal((await tail("halted")).state, "stopped");
     const crossSite = await fetch(`${base}/api/agents/headless/tail`, { headers: { "Sec-Fetch-Site": "cross-site" } }); assert.equal(crossSite.status, 403); await crossSite.text();
     board.agents.push({ ...live("foreign", "ABC-123"), workspace: join(root, "outside") });
     assert.equal((await tail("foreign")).status, 404);
@@ -1127,6 +1145,179 @@ test("dash front actions report unavailable metadata and read-only blocks dispat
     });
     assert.equal(response.status, 405);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash agent stop previews, confirms and reports each outcome without a second launch", async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), "orq-dash-stop-")), token = "stop-token";
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const live = (unit: string, state = "running", ws = workspace) => ({ unit, title: "Build", agent: "codex", workspace: ws, pid: 1, issue: "ABC-1", label: "impl", state, secs: 1, age: 1 });
+  const board = { at: new Date().toISOString(), workspaces: [workspace], agents: [live("run-1"), live("idle-1", "idle"), live("done-1", "ok"), { ...live("halted-1", "fail"), reason: "stopped" }, live("far-1", "running", join(workspace, "outside"))] } as unknown as Snapshot;
+  // The launcher is a bare emitter, so each test decides when and how the command ends.
+  const launches: { args: string[]; cwd?: string; end: (code: number) => void }[] = [];
+  let reply: { output: string; code: number } | undefined, launchError: Error | undefined;
+  const options = { token, getBoard: async () => board, stopWaitMs: 5_000,
+    spawnAction: (args: string[], cwd: string | undefined, logFd: number) => {
+      if (launchError) throw launchError;
+      const child = Object.assign(new EventEmitter(), { pid: 4321, exitCode: null as number | null, signalCode: null, unref() {} });
+      if (reply) writeSync(logFd, reply.output);
+      const end = (code: number) => { child.exitCode = code; child.emit("exit", code, null); };
+      launches.push({ args, cwd, end });
+      if (reply) { const { code } = reply; setImmediate(() => end(code)); }
+      return child as unknown as ReturnType<typeof spawn>;
+    } };
+  const server = createDashServer(options), readonly = createDashServer({ ...options, readOnly: true });
+  for (const s of [server, readonly]) await new Promise<void>((resolveListen, reject) => { s.once("error", reject); s.listen(0, "127.0.0.1", resolveListen); });
+  const portOf = (s: typeof server) => { const address = s.address(); assert.ok(address && typeof address !== "string"); return address.port; };
+  const post = (body: Record<string, unknown>, headers: Record<string, string> = {}, port = portOf(server)) => new Promise<{ status: number; data: Record<string, unknown> }>((ok, ko) => {
+    const host = `127.0.0.1:${port}`;
+    const req = httpRequest({ hostname: "127.0.0.1", port, method: "POST", path: "/api/action",
+      headers: { host, origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, ...headers } }, (res) => {
+      let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", ko);
+      res.on("end", () => ok({ status: res.statusCode ?? 0, data: text.startsWith("{") ? JSON.parse(text) : {} }));
+    });
+    req.on("error", ko); req.end(JSON.stringify(body));
+  });
+  const preview = (unit: unknown) => post({ action: "agent.stop", unit, preview: true });
+  const confirm = (unit: unknown) => post({ action: "agent.stop", unit, confirm: true });
+  const stopping = async () => (await (await fetch(`http://127.0.0.1:${portOf(server)}/api/board`)).json() as { stopping?: string[] }).stopping;
+  const launched = async (n: number) => { while (launches.length < n) await new Promise((r) => setImmediate(r)); };
+  const json = (outcome: string, dirty = false) => `${JSON.stringify({ outcome, message: `${outcome} token=hidden`, prefix: "p", unit: "run-1", dirty, status: "", reason: "" })}\n`;
+  try {
+    assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, { "x-orq-token": "" })).status, 403);
+    assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, {}, portOf(readonly))).status, 405);
+    for (const [unit, reason] of [["absent", /Unknown agent/], ["done-1", /already ended \(ok\)/], ["halted-1", /already ended \(stopped\)/], ["far-1", /outside this dash/], [undefined, /required/], [7, /required/]] as const) {
+      const refused = await preview(unit);
+      assert.equal(refused.status, 400); assert.match(String(refused.data.error), reason);
+    }
+    assert.match(String((await post({ action: "agent.stop", unit: "run-1", prefix: "/tmp/x", preview: true })).data.error), /Unexpected/);
+    assert.equal((await post({ action: "agent.stop", unit: "run-1" })).status, 400);
+    assert.match(String((await confirm("run-1")).data.error), /No valid preview/);
+    const shown = await preview("run-1");
+    assert.deepEqual([shown.status, shown.data.command], [200, 'orq agent "stop" "run-1" --json']);
+    assert.match(String((await confirm("idle-1")).data.error), /No valid preview/, "a preview is tied to its unit");
+    assert.equal(launches.length, 0);
+
+    const first = confirm("run-1");
+    await launched(1);
+    assert.deepEqual(launches[0].args, ["agent", "stop", "run-1", "--json"]); assert.equal(launches[0].cwd, workspace);
+    assert.deepEqual(await stopping(), ["run-1"], "the server answers while the command runs, and a reloaded page sees the stop");
+    for (const second of [await preview("run-1"), await confirm("run-1")]) { assert.equal(second.status, 409); assert.match(String(second.data.error), /already being stopped/); }
+    launches[0].end(1);
+    assert.match(String((await first).data.error), /no readable result/, "no output at all");
+    assert.equal(launches.length, 1); assert.equal(await stopping(), undefined);
+
+    for (const [outcome, code, status] of [["stopped", 0, 200], ["pending", 124, 200], ["ended", 1, 409], ["dead", 1, 409], ["starting", 1, 409], ["unknown", 1, 409]] as const) {
+      reply = { output: `warning: something\n${json(outcome, outcome === "stopped")}`, code };
+      assert.equal((await preview("idle-1")).status, 200);
+      const result = await confirm("idle-1");
+      assert.equal(result.status, status, outcome); assert.equal(result.data.ok, status === 200);
+      assert.equal(result.data.outcome, outcome); assert.equal(result.data.dirty, outcome === "stopped");
+      assert.equal(result.data.message, `${outcome} token=[redacted]`);
+    }
+    for (const code of [0, 1]) {
+      reply = { output: "Unknown option: stop\n", code };
+      await preview("run-1");
+      const garbled = await confirm("run-1");
+      assert.equal(garbled.status, 409); assert.match(String(garbled.data.error), /no readable result: Unknown option: stop/);
+    }
+    launchError = new Error("cannot launch");
+    await preview("run-1");
+    assert.equal((await confirm("run-1")).data.error, "cannot launch");
+    assert.equal(await stopping(), undefined, "a failed launch does not keep the unit locked");
+
+    launchError = undefined; reply = undefined; options.stopWaitMs = 20;
+    await preview("run-1");
+    const late = await confirm("run-1");
+    assert.deepEqual([late.status, late.data.ok, late.data.outcome], [200, true, "pending"]);
+    assert.equal((await preview("run-1")).status, 409, "the unit stays locked while its command still runs");
+    launches.at(-1)!.end(0);
+    assert.equal((await preview("run-1")).status, 200);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 5 * 60_000 + 1_000 });
+    assert.match(String((await confirm("run-1")).data.error), /No valid preview/, "a preview expires after 5 minutes");
+  } finally {
+    t.mock.timers.reset();
+    for (const s of [server, readonly]) await new Promise<void>((resolveClose, reject) => s.close((err) => err ? reject(err) : resolveClose()));
+  }
+});
+
+test("dash Stop button keeps its state and focus across refreshes and reports the result", async () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; attributes = new Map<string, string>(); listeners = new Map<string, (event?: unknown) => unknown>();
+    className = ""; title = ""; disabled = false; _text = ""; classList = { toggle() {} };
+    constructor(readonly tag = "div") {}
+    get textContent(): string { return this._text + this.children.map((child) => child.textContent).join(""); }
+    set textContent(value: string) { this.children = []; this._text = String(value); }
+    append(...items: Node[]) { this.children.push(...items); }
+    // As in a browser, removing the focused node drops the focus.
+    replaceChildren() { if (focused && this.all().includes(focused)) focused = undefined; this.children = []; this._text = ""; }
+    all(): Node[] { return this.children.flatMap((child) => [child, ...child.all()]); }
+    querySelectorAll() { return this.all().filter((node) => node.dataset.tailUnit); }
+    addEventListener(name: string, listener: (event?: unknown) => unknown) { this.listeners.set(name, listener); }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+    focus() { if (!this.disabled) focused = this; }
+  }
+  let focused: Node | undefined;
+  const cards = new Node(), section = new Node("section"), body = new Node("body"); body.dataset.actions = "enabled";
+  const cut = (from: string, to: string) => { const start = DASH_HTML.indexOf(from), end = DASH_HTML.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return DASH_HTML.slice(start, end); };
+  const elDef = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(elDef);
+  const agent = { unit: "unit-1", agent: "codex", display: "Builder <b>", title: "Ship it", workspace: "/ws", issue: "ABC-1", label: "impl", state: "running", secs: 5 };
+  const snapshot = (agents: unknown[] = [agent], extra = {}) => ({ at: new Date().toISOString(), workspaces: ["/ws"], agents, ...extra });
+  const calls: Record<string, unknown>[] = [], toasts: string[] = [], confirmations: string[] = [], refreshed: string[] = [];
+  let accept = true, finish: (value: unknown) => void = () => {};
+  const page = runInNewContext(`let lastSnapshot=null,online=true,actionToken="token";\n${elDef}\n${cut("async function confirmWork(", "function workButton(")}\n${cut("const stops=new Map()", "function flash(node)")}\n${cut("function agentClass(state)", "function renderEndedAgents(s)")}
+    ({draw:s=>{lastSnapshot=s;renderAgents(s)},setOnline:v=>{online=v;paintStops()},setToken:v=>{actionToken=v}})`, {
+    document: { body, get activeElement() { return focused; }, createElement: (tag: string) => new Node(tag), createElementNS: (_ns: string, tag: string) => new Node(tag), getElementById: () => section },
+    box: () => cards, splitAgents, shortWorkspace, dur: dashDur, liveSecs: (secs: number) => secs, tintOrc() {}, campColorByName: new Map(), openTail() {}, flash() {},
+    toast: (text: string) => { toasts.push(text); }, confirm: (text: string) => { confirmations.push(text); return accept; },
+    loadBoard: async () => { refreshed.push("board"); }, loadInbox: async () => { refreshed.push("inbox"); },
+    action: (name: string, args: Record<string, unknown>) => { calls.push({ name, ...args }); return args.preview ? Promise.resolve({ ok: true, command: 'orq agent "stop" "unit-1" --json' }) : new Promise((done) => { finish = done; }); },
+  }) as { draw: (s: unknown) => void; setOnline: (v: boolean) => void; setToken: (v: string | null) => void };
+  const stop = () => { const button = cards.all().find((node) => node.dataset.stopUnit === "unit-1"); assert.ok(button); return button; };
+  const click = () => stop().listeners.get("click")!() as Promise<void> | undefined;
+  const settle = () => new Promise((done) => setImmediate(done));
+  const off = () => stop().attributes.get("aria-disabled") === "true";
+
+  page.draw(snapshot());
+  assert.deepEqual([stop().textContent, stop().attributes.get("aria-label"), stop().className, off()], ["Stop", "Stop Builder <b>", "action", false]);
+  accept = false; await click();
+  assert.equal(calls.length, 1, "a declined confirmation sends only the preview");
+  for (const part of [/Builder <b>/, /Ship it/, /no undo/i, /Uncommitted work stays in the worktree/, /orq agent "stop" "unit-1" --json/]) assert.match(confirmations[0], part);
+
+  accept = true; focused = stop();
+  const running = click(); void click();
+  await settle();
+  assert.deepEqual(calls.slice(1), [{ name: "agent.stop", unit: "unit-1", preview: true }, { name: "agent.stop", unit: "unit-1", confirm: true }], "a second click sends nothing");
+  for (let refresh = 0; refresh < 2; refresh++) {
+    assert.deepEqual([stop().textContent, off(), focused === stop()], ["Stopping…", true, true]);
+    page.draw(snapshot());
+  }
+  finish({ ok: true, outcome: "stopped", message: "Stopped codex; uncommitted changes stay in /a/long/worktree/path", dirty: true });
+  await running;
+  assert.equal(toasts.at(-1), "Stopped Builder <b> · ABC-1/impl. Uncommitted changes stay in the worktree.");
+  assert.deepEqual(refreshed, ["board", "inbox"]);
+  assert.deepEqual([stop().textContent, off()], ["Stop", false]);
+
+  for (const [result, expected] of [[{ ok: true, outcome: "stopped", message: "Stopped codex", dirty: false }, "Stopped Builder <b> · ABC-1/impl."],
+    [{ ok: true, outcome: "pending", message: "Still stopping", dirty: true }, "Still stopping"], [{ ok: false, error: "no readable result" }, "no readable result"]] as const) {
+    const again = click(); await settle(); finish(result); await again;
+    assert.equal(toasts.at(-1), expected);
+  }
+
+  page.draw(snapshot([agent], { stopping: ["unit-1"] }));
+  assert.deepEqual([stop().textContent, off()], ["Stopping…", true], "a reloaded page shows a stop it did not start");
+  const sent = calls.length; await click(); assert.equal(calls.length, sent);
+  page.draw(snapshot());
+  page.setOnline(false);
+  assert.equal(off(), true); assert.match(stop().title, /offline/); assert.equal(focused, stop(), "going offline keeps the focus");
+  await click(); assert.equal(calls.length, sent);
+  page.setOnline(true); assert.equal(off(), false);
+  page.draw(snapshot([]));
+  assert.equal(focused, section, "the focus moves to the Agents section when the card goes away");
+
+  page.setToken(null); page.draw(snapshot());
+  assert.equal(stop().disabled, true); assert.match(stop().title, /token URL/);
+  body.dataset.actions = "disabled"; page.draw(snapshot());
+  assert.equal(stop().disabled, true); assert.match(stop().title, /--read-only/);
 });
 
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {
@@ -1623,6 +1814,17 @@ test("dash complete inline script executes end to end and draws an issue card", 
   assert.match(orc.textContent, /^<img>off until /, "a blocked agent shows its restore time");
   update({ ...boardPayload, at: new Date(start + 21_000).toISOString(), roster: [] });
   assert.equal(document.getElementById("camp-orcs")!.children.length, 0, "removed agents leave the camp");
+  const endedAs = (state: string, reason: string, seconds: number) => {
+    update({ ...boardPayload, agents: [{ ...liveAgent, state, reason, age: 1 }], at: new Date(start + seconds * 1_000).toISOString() });
+    const row = document.querySelector("#ended-agents .cards")!.querySelectorAll(".row")[0];
+    return { text: row.textContent, red: row.querySelectorAll(".text-err").length, pose: document.getElementById("mascot")!.dataset.pose };
+  };
+  const stopped = endedAs("fail", "stopped", 24);
+  assert.match(stopped.text, / · stopped · /);
+  assert.deepEqual([stopped.red, stopped.pose], [0, "idle"], "a requested stop is not a failure");
+  const failed = endedAs("fail", "filter", 27);
+  assert.match(failed.text, / · failed · /);
+  assert.deepEqual([failed.red, failed.pose], [1, "alert"]);
 });
 
 test("dash update ignores a board snapshot delivered after a newer snapshot", () => {
@@ -4901,8 +5103,10 @@ test("process: sizes, tree memory, and the watchdog kills a tree over the cap", 
   const t = new Map<number, [number, number]>([[1, [0, 10]], [2, [1, 5]], [3, [2, 1]], [4, [9, 100]]]);
   assert.equal(treeMem(1, t), 16); assert.equal(treeMem(2, t), 6);
   // The hog stops at ~1 GB: unbounded growth starved the (slow) Windows sampler on CI runners and the test flaked.
+  let mem: { used: number; cap: number; count: number } | undefined;
   const hog ="const a=[];setInterval(()=>a.length<20&&a.push(Buffer.alloc(50e6,1)),100);setTimeout(()=>process.exit(0),90000)";
-  assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300 }), 137);
+  assert.equal(await runCapped(process.execPath, ["-e", hog], { cap: 300 * 2 ** 20, mode: "watchdog", intervalMs: 300, onMemKill: (k) => { mem = k; } }), 137);
+  assert.ok(mem && mem.used > mem.cap && mem.count >= 1, "the kill reports its reading");
   assert.equal(await runCapped(process.execPath, ["-e", "process.exit(3)"], { cap: 2 ** 30, mode: "watchdog" }), 3);
   assert.equal(await runCapped(process.execPath, ["-e", "0"], { mode: "auto" }), 0); // no cap
   const childScript = "setInterval(()=>{},30000)";
@@ -9299,12 +9503,59 @@ test("process table: parses pid/ppid/mem/cpu for Linux, macOS and Windows text",
   const mac = parseTable("  1 0 4096 0:02.34\n  2 1 8192 1-02:03:04\n", "darwin");
   assert.deepEqual(mac.get(1), [0, 4096 * 1024, 234]);
   assert.deepEqual(mac.get(2), [1, 8192 * 1024, (((1 * 24 + 2) * 60 + 3) * 60 + 4) * 100]);
-  const win = parseTable("1 0 4096 1234500\n2 1 8192 -\n", "win32");
-  assert.deepEqual(win.get(1), [0, 4096, 12]);
-  assert.deepEqual(win.get(2), [1, 8192, undefined]); // protected process: unreadable, never 0
+  const win = parseTable("1 0 4096 1234500 639343224671931900\r\n2 1 8192 - -\r\n3 1 8192 -\r\n", "win32");
+  assert.deepEqual(win.get(1), [0, 4096, 12, 639343224671931900]);
+  assert.deepEqual(win.get(2), [1, 8192, undefined, null]); // protected process: unreadable, never 0
+  assert.deepEqual(win.get(3), [1, 8192, undefined, null]);
   assert.equal(parseCpuTime("garbage"), undefined);
   assert.equal(parseWindowsTicks(""), undefined);
   assert.equal(parseWindowsTicks("200000"), 2);
+});
+
+test("process tree on Windows: a reused parent id never brings in processes older than their supposed parent (GH-440)", async () => {
+  const { killPids, memKillField, memKillText, memReading, parseTable, readDoneField, treeMem, treePids } = await import("./process.js");
+  const { treeCpuTicks } = await import("./cpu.js");
+  const MB = 2 ** 20, sorted = (pids: number[]) => pids.sort((a, b) => a - b);
+  // 100 = the agent; 120 = its git.exe, which got the id of the dead process that once started 500 (wininit.exe).
+  const row = (pid: number, ppid: number, mem: number, at: string) => `${pid} ${ppid} ${mem * MB} 100000 ${at}`;
+  const system = [row(500, 120, 50, "639343224000000000"), row(600, 500, 20, "639343224000000010"), row(700, 600, 1039, "639343225000000000")];
+  const t = parseTable([row(100, 9, 200, "639343230000000000"), row(110, 100, 100, "639343230000000000"), // same instant as its parent
+    row(120, 110, 10, "639343230500000000"), ...system].join("\r\n"), "win32");
+  assert.deepEqual(sorted(treePids(100, t)), [100, 110, 120]);
+  assert.equal(treeMem(100, t), 310 * MB);
+  assert.equal(treeCpuTicks(100, t, "win32"), 3);
+  assert.deepEqual(sorted(killPids(100, t)), [100, 110, 120]);
+  assert.deepEqual(sorted(treePids(500, t)), [500, 600, 700]); // the system tree itself is intact
+
+  // The reused id can be the root's own.
+  const rootReused = parseTable([row(120, 9, 10, "639343230500000000"), ...system].join("\n"), "win32");
+  assert.deepEqual(treePids(120, rootReused), [120]);
+
+  const reading = memReading(100, 300 * MB, t);
+  assert.deepEqual(reading, { used: 310 * MB, cap: 300 * MB, count: 3,
+    largest: [{ pid: 100, mem: 200 * MB }, { pid: 110, mem: 100 * MB }, { pid: 120, mem: 10 * MB }] });
+  assert.match(memKillText(reading), /memory 0\.3 GB over the cap \(0\.3 GB\), 3 processes, largest: pid 100 200MB, pid 110 100MB, pid 120 10MB/);
+  const field = memKillField(reading);
+  assert.equal(field, "memory=used:310MB,cap:300MB,processes:3,largest:100:200MB+110:100MB+120:10MB");
+  assert.equal(readDoneField(`status=killed rc=137 ${field} at=x`, "memory"), field.slice("memory=".length));
+});
+
+test("process tree on Windows: an unreadable creation time is followed only from the root, and one level deep (GH-440)", async () => {
+  const { killPids, parseTable, treePids } = await import("./process.js");
+  const sorted = (pids: number[]) => pids.sort((a, b) => a - b);
+  // 2: child of the root without a time; 3: below it; 4: good child; 5: below 4, without a time; 6: below 5.
+  const child = parseTable("1 0 1 0 100\n2 1 1 0 -\n3 2 1 0 300\n4 1 1 0 200\n5 4 1 0 -\n6 5 1 0 300\n", "win32");
+  assert.deepEqual(sorted(treePids(1, child)), [1, 2, 4]);
+  // The root's own time is unreadable: its direct children only, never a whole tree that may be older than it.
+  const root = parseTable("1 0 1 0 -\n2 1 1 0 200\n3 2 1 0 300\n", "win32");
+  assert.deepEqual(sorted(treePids(1, root)), [1, 2]);
+  // No time at all is not taken for a table without times (Linux, macOS), which follows every link.
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1 0 -\n2 1 1 0 -\n3 2 1 0 -\n", "win32"))), [1, 2]);
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1\n2 1 1\n3 2 1\n", "linux"))), [1, 2, 3]);
+  assert.deepEqual(sorted(treePids(1, parseTable("1 0 1 0:01\n2 1 1 0:01\n3 2 1 0:01\n", "darwin"))), [1, 2, 3]);
+  // An unreadable table, or a root that is gone from it: only the root is ended.
+  assert.deepEqual(killPids(1, new Map()), [1]);
+  assert.deepEqual(killPids(9, parseTable("2 9 1 0 200\n", "win32")), [9]);
 });
 
 test("cpu.treeCpuTicks: sums the table's own CPU reading on macOS/Windows when every process in the tree is readable; a missing or unreadable root, or an unreadable descendant still in the table, means no reading, never an understated sum", async () => {
@@ -12028,4 +12279,220 @@ writeFileSync(${JSON.stringify(out)}, JSON.stringify(codes));
     assert.equal(await new Promise((res, rej) => parent.on("error", rej).on("exit", res)), 0);
     assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [10, 10, 10]);
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+});
+
+/** A sandbox with a fake agent that records its pid in <folder>/agent.pid and then works until it is stopped. */
+function stopSandbox(extra: { agents?: object; roles?: object } = {}) {
+  const { root, env, run } = sandbox();
+  for (const k of ["TMUX", "AGENT", "HERDR_AGENT_TUI", "ORQ_REVIEW_RETRY"]) delete (env as Record<string, string | undefined>)[k];
+  Object.assign(env, { ORQ_TERMINAL: "plain", HERDR_CLOSE_DELAY: "0" });
+  const fake = join(root, "linger.mjs"), repo = join(root, "w"), agentsDir = join(root, "state", "orq", "agents");
+  writeFileSync(fake, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(root, "agent.pid"))}, String(process.pid));
+setTimeout(() => {}, 60_000);\n`);
+  const linger = `'${process.execPath}' '${fake}'`;
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { fake: { run: linger, tui: linger, turn_hook: "text", write: "", commit: false, mem_max: "off" }, ...extra.agents }, ...(extra.roles ? { roles: extra.roles } : {}) }));
+  mkdirSync(repo);
+  for (const args of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]])
+    assert.equal(spawnSync("git", ["-C", repo, ...args], { env }).status, 0);
+  writeFileSync(join(root, "p.md"), "work\n");
+  const until = async (what: string, ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(ok(), what);
+  };
+  const agentPid = () => { try { return Number(readFileSync(join(root, "agent.pid"), "utf8")); } catch { return 0; } };
+  /** Runs orq without blocking this process. */
+  const orq = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((res, rej) => {
+    const c = spawn(process.execPath, [CLI, ...args], { env, cwd: root });
+    let stdout = "", stderr = "";
+    c.stdout.on("data", (d) => { stdout += d; }); c.stderr.on("data", (d) => { stderr += d; });
+    c.on("error", rej).on("close", (status) => res({ status, stdout, stderr }));
+  });
+  const job = (O: string, more: object) => {
+    mkdirSync(dirname(O), { recursive: true });
+    writeFileSync(`${O}.job.json`, JSON.stringify({ agent: "fake", title: "T", repo, dir: repo, prefix: O, prompt: join(root, "p.md"),
+      argv: [process.execPath, fake], env: {}, unset: [], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain",
+      unit: "herdr-agent-1-1", mode: "off", throwaway: false, promptInDir: false, closeAfter: 0, keep: true, owner: "", token: "tok", ...more }));
+    return `${O}.job.json`;
+  };
+  const doneEvents = () => { try { return readdirSync(join(root, "state", "orq", "inbox")).filter((f) => f.endsWith(".json")); } catch { return []; } };
+  /** Ends the fake agent if a failed assertion left it running. */
+  const cleanup = () => { const pid = agentPid(); if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } };
+  return { root, env, run, orq, repo, agentsDir, until, agentPid, job, doneEvents, cleanup };
+}
+
+test("agent stop: a headless run ends once through the normal protocol and keeps uncommitted work (#398)", async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  try {
+    writeFileSync(join(s.repo, "wip.txt"), "half done\n");
+    const r = s.run("agent", "-a", "fake", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    const waiting = s.orq("wait", "--timeout", "60", O);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const stopped = await s.orq("agent", "stop", relative(s.root, O));
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    assert.match(stopped.stdout, /^stopped .*impl-x; the worktree has uncommitted changes/);
+    assert.equal(stopped.stdout.trim().split("\n").length, 1);
+    const w = await waiting;
+    assert.equal(w.status, 1, w.stdout + w.stderr);
+    assert.match(w.stdout, /status=fail rc=3 reason=stopped dirty=yes/);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=stopped dirty=yes /);
+    assert.match(readFileSync(`${O}.out.md`, "utf8"), /stopped on request[\s\S]*uncommitted changes/);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+    for (const f of [".lock", ".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    assert.equal(s.doneEvents().length, 1);
+    // `commit: false` makes orq commit a finished run's changes; a stopped one's stay as they were.
+    const git = (...a: string[]) => spawnSync("git", ["-C", s.repo, ...a], { encoding: "utf8" }).stdout.trim();
+    assert.equal(git("status", "--porcelain"), "?? wip.txt");
+    assert.equal(git("rev-list", "--count", "HEAD"), "1");
+
+    // An ended run is refused, by prefix and by unit, and nothing is written.
+    const unit = JSON.parse(readFileSync(`${O}.job.json`, "utf8")).unit as string, before = readdirSync(dirname(O)).sort();
+    const again = s.run("agent", "stop", O);
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /already ended \(status=fail reason=stopped\)/);
+    const json = s.run("agent", "stop", unit, "--json");
+    assert.equal(json.status, 1);
+    const facts = JSON.parse(json.stdout);
+    assert.deepEqual([facts.outcome, facts.unit, facts.prefix], ["ended", unit, O]);
+    assert.deepEqual(readdirSync(dirname(O)).sort(), before);
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a review stopped by unit is not retried with another reviewer (#398)", async () => {
+  const steady = { run: `'${process.execPath}' -e 'console.log(1)'`, write: false, mem_max: "off", vendor: "b" };
+  const s = stopSandbox({ agents: { steady }, roles: { reviewer: { pool: ["fake", "steady"] } } }), O = join(s.root, "out", "review-x");
+  try {
+    const r = s.run("agent", "-a", "fake", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", s.repo, "-o", O, "-r", "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const job = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+    assert.equal(job.retry.left, 1); // it would have been retried
+    const stopped = await s.orq("agent", "stop", job.unit, "--json");
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    const facts = JSON.parse(stopped.stdout);
+    assert.deepEqual([facts.outcome, facts.prefix, facts.unit, facts.dirty], ["stopped", O, job.unit, false]);
+    assert.equal(existsSync(`${O}.try1.done`), false);
+    assert.equal(JSON.parse(readFileSync(`${O}.job.json`, "utf8")).agent, "fake");
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: unknown runs, dead runners and pending requests say so (#398)", () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  for (const target of ["herdr-agent-1-2", O]) {
+    const r = s.run("agent", "stop", target);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes(`no run known as ${target}`), r.stderr);
+  }
+  assert.equal(existsSync(join(s.root, "out")), false);
+  s.job(O, {});
+  mkdirSync(s.agentsDir, { recursive: true });
+  const state = (pid: number) => writeFileSync(join(s.agentsDir, "herdr-agent-1-1.json"), JSON.stringify({ pid, prefix: O, at: new Date().toISOString() }));
+  state(999999999);
+  const dead = s.run("agent", "stop", O);
+  assert.equal(dead.status, 1);
+  assert.match(dead.stderr, /its runner \(pid 999999999\) is gone.*orq wait/);
+  assert.equal(existsSync(`${O}.stop`), false);
+  // A live process that never acts on the request.
+  state(process.pid);
+  (s.env as Record<string, string>).ORQ_STOP_WAIT_S = "0.3";
+  const pending = s.run("agent", "stop", O);
+  assert.equal(pending.status, 124);
+  assert.match(pending.stderr, /still pending/);
+  assert.equal(JSON.parse(readFileSync(`${O}.stop`, "utf8")).unit, "herdr-agent-1-1");
+  // Usage: a target is required, and `stop` stays usable as a prompt file name in the normal form.
+  assert.equal(s.run("agent", "stop").status, 2);
+  const asPrompt = s.run("agent", "stop", "-a", "nope", "-t", "T", "-d", s.repo, "-o", join(s.root, "out", "p"));
+  assert.doesNotMatch(asPrompt.stderr, /agent stop/);
+});
+
+test("agent stop: another run's request is ignored; one present before the agent starts keeps it from starting (#398)", async () => {
+  const s = stopSandbox({ agents: { quick: { run: `'${process.execPath}' -e 'setTimeout(() => console.log(1), 2500)'`, write: "", mem_max: "off" } } });
+  try {
+    const O = join(s.root, "out", "impl-x"), stale = JSON.stringify({ unit: "herdr-agent-0-0" });
+    mkdirSync(dirname(O));
+    writeFileSync(`${O}.stop`, stale);
+    const r = s.run("agent", "-a", "quick", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(existsSync(`${O}.stop`), false, "a new run clears it");
+    writeFileSync(`${O}.stop`, stale); // and its runner ignores one that names another unit
+    const w = await s.orq("wait", "--timeout", "60", O);
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.match(w.stdout, /status=ok rc=0/);
+
+    for (const tui of [false, true]) {
+      const P = join(s.root, "out", `early-${tui}`), file = s.job(P, { tui });
+      writeFileSync(`${P}.stop`, JSON.stringify({ unit: "herdr-agent-1-1" }));
+      assert.equal((await s.orq("agent", "--run", file)).status, 0);
+      assert.match(readFileSync(`${P}.done`, "utf8"), /^status=fail rc=3 reason=stopped /);
+      assert.equal(existsSync(`${P}.stop`), false);
+      assert.equal(s.agentPid(), 0, "the agent never started");
+    }
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a screen run is stopped mid-turn; a turn that already ended keeps its result (#398)", async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  try {
+    const runner = s.orq("agent", "--run", s.job(O, { tui: true }));
+    await s.until("the agent started", () => s.agentPid() > 0);
+    // The turn ended: the command refuses, and a request that raced it is dropped without closing the screen.
+    writeFileSync(`${O}.done`, "status=ok rc=0 agent=fake mode=tui\n");
+    const late = await s.orq("agent", "stop", O);
+    assert.equal(late.status, 1);
+    assert.match(late.stderr, /already ended \(status=ok\).*screen is still open/);
+    writeFileSync(`${O}.stop`, JSON.stringify({ unit: "herdr-agent-1-1" }));
+    await s.until("the late request is dropped", () => !existsSync(`${O}.stop`));
+    assert.ok(alive(s.agentPid()));
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok /);
+    // A tentative .done is not an end: the run can still be stopped.
+    writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook agent=fake mode=tui\n");
+    const stopped = await s.orq("agent", "stop", O);
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    assert.equal((await runner).status, 0);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=stopped dirty=no .*mode=tui/);
+    const state = JSON.parse(readFileSync(join(s.agentsDir, "herdr-agent-1-1.json"), "utf8"));
+    assert.deepEqual([state.status, state.rc, state.reason], ["fail", 3, "stopped"]);
+    for (const f of [".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    assert.equal(s.doneEvents().length, 1);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a -T run in tmux is stopped and wakes orq wait (#398)", { skip: !hasTmux && "no tmux" }, async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "x"), sock = join(s.root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env: s.env }).status, 0);
+  try {
+    Object.assign(s.env, { TMUX: `${sock},0,0`, ORQ_TERMINAL: "tmux" });
+    const r = s.run("agent", "-a", "fake", "-T", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    const waiting = s.orq("wait", "--timeout", "60", O);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const stopped = await s.orq("agent", "stop", O);
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    const w = await waiting;
+    assert.equal(w.status, 1);
+    assert.match(w.stdout, /reason=stopped/);
+    for (const f of [".lock", ".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); s.cleanup(); }
+});
+
+test("stats: a run stopped on request is neither a failure nor a success (#398)", async () => {
+  const { collectRuns, rows } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-")), d = join(ws, ".orquestra", "X-1");
+  mkdirSync(d, { recursive: true });
+  try {
+    for (const [name, done] of [["review-a", "status=ok rc=0"], ["review-b", "status=fail rc=3 reason=stopped dirty=no"], ["review-c", "status=fail rc=3 reason=quota"]]) {
+      writeFileSync(join(d, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+      writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "codex", argv: ["codex", "-m", "gpt-6-sol"] }));
+      writeFileSync(join(d, `${name}.out.md`), "APPROVED");
+      writeFileSync(join(d, `${name}.done`), `${done} at=x agent=codex\n`);
+    }
+    const runs = collectRuns(ws, 30);
+    assert.deepEqual(runs.map((r) => r.name).sort(), ["review-a", "review-c"]);
+    assert.deepEqual(rows(runs).map((r) => [r.n, r.ok]), [[2, 50]]);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
 });

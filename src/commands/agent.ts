@@ -24,7 +24,7 @@ import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContex
 import { homedir } from "node:os";
 import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveCommand, resolveMode, runCapped, viaCmdExe, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, memKillField, memKillText, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveCommand, resolveMode, runCapped, viaCmdExe, withHeap } from "../process.js";
 import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
@@ -33,6 +33,8 @@ import { depsMismatch, installLocalDeps } from "../deps-check.js";
 import { conductorIdentity, renewConductor } from "./claim.js";
 import { ackIssue, persistDone, persistProgress, supersedeProgress, supersedeTentativeDone, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
+import { agentStop, isStop } from "./agent-stop.js";
+import { clearStop, finalDone, stopRequested } from "../stop-request.js";
 import { createProgressRecorder, createTuiEvidence, type EvidenceCandidate, fileTime, formatProgressWarn, latestActivity, logActivity,
   normalizeProgressScreen, progressPolicy, progressStep, transcriptEvidence, transcriptPath,
   type ProgressPolicy, type ProgressState, type ProgressWatchState } from "../progress.js";
@@ -140,6 +142,7 @@ function freshDone(j: Job): string {
 export async function agent(argv: string[]): Promise<number> {
   if (argv[0] === "--run") return runJob(argv[1]);
   if (argv[0] === "on" || argv[0] === "off") return agentSwitch(argv);
+  if (isStop(argv)) return agentStop(argv.slice(1), claimHeld);
   if (argv[0] === "--turn") return turn(argv[1], argv[2], argv.slice(3));
   const held: { prefix?: string; claim?: Claim } = {};
   let rc = 1;
@@ -374,6 +377,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     // Never removes the lock itself (it isn't the runner): waits a little for a Stop hook still writing .waiting/
     // .done, then goes on regardless, releasing again before typing into the screen.
     const typedLocked = acquireTurnLock(O, 5_000);
+    if (finalDone(O)) rmSync(`${O}.stop`, { force: true }); // it was for the finished turn, not for this follow-up
     for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
     if (reviewRun) recordReviewHead(O, reviewHead);
     try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
@@ -390,7 +394,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
+  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting", ".stop"]) rmSync(O + s, { force: true });
   if (staleTurnLock(O)) rmSync(`${O}.turn.lock`, { force: true }); // a live one belongs to a run still finishing up
   if (reviewRun) recordReviewHead(O, reviewHead);
   // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
@@ -619,6 +623,11 @@ export function claimPrefix(O: string, now = Date.now()): Claim | undefined {
     try { if (readFileSync(f, "utf8") === text) rmSync(f, { force: true }); } catch { /* gone */ }
   }
   return undefined;
+}
+
+/** A dispatch is working on the prefix, or the runner it launched has not started yet. */
+function claimHeld(O: string): boolean {
+  try { return !staleClaim(readFileSync(`${O}.lock`, "utf8"), statSync(`${O}.lock`).mtimeMs); } catch { return false; }
 }
 
 /** Drop the prefix's lock if it is still this claim's (a later dispatch may own it by now). */
@@ -1247,15 +1256,34 @@ function orqCommit(dir: string, msg: string): string {
 
 const GUARD_MS = () => Math.max(30, Number(process.env.ORQ_QUOTA_GUARD_S ?? 180)) * 1000;
 
-/** Why orq stopped a run: the account's quota (quota guard) or the run's own budget or a loop (run guard). */
-interface Stop { reason: "quota" | "budget" | "loop"; why: string; fields?: [string, string | number][] }
+/** Why orq stopped a run: the account's quota (quota guard), the run's own budget or a loop (run guard), or `orq agent stop`. */
+interface Stop { reason: "quota" | "budget" | "loop" | "stopped"; why: string; fields?: [string, string | number][] }
+
+const ON_REQUEST: Stop = { reason: "stopped", why: "requested with orq agent stop" };
+
+/** Checks once a second for this run's stop request and calls `stop` once. On a screen whose turn already ended the
+ *  request came too late: it is dropped, so it can't stop a follow-up typed later. */
+function watchStop(j: Job, stop: (s: Stop) => void): NodeJS.Timeout {
+  const timer = setInterval(() => {
+    if (!stopRequested(j.prefix, j.unit)) return;
+    if (finalDone(j.prefix)) { clearStop(j.prefix, j.unit); return; }
+    clearInterval(timer);
+    stop(ON_REQUEST);
+  }, 1000);
+  timer.unref();
+  return timer;
+}
 
 /** Answer and .done of a run orq stopped: the work stays in the worktree and the session, and the answer says how to go on. */
 export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   const O = j.prefix, g = j.quotaGuard;
   const sid = existsSync(`${O}.id`) ? readFileSync(`${O}.id`, "utf8").trim() : j.session ?? "";
   const kept = `The work so far stays in the worktree${sid ? ` and in session ${sid}` : ""}.`;
-  const text = s.reason === "quota"
+  const dirty = (s.reason === "loop" || s.reason === "stopped") && existsSync(j.dir) && Boolean(git(j.dir, "status", "--porcelain"));
+  const text = s.reason === "stopped"
+    ? `stopped on request (orq agent stop); this is not a failure of the agent\n\n${dirty ? `The worktree has uncommitted changes, left as they are: ${j.dir}\n` : ""}`
+      + `${sid ? `The session is ${sid}: continue it with \`orq agent ... -R ${sid}\`.\n` : ""}`
+    : s.reason === "quota"
     ? `quota exhausted: account ${g?.account} (${s.why}); stopped by orq before the limit\n\n${kept} Re-pick (the account is blocked until it resets) ` +
       `and continue with \`orq agent ... -c <other account> -R ${sid || "<session>"}\` (the session is copied to the new account).\n`
     : `stopped by orq: reason=${s.reason} (${s.why})${meter ? `; readings: ${meterLine(meter)}` : ""}\n\n${kept} Re-plan before going on: ` +
@@ -1264,8 +1292,8 @@ export function guardStopped(j: Job, s: Stop, meter?: Meter): void {
   writeFileSync(`${O}.out.md`, text);
   const acct = s.reason === "quota" && g ? ` account=${g.account}` : "";
   const loopFields = (s.fields ?? []).map(([k, v]) => ` ${doneField(k, v)}`).join("");
-  const dirty = s.reason === "loop" ? ` dirty=${existsSync(j.dir) && git(j.dir, "status", "--porcelain") ? "yes" : "no"}` : "";
-  const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirty}`;
+  const dirtyField = s.reason === "loop" || s.reason === "stopped" ? ` dirty=${dirty ? "yes" : "no"}` : "";
+  const fields = `status=fail rc=3 reason=${s.reason}${acct}${loopFields}${dirtyField}`;
   const doneText = `${fields}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}${j.tui ? " mode=tui" : ""}\n`;
   const inboxId = finishDone(j, "fail", doneText);
   writeDone(O, doneText);
@@ -1497,30 +1525,31 @@ async function runJob(file: string): Promise<number> {
     return true;
   };
   let committed = "";
-  const post = (answer = "") => {
+  const post = (answer = "", commit = true) => {
     if (!j.tui) discardMovedReview(j);
     if (j.promptInDir) rmSync(join(j.dir, PF), { force: true });
     if (j.throwaway) dropWorktree(j.repo, j.dir);
-    else if (j.orqCommits && existsSync(j.dir) && git(j.dir, "status", "--porcelain")) committed = orqCommit(j.dir, commitMessage(answer, j.title));
+    else if (commit && j.orqCommits && existsSync(j.dir) && git(j.dir, "status", "--porcelain")) committed = orqCommit(j.dir, commitMessage(answer, j.title));
   };
   if (j.tui) {
     // The agent's own screen: the terminal is its; answers come from the end-of-turn hook (`--turn`).
-    let ended = false, tuiErr: NodeJS.ErrnoException | undefined, stopped: Stop | undefined;
+    let ended = false, tuiErr: NodeJS.ErrnoException | undefined, stopped: Stop | undefined, memField = "";
     const end = (code: number, killed = false): string => {
       if (ended) return "fail";
       ended = true;
       // The runner is ending: no turn is left pending on a subagent; its own lock, if it's still holding it, too.
       rmSync(`${O}.waiting`, { force: true }); releaseTurnLock(O);
-      post();
+      if (stopped?.reason === "stopped" && finalDone(O)) stopped = undefined; // the turn ended first: keep its result
+      post("", stopped?.reason !== "stopped");
       if (stopped) { guardStopped(j, stopped, mt); rmSync(`${O}.pid`, { force: true }); return "fail"; }
       // Closed before any turn ended (or mid follow-up): a failure, so `orq wait` doesn't hang.
       const ok = !killed && /\bstatus=ok\b/.test(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "");
       if (killed) {
         // SIGKILL & co: whatever an earlier turn wrote, the screen did not end normally.
-        const doneText = `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+        const doneText = `status=killed rc=${code}${memField} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "killed", doneText);
         writeDone(O, doneText);
-        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`, undefined, inboxId);
+        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code}${memField} answer: ${O}.out.md`, undefined, inboxId);
       } else if (!existsSync(`${O}.done`)) {
         const why = tuiErr ? ` reason=spawn:${tuiErr.code ?? "error"}` : "";
         const doneText = `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
@@ -1532,11 +1561,12 @@ async function runJob(file: string): Promise<number> {
       return killed ? "killed" : ok ? "ok" : "fail";
     };
     if (!pre()) rc = 2;
+    else if (stopRequested(O, j.unit)) stopped = ON_REQUEST;
     else {
       const env = childEnv(j);
       // Ctrl+C belongs to the agent (it reaches us too, as part of the terminal's foreground group). The screen going
       // away (tab or tmux server closed) still ends the agent and cleans up.
-      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, cpuWatch: { clear: () => void } | undefined;
+      let child: number | undefined, idleT: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, stopT: NodeJS.Timeout | undefined, cpuWatch: { clear: () => void } | undefined;
       let idleClosed = false, notStartedClosed = false;
       let run: ReturnType<typeof watchRun> | undefined;
       process.on("SIGINT", () => { /* the agent's */ });
@@ -1554,6 +1584,10 @@ async function runJob(file: string): Promise<number> {
       const before: Probe = startTimeoutMs > 0 ? readProbe() : { screen: undefined, tree: "" };
       rc = await runCapped(j.argv[0], j.argv.slice(1), { cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true, tty: true,
         onError: (e) => { tuiErr = e; writeFileSync(`${O}.out.md`, spawnFailText(j, e)); },
+        onMemKill: (k) => {
+          memField = ` ${memKillField(k)}`;
+          try { appendFileSync(`${O}.log`, `[orq agent] ${memKillText(k)}\n`); } catch { /* .done still says why */ }
+        },
         onSpawn: (c) => {
           child = c.pid;
           if (child) { state({ childPid: child }); cpuWatch = watchCpuBase(child, state); }
@@ -1562,6 +1596,11 @@ async function runJob(file: string): Promise<number> {
             console.log(`[orq agent] ${s.reason}: ${s.why}: stopping the agent`);
             if (child) killTree(child, false);
           }, () => recordProgress("worktree changed", "worktree", true));
+          stopT = watchStop(j, (s) => {
+            stopped ??= s;
+            console.log("[orq agent] stop requested: stopping the agent");
+            if (child) killTree(child, false);
+          });
           if (j.quotaGuard) guardT = watchQuota(j.quotaGuard, (g) => claudeQuota(g.account, g.dir), (why) => {
             stopped ??= { reason: "quota", why };
             console.log(`[orq agent] account ${j.quotaGuard!.account} at the limit (${why}): stopping the agent`);
@@ -1645,11 +1684,13 @@ async function runJob(file: string): Promise<number> {
           };
           schedule();
         } });
-      clearTimeout(idleT); clearInterval(guardT); clearInterval(run?.timer); run?.flush(); cpuWatch?.clear();
-      if (idleClosed || notStartedClosed) rc = 0; // preserve the written result after intentional shutdown
+      clearTimeout(idleT); clearInterval(guardT); clearInterval(stopT); clearInterval(run?.timer); run?.flush(); cpuWatch?.clear();
+      if (idleClosed || notStartedClosed || (stopped?.reason === "stopped" && finalDone(O))) rc = 0; // preserve the written result after intentional shutdown
     }
     const st = end(rc, killedRc(rc)), reason = st === "fail" ? /\breason=(\S+)/.exec(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "")?.[1] : undefined;
     recorder.flush();
+    if (reason === "stopped") rc = 3; // as in .done, not the killed agent's exit code
+    clearStop(O, j.unit);
     state({ status: st, rc, end: new Date().toISOString(), ...(reason ? { reason } : {}) });
     console.log(`\n[${j.agent} (TUI) ${"exited"}] ${"answer"}: ${O}.out.md`);
     if (!j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
@@ -1657,12 +1698,13 @@ async function runJob(file: string): Promise<number> {
   }
   const log = createWriteStream(`${O}.log`);
   let stopped: Stop | undefined;
-  let spawnErr: NodeJS.ErrnoException | undefined;
+  let spawnErr: NodeJS.ErrnoException | undefined, memField = "";
   if (!pre()) rc = 2;
+  else if (stopRequested(O, j.unit)) stopped = ON_REQUEST;
   else {
     const env = childEnv(j);
     const kmode = resolveMode(j.mode, j.cap);
-    let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined,
+    let lastLine = "", lastAt = Date.now(), watch: NodeJS.Timeout | undefined, guardT: NodeJS.Timeout | undefined, stopT: NodeJS.Timeout | undefined,
       progressTimer: NodeJS.Timeout | undefined, streams: Promise<unknown> = Promise.resolve(), cpuWatch: { clear: () => void } | undefined;
     let run: ReturnType<typeof watchRun> | undefined;
     const onLine = (l: string, isOut: boolean) => {
@@ -1678,6 +1720,7 @@ async function runJob(file: string): Promise<number> {
         cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true,
         stdio: [j.stdin ? openSync(j.prompt, "r") : "ignore", "pipe", "pipe"],
         onError: (e) => { spawnErr = e; log.write(`[orq agent] could not start ${j.argv[0]}: ${e.message}\n`); },
+        onMemKill: (k) => { memField = ` ${memKillField(k)}`; log.write(`[orq agent] ${memKillText(k)}\n`); },
         onSpawn: (c) => {
           const kill = () => {
             if (kmode === "kernel") spawnSync("systemctl", ["--user", "stop", `${j.unit}.scope`], { stdio: "ignore" });
@@ -1689,6 +1732,12 @@ async function runJob(file: string): Promise<number> {
             log.write(`[orq agent] ${s.reason}: ${s.why}: stopping the agent\n`);
             kill();
           }, () => recordProgress("worktree changed", "worktree", true));
+          stopT = watchStop(j, (s) => {
+            if (c.exitCode !== null || c.signalCode !== null) return; // it ended by itself just now: keep its result
+            stopped ??= s;
+            log.write("[orq agent] stop requested: stopping the agent\n");
+            kill();
+          });
           // A headless run's own tick for policy.progress: independent of the budget/meter guard above (every
           // agent, any format, is covered, not only the ones a readable stream lets watchRun tick for).
           if (j.progress && (j.progress.quietMin > 0 || j.progress.everyMin > 0)) {
@@ -1712,14 +1761,16 @@ async function runJob(file: string): Promise<number> {
           }, 10_000);
         },
       });
-    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(run?.timer); clearInterval(progressTimer); cpuWatch?.clear(); }
+    } finally { clearInterval(watch); clearInterval(guardT); clearInterval(stopT); clearInterval(run?.timer); clearInterval(progressTimer); cpuWatch?.clear(); }
+    // Exit 0 after a SIGKILL or taskkill /F: it had already finished. A kernel-capped run gets a SIGTERM first and may exit 0 on it.
+    if (stopped?.reason === "stopped" && rc === 0 && kmode !== "kernel") stopped = undefined;
     await Promise.race([streams, sleep(5000)]);
     run?.flush();
     recorder.flush();
   }
   await new Promise((r) => log.end(r));
   const res = fmt.finish(logText, stdout);
-  post(j.answer === "file" ? (existsSync(`${O}.out.md`) ? readFileSync(`${O}.out.md`, "utf8") : "") : res.answer ?? "");
+  post(j.answer === "file" ? (existsSync(`${O}.out.md`) ? readFileSync(`${O}.out.md`, "utf8") : "") : res.answer ?? "", stopped?.reason !== "stopped");
   if (committed) res.answer = `${res.answer ?? ""}\n## Commit (by orq)\n${committed}\n`;
   const scope = j.scopeNote ? `\n## Review scope (by orq)\n${j.scopeNote}\n` : "";
   if (scope) res.answer = `${res.answer ?? ""}${scope}`;
@@ -1773,13 +1824,14 @@ async function runJob(file: string): Promise<number> {
   if (stopped) {
     guardStopped(j, stopped, mt);
     rmSync(`${O}.pid`, { force: true });
+    clearStop(O, j.unit);
     state({ status: "fail", rc: 3, end: new Date().toISOString(), reason: stopped.reason });
     if (j.host !== "plain" && !j.keep) { await sleep(j.closeAfter * 1000); closeOwnTab(j.host); }
     return 0;
   }
   const deniedField = res.denied?.length ? ` denied=${encodeDeniedCommands(res.denied)}` : "";
-  const done = `status=${st} rc=${rc}${why}${flags}${deniedField}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}`;
-  const next = st === "fail" && j.retry && j.retry.left > 0 ? retryReview(j, done) : undefined;
+  const done = `status=${st} rc=${rc}${why}${memField}${flags}${deniedField}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}`;
+  const next = st === "fail" && j.retry && j.retry.left > 0 && !stopRequested(O, j.unit) ? retryReview(j, done) : undefined;
   if (next) {
     state({ status: st, rc, end: new Date().toISOString(), reason: "retried" });
     console.log(`\n[${j.agent} ${"finished"}: exit ${rc} status=${st}] ${"retrying with"} ${next}`);
@@ -1789,6 +1841,7 @@ async function runJob(file: string): Promise<number> {
   const inboxId = finishDone(j, st, `${done}\n`);
   writeDone(O, `${done}\n`);
   rmSync(`${O}.pid`, { force: true });
+  clearStop(O, j.unit);
   state({ status: st, rc, end: new Date().toISOString(), ...(why ? { reason: why.slice(8) } : {}) });
   if (j.parent) notify(j.parent, herdrDoneLine(j.title, done, `${O}.out.md`), undefined, inboxId);
   console.log(`\n[${j.agent} ${"finished"}: exit ${rc} status=${st}] ${"answer"}: ${O}.out.md`);
