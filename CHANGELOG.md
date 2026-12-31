@@ -11,6 +11,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 - `orq gc` archives and restores issue folders on Windows with GNU tar first on PATH (Git Bash), not only with Windows'
   own `tar`. (#416)
 - The `deps-check` tests pass on Windows without the symlink privilege (Developer Mode off). (#416)
+- On Windows, an agent installed as a native `.exe` (e.g. Copilot CLI from WinGet) now starts directly instead of through
+  `cmd.exe`, so a prompt between ~8 KB and ~32 KB no longer fails with "The command line is too long." The size check
+  follows the same resolution as the launch: ~8191 characters for whatever goes through `cmd.exe`, ~32 KB otherwise. (#418)
 
 ## [0.41.0] — 2026-12-30
 
