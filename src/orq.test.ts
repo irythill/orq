@@ -9349,21 +9349,28 @@ test("board idle: the runner's own CPU baseline reports idle on the very first b
 });
 
 test("board idle: an agent that worked for a while and then went idle past the limit reads idle on the first board run, counted from the runner's baseline, not from launch", async () => {
-  const { treeCpuTicks } = await import("./cpu.js");
+  const { ACTIVE_TICKS, treeCpuTicks } = await import("./cpu.js");
   const { processTableAsync } = await import("./process.js");
   const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
   const pre = join(ws, ".orquestra", "A-1", "impl");
   mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true });
-  const ticks = treeCpuTicks(process.pid, await processTableAsync()) ?? 0; // this test process: real, well-above-zero CPU
-  // Launched 90 min ago, last did real work (the runner's baseline) 35 min ago: idle must be counted from the
-  // baseline (~35 min), not from launch (~90 min) and not 0 (no cpu.json yet, no earlier board).
-  writeFileSync(join(st, "worked-then-idle.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
-    at: new Date(now - 90 * 60_000).toISOString(), childPid: process.pid, cpuBase: { pid: process.pid, ticks, at: now - 35 * 60_000 } }));
-  const r = run("board", "--json", "-w", ws);
-  assert.equal(r.status, 0, r.stderr);
-  const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "worked-then-idle");
-  assert.equal(a.state, "idle");
-  assert.ok(a.idleSecs >= 35 * 60 && a.idleSecs < 89 * 60, `idleSecs=${a.idleSecs}`);
+  // Its own child, not this test process: the board run below is a descendant of the test, and its CPU would count as work.
+  const child = spawn(process.execPath, ["-e", "const cpu = () => { const u = process.cpuUsage(); return u.user + u.system; }; while (cpu() < 2_500_000); console.log('idle'); setInterval(() => {}, 60_000)"],
+    { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise<void>((res, rej) => { child.stdout.once("data", () => res()); child.once("error", rej); child.once("exit", () => rej(new Error("child exited"))); });
+    const ticks = treeCpuTicks(child.pid!, await processTableAsync()) ?? 0;
+    assert.ok(ticks >= ACTIVE_TICKS, `ticks=${ticks}`); // real work before going idle
+    // Launched 90 min ago, last did real work (the runner's baseline) 35 min ago: idle must be counted from the
+    // baseline (~35 min), not from launch (~90 min) and not 0 (no cpu.json yet, no earlier board).
+    writeFileSync(join(st, "worked-then-idle.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
+      at: new Date(now - 90 * 60_000).toISOString(), childPid: child.pid, cpuBase: { pid: child.pid, ticks, at: now - 35 * 60_000 } }));
+    const r = run("board", "--json", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "worked-then-idle");
+    assert.equal(a.state, "idle");
+    assert.ok(a.idleSecs >= 35 * 60 && a.idleSecs < 89 * 60, `idleSecs=${a.idleSecs}`);
+  } finally { child.kill("SIGKILL"); }
 });
 
 test("board idle: the later baseline wins — a fresher cpu.json entry is kept, a fresher runner baseline replaces a stale one", async () => {
