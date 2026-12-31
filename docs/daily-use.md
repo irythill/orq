@@ -293,6 +293,12 @@ subagent runs (herdr shows the agent idle in the meantime — no false no-hook s
 signals it anyway, tentatively, as `status=unconfirmed reason=subagents` with the turn's own last answer; unlike
 `reason=no-hook`, `orq wait` reports this one right away (exit 1) instead of holding it, since the wait was already
 bounded. A later turn (the hook firing once the subagent returns, or another wait) still replaces it the same way.
+To end a child early, run `orq agent stop <prefix>` (or its `herdr-agent-...` unit). It leaves a request in
+`<prefix>.stop`; the run's own runner notices it within about a second, stops the agent and writes `.done` with
+`reason=stopped`, so `orq wait` returns as for any other end. Uncommitted work is neither touched nor committed, and the
+output says when there is any. A turn that had already ended keeps its result: the command then refuses, and an open `-T`
+screen stays open.
+
 A failure (tests red, agent `status=fail`, CI red) is also **loud**: besides the line typed into the conductor's pane
 (delivered by orq with retries and a log, `orq notice`), you get a `✗` title on the conductor's pane (herdr) and, on
 Linux, a desktop notification (`[ui] desktop_notify = false` turns that one off; needs `notify-send`). Successes are

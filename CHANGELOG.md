@@ -5,6 +5,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- `orq agent stop <unit|prefix> [--json]` stops a running child agent, headless or `-T`, on every OS and terminal. The run
+  ends normally with `reason=stopped`, so `orq wait` returns and no lock is left; uncommitted work stays in the worktree
+  and the output says when there is any. A stopped review is not retried, and `orq stats`/`orq pick` don't count a
+  stopped run. (#398)
+
 ### Fixed
 - On Windows, the memory watchdog, `orq dash`/`orq board` and idle detection no longer count unrelated processes when a
   process id is reused: a process created before its supposed parent is not part of the tree. A healthy agent could be
