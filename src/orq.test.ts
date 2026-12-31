@@ -9983,7 +9983,7 @@ test("stats: a front is under-classified by an escalated fix round or by reachin
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-10");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // A fix round after a rejected review that bumped effort (src/commands/agent.ts marks it "escalated"):
@@ -10020,7 +10020,7 @@ test("stats: groups under-classification by level and by classifier, and counts 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-11");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // Classifier suggested "simple" and the pick kept it; a fix round escalated effort, so it's under-classified.
@@ -10051,7 +10051,7 @@ test("stats: an old job.json without classifier fields is grouped as manual and 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-12");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
   at("impl-old.id", T, "SO"); at("impl-old.md", T);
   at("impl-old.job.json", T, JSON.stringify({ agent: "claude", argv: ["claude"] })); // pre-#272 job file
