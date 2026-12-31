@@ -24,7 +24,7 @@ import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContex
 import { homedir } from "node:os";
 import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveCommand, resolveMode, runCapped, viaCmdExe, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, memKillField, memKillText, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveCommand, resolveMode, runCapped, viaCmdExe, withHeap } from "../process.js";
 import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
@@ -1505,7 +1505,7 @@ async function runJob(file: string): Promise<number> {
   };
   if (j.tui) {
     // The agent's own screen: the terminal is its; answers come from the end-of-turn hook (`--turn`).
-    let ended = false, tuiErr: NodeJS.ErrnoException | undefined, stopped: Stop | undefined;
+    let ended = false, tuiErr: NodeJS.ErrnoException | undefined, stopped: Stop | undefined, memField = "";
     const end = (code: number, killed = false): string => {
       if (ended) return "fail";
       ended = true;
@@ -1517,10 +1517,10 @@ async function runJob(file: string): Promise<number> {
       const ok = !killed && /\bstatus=ok\b/.test(existsSync(`${O}.done`) ? readFileSync(`${O}.done`, "utf8") : "");
       if (killed) {
         // SIGKILL & co: whatever an earlier turn wrote, the screen did not end normally.
-        const doneText = `status=killed rc=${code} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
+        const doneText = `status=killed rc=${code}${memField} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
         const inboxId = finishDone(j, "killed", doneText);
         writeDone(O, doneText);
-        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code} answer: ${O}.out.md`, undefined, inboxId);
+        if (j.parent) notify(j.parent, `[HERDR-AGENT DONE] ${j.title} status=killed rc=${code}${memField} answer: ${O}.out.md`, undefined, inboxId);
       } else if (!existsSync(`${O}.done`)) {
         const why = tuiErr ? ` reason=spawn:${tuiErr.code ?? "error"}` : "";
         const doneText = `status=fail rc=${code}${why} at=${new Date().toISOString()} agent=${j.agent} mode=tui\n`;
@@ -1554,6 +1554,10 @@ async function runJob(file: string): Promise<number> {
       const before: Probe = startTimeoutMs > 0 ? readProbe() : { screen: undefined, tree: "" };
       rc = await runCapped(j.argv[0], j.argv.slice(1), { cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true, tty: true,
         onError: (e) => { tuiErr = e; writeFileSync(`${O}.out.md`, spawnFailText(j, e)); },
+        onMemKill: (k) => {
+          memField = ` ${memKillField(k)}`;
+          try { appendFileSync(`${O}.log`, `[orq agent] ${memKillText(k)}\n`); } catch { /* .done still says why */ }
+        },
         onSpawn: (c) => {
           child = c.pid;
           if (child) { state({ childPid: child }); cpuWatch = watchCpuBase(child, state); }
@@ -1657,7 +1661,7 @@ async function runJob(file: string): Promise<number> {
   }
   const log = createWriteStream(`${O}.log`);
   let stopped: Stop | undefined;
-  let spawnErr: NodeJS.ErrnoException | undefined;
+  let spawnErr: NodeJS.ErrnoException | undefined, memField = "";
   if (!pre()) rc = 2;
   else {
     const env = childEnv(j);
@@ -1678,6 +1682,7 @@ async function runJob(file: string): Promise<number> {
         cap: j.cap, swap: j.swap, mode: j.mode, unit: j.unit, priority: j.priority, cwd: j.dir, env, quote: true,
         stdio: [j.stdin ? openSync(j.prompt, "r") : "ignore", "pipe", "pipe"],
         onError: (e) => { spawnErr = e; log.write(`[orq agent] could not start ${j.argv[0]}: ${e.message}\n`); },
+        onMemKill: (k) => { memField = ` ${memKillField(k)}`; log.write(`[orq agent] ${memKillText(k)}\n`); },
         onSpawn: (c) => {
           const kill = () => {
             if (kmode === "kernel") spawnSync("systemctl", ["--user", "stop", `${j.unit}.scope`], { stdio: "ignore" });
@@ -1778,7 +1783,7 @@ async function runJob(file: string): Promise<number> {
     return 0;
   }
   const deniedField = res.denied?.length ? ` denied=${encodeDeniedCommands(res.denied)}` : "";
-  const done = `status=${st} rc=${rc}${why}${flags}${deniedField}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}`;
+  const done = `status=${st} rc=${rc}${why}${memField}${flags}${deniedField}${freshDone(j)} at=${new Date().toISOString()} agent=${j.agent}`;
   const next = st === "fail" && j.retry && j.retry.left > 0 ? retryReview(j, done) : undefined;
   if (next) {
     state({ status: st, rc, end: new Date().toISOString(), reason: "retried" });
