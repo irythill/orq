@@ -3,7 +3,7 @@
 //               documented skills folder (src/skill-support.ts) — a junction on Windows (no admin rights), a copy
 //               if linking fails. A real folder, or a link to another live copy (a clone of the repo), is never
 //               touched. A harness with no documented skill folder gets generated workflow instructions.
-//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map and entry points for issue, status and setup
+//   workspace   <folder>/.orquestra, .worktrees, ORQ.md map and entry points for issue, triage, status and setup
 //   environment what orq found: git, terminal host, memory cap, keyring, the shell's completion line
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { basename, join, resolve } from "node:path";

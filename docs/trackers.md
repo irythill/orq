@@ -1,6 +1,6 @@
 # Tracker setup examples
 
-The `/issue` playbook uses these workspace verbs: **read issue** (including comments), **comment**, **set state**, **create issue / sub-issue**, and **link / relate** when the tracker supports it. Tool and call names depend on the MCP server and version; these examples show the mapping shape. Confirm the available calls in the MCP server you use.
+The `/issue` and `/orq-triage` playbooks use these workspace verbs: **list open issues** (triage only), **read issue** (including comments), **comment**, **set state**, **create issue / sub-issue**, and **link / relate** when the tracker supports it. Tool and call names depend on the MCP server and version; these examples show the mapping shape. Confirm the available calls in the MCP server you use. List calls usually return one page at a time: note in `ORQ.md` how to get the rest.
 
 **Permissions:** orq does not pre-approve any MCP tool. To spare the conductor a prompt per call, allow only your tracker's tools in the workspace's Claude Code settings (`.claude/settings.local.json`), e.g. `"mcp__plane__workitem"`, `"mcp__plane__workitem_comment"`; never a wildcard such as `mcp__*`, which also approves every other server's tools.
 
@@ -13,6 +13,7 @@ In `ORQ.md`, document the MCP server (or `orq issue`, the file tracker, when the
 
 | Playbook verb | MCP tool/call |
 |---|---|
+| list open issues | the list operation of `mcp__plane__workitem` (check the server's tool list for its exact name), without `pql`, keeping the open states ([why](plane.md)) |
 | read issue (including comments) | `mcp__plane__workitem.retrieve_by_identifier`; `mcp__plane__workitem_comment.list` |
 | comment | `mcp__plane__workitem_comment.create` |
 | set state | `mcp__plane__workitem.update` with the state ID from `mcp__plane__state.list` |
@@ -40,6 +41,7 @@ Issue standard: ready issues use Todo; ideas use Backlog; assign `@maintainer`; 
 
 | Playbook verb | MCP tool/call |
 |---|---|
+| list open issues | `mcp__linear__list_issues` for the team or project, leaving out completed and canceled states |
 | read issue (including comments) | `mcp__linear__get_issue`; `mcp__linear__list_comments` |
 | comment | `mcp__linear__create_comment` |
 | set state | `mcp__linear__update_issue` with the team's state ID |
@@ -67,6 +69,7 @@ Issue standard: ready issues use Todo; ideas use Triage; assign `@maintainer`; s
 
 | Playbook verb | MCP tool/call |
 |---|---|
+| list open issues | `mcp__atlassian__searchJiraIssuesUsingJql` with `project = PROJ AND statusCategory != Done` |
 | read issue (including comments) | `mcp__atlassian__getJiraIssue`; `mcp__atlassian__getJiraIssueComments` |
 | comment | `mcp__atlassian__addCommentToJiraIssue` |
 | set state | `mcp__atlassian__transitionJiraIssue` with the transition ID |
@@ -94,6 +97,7 @@ Issue standard: use the project's required issue type and fields; assign the tea
 
 | Playbook verb | MCP tool/call |
 |---|---|
+| list open issues | `mcp__github__list_issues` with the open state (or `gh issue list --state open --limit <n>`, which stops at 30 by default) |
 | read issue (including comments) | `mcp__github__issue_read` with method `get`; `mcp__github__issue_read` with method `list_comments` |
 | comment | `mcp__github__add_issue_comment` |
 | set state | `mcp__github__issue_write` with method `update` and `state: open|closed` |
@@ -123,6 +127,7 @@ Issue standard: assign `@maintainer`; use the repository's label convention for 
 
 | Playbook verb | `orq issue` call |
 |---|---|
+| list open issues | `orq issue list` (prints every state: skip Done); `orq issue show <ID>` for the body |
 | read issue (including comments) | `orq issue show <ID>` |
 | comment | `orq issue comment <ID> "<text>"` (or `-` for stdin, `@<file>` for a file) |
 | set state | `orq issue state <ID> "<state>"` |

@@ -46,6 +46,19 @@ When a step ends, the conductor gets `[HERDR-AGENT DONE] ...` typed into its her
 Either way, the same outcome is also persisted in the durable inbox (below), so a conductor with no herdr pane, or one
 that missed it (restarted, was busy elsewhere), can still read it with `orq inbox`.
 
+### Triage the backlog
+
+Ask the conductor to "triage project X, direction Y" (`/orq-triage X` with Claude Code's native skill). The direction is
+a roadmap file, a milestone, a label or a sentence; without one, the tracker's own priorities are used. It reads the
+project's open issues once and puts each in one class: `ready`, `needs-you` (with the exact question), `blocked`,
+`in-progress` or `out`. It then orders the ready ones, checks the first few against the code, and writes
+`.orquestra/triage-<project>/plan.md` in the plan format above, so `orq board` and `orq dash` show it.
+
+Triage is read-only: nothing is dispatched, claimed, commented or closed. It ends by asking you to approve the list; after
+that, each issue follows the usual issue flow, and merges, releases and tracker changes still need their own OK. Run it
+again to refresh the plan: answered decisions and finished fronts are kept. It needs a **list open issues** verb in
+`ORQ.md` (see [Trackers](trackers.md)); a workspace without it still works, and the conductor suggests adding it.
+
 ### The durable inbox
 
 Every terminal outcome of `orq agent`/`orq verify`/`orq baseline` (ok, fail, killed, a guard stop, not-started, a
@@ -131,7 +144,7 @@ Codex conductors keep `workspace-write` and approval prompts, with orq's state/c
 adding detected repos to its repository table (or a new `## Repositories` section, if it had none) without touching
 the rest of the content; otherwise it creates a marked `CLAUDE.md` pointer. `.orquestra-conductor.md` is the prompt
 loaded by `orq conductor`:
-it references installed native issue, status and setup skills, or embeds the missing workflows. Codex and OpenCode get
+it references installed native issue, triage, status and setup skills, or embeds the missing workflows. Codex and OpenCode get
 a marked pointer in `AGENTS.md`; text outside the block is preserved. Re-runs refresh stale owned files and blocks.
 Edit `ORQ.md` after migration. Wait/resume instructions come from the selected harness capabilities. With no
 background commands, the conductor uses `orq wait` in the foreground. `orq handoff` still moves Claude accounts only.
