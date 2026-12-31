@@ -270,6 +270,12 @@ per-run token URL, and are unavailable when the recorded front lacks the require
 Files follow the `/issue` names (`verify-<front>`, `review-<front>-<n>`, `fix-<n>.md`), so `orq rounds` and `orq stats`
 count them. The base comes from the front's last `orq verify`, else from the repo's `origin/HEAD`.
 
+On a live agent card, **Stop** ends a running or idle agent with `orq agent stop`. It shows the command and asks first:
+there is no undo, and uncommitted work stays in the worktree. The button reads "Stopping…" until the command ends, also
+after a page reload, and a message then gives the result and says whether uncommitted changes were left. If the agent
+takes longer than the command waits, the message says it is still stopping. Like the other actions, Stop needs the
+per-run token URL and is off with `--read-only`.
+
 Under **PLANS**, `unreviewed` marks a front whose worktree `HEAD` has no recorded approved cross review, including
 ad-hoc fronts. The board reads the commit captured by the review run. Another commit or a rebase requires a new approval
 before pushing or opening a PR. Past five such fronts, the board shows four and one `+N more unreviewed` count line; `orq dash` and `--json` list all. `--json` includes `fronts` with the current `head`, the `lastReviewed` and `lastApproved`

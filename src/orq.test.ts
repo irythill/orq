@@ -3,8 +3,9 @@ import { issueFromName } from "./issue.js";
 import { strict as assert } from "node:assert";
 import childProcess, { execFile, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
 import { after, afterEach, test } from "node:test";
@@ -1127,6 +1128,178 @@ test("dash front actions report unavailable metadata and read-only blocks dispat
     });
     assert.equal(response.status, 405);
   } finally { await new Promise<void>((resolveClose, reject) => server.close((err) => err ? reject(err) : resolveClose())); }
+});
+
+test("dash agent stop previews, confirms and reports each outcome without a second launch", async (t) => {
+  const workspace = mkdtempSync(join(tmpdir(), "orq-dash-stop-")), token = "stop-token";
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const live = (unit: string, state = "running", ws = workspace) => ({ unit, title: "Build", agent: "codex", workspace: ws, pid: 1, issue: "ABC-1", label: "impl", state, secs: 1, age: 1 });
+  const board = { at: new Date().toISOString(), workspaces: [workspace], agents: [live("run-1"), live("idle-1", "idle"), live("done-1", "ok"), live("far-1", "running", join(workspace, "outside"))] } as unknown as Snapshot;
+  // The launcher is a bare emitter, so each test decides when and how the command ends.
+  const launches: { args: string[]; cwd?: string; end: (code: number) => void }[] = [];
+  let reply: { output: string; code: number } | undefined, launchError: Error | undefined;
+  const options = { token, getBoard: async () => board, stopWaitMs: 5_000,
+    spawnAction: (args: string[], cwd: string | undefined, logFd: number) => {
+      if (launchError) throw launchError;
+      const child = Object.assign(new EventEmitter(), { pid: 4321, exitCode: null as number | null, signalCode: null, unref() {} });
+      if (reply) writeSync(logFd, reply.output);
+      const end = (code: number) => { child.exitCode = code; child.emit("exit", code, null); };
+      launches.push({ args, cwd, end });
+      if (reply) { const { code } = reply; setImmediate(() => end(code)); }
+      return child as unknown as ReturnType<typeof spawn>;
+    } };
+  const server = createDashServer(options), readonly = createDashServer({ ...options, readOnly: true });
+  for (const s of [server, readonly]) await new Promise<void>((resolveListen, reject) => { s.once("error", reject); s.listen(0, "127.0.0.1", resolveListen); });
+  const portOf = (s: typeof server) => { const address = s.address(); assert.ok(address && typeof address !== "string"); return address.port; };
+  const post = (body: Record<string, unknown>, headers: Record<string, string> = {}, port = portOf(server)) => new Promise<{ status: number; data: Record<string, unknown> }>((ok, ko) => {
+    const host = `127.0.0.1:${port}`;
+    const req = httpRequest({ hostname: "127.0.0.1", port, method: "POST", path: "/api/action",
+      headers: { host, origin: `http://${host}`, "content-type": "application/json", "x-orq-token": token, ...headers } }, (res) => {
+      let text = ""; res.setEncoding("utf8"); res.on("data", (chunk) => { text += chunk; }); res.on("error", ko);
+      res.on("end", () => ok({ status: res.statusCode ?? 0, data: text.startsWith("{") ? JSON.parse(text) : {} }));
+    });
+    req.on("error", ko); req.end(JSON.stringify(body));
+  });
+  const preview = (unit: unknown) => post({ action: "agent.stop", unit, preview: true });
+  const confirm = (unit: unknown) => post({ action: "agent.stop", unit, confirm: true });
+  const stopping = async () => (await (await fetch(`http://127.0.0.1:${portOf(server)}/api/board`)).json() as { stopping?: string[] }).stopping;
+  const launched = async (n: number) => { while (launches.length < n) await new Promise((r) => setImmediate(r)); };
+  const json = (outcome: string, dirty = false) => `${JSON.stringify({ outcome, message: `${outcome} token=hidden`, prefix: "p", unit: "run-1", dirty, status: "", reason: "" })}\n`;
+  try {
+    assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, { "x-orq-token": "" })).status, 403);
+    assert.equal((await post({ action: "agent.stop", unit: "run-1", preview: true }, {}, portOf(readonly))).status, 405);
+    for (const [unit, reason] of [["absent", /Unknown agent/], ["done-1", /already ended \(ok\)/], ["far-1", /outside this dash/], [undefined, /required/], [7, /required/]] as const) {
+      const refused = await preview(unit);
+      assert.equal(refused.status, 400); assert.match(String(refused.data.error), reason);
+    }
+    assert.match(String((await post({ action: "agent.stop", unit: "run-1", prefix: "/tmp/x", preview: true })).data.error), /Unexpected/);
+    assert.equal((await post({ action: "agent.stop", unit: "run-1" })).status, 400);
+    assert.match(String((await confirm("run-1")).data.error), /No valid preview/);
+    const shown = await preview("run-1");
+    assert.deepEqual([shown.status, shown.data.command], [200, 'orq agent "stop" "run-1" --json']);
+    assert.match(String((await confirm("idle-1")).data.error), /No valid preview/, "a preview is tied to its unit");
+    assert.equal(launches.length, 0);
+
+    const first = confirm("run-1");
+    await launched(1);
+    assert.deepEqual(launches[0].args, ["agent", "stop", "run-1", "--json"]); assert.equal(launches[0].cwd, workspace);
+    assert.deepEqual(await stopping(), ["run-1"], "the server answers while the command runs, and a reloaded page sees the stop");
+    for (const second of [await preview("run-1"), await confirm("run-1")]) { assert.equal(second.status, 409); assert.match(String(second.data.error), /already being stopped/); }
+    launches[0].end(1);
+    assert.match(String((await first).data.error), /no readable result/, "no output at all");
+    assert.equal(launches.length, 1); assert.equal(await stopping(), undefined);
+
+    for (const [outcome, code, status] of [["stopped", 0, 200], ["pending", 124, 200], ["ended", 1, 409], ["dead", 1, 409], ["starting", 1, 409], ["unknown", 1, 409]] as const) {
+      reply = { output: `warning: something\n${json(outcome, outcome === "stopped")}`, code };
+      assert.equal((await preview("idle-1")).status, 200);
+      const result = await confirm("idle-1");
+      assert.equal(result.status, status, outcome); assert.equal(result.data.ok, status === 200);
+      assert.equal(result.data.outcome, outcome); assert.equal(result.data.dirty, outcome === "stopped");
+      assert.equal(result.data.message, `${outcome} token=[redacted]`);
+    }
+    for (const code of [0, 1]) {
+      reply = { output: "Unknown option: stop\n", code };
+      await preview("run-1");
+      const garbled = await confirm("run-1");
+      assert.equal(garbled.status, 409); assert.match(String(garbled.data.error), /no readable result: Unknown option: stop/);
+    }
+    launchError = new Error("cannot launch");
+    await preview("run-1");
+    assert.equal((await confirm("run-1")).data.error, "cannot launch");
+    assert.equal(await stopping(), undefined, "a failed launch does not keep the unit locked");
+
+    launchError = undefined; reply = undefined; options.stopWaitMs = 20;
+    await preview("run-1");
+    const late = await confirm("run-1");
+    assert.deepEqual([late.status, late.data.ok, late.data.outcome], [200, true, "pending"]);
+    assert.equal((await preview("run-1")).status, 409, "the unit stays locked while its command still runs");
+    launches.at(-1)!.end(0);
+    assert.equal((await preview("run-1")).status, 200);
+    t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 5 * 60_000 + 1_000 });
+    assert.match(String((await confirm("run-1")).data.error), /No valid preview/, "a preview expires after 5 minutes");
+  } finally {
+    t.mock.timers.reset();
+    for (const s of [server, readonly]) await new Promise<void>((resolveClose, reject) => s.close((err) => err ? reject(err) : resolveClose()));
+  }
+});
+
+test("dash Stop button keeps its state and focus across refreshes and reports the result", async () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; attributes = new Map<string, string>(); listeners = new Map<string, (event?: unknown) => unknown>();
+    className = ""; title = ""; disabled = false; _text = ""; classList = { toggle() {} };
+    constructor(readonly tag = "div") {}
+    get textContent(): string { return this._text + this.children.map((child) => child.textContent).join(""); }
+    set textContent(value: string) { this.children = []; this._text = String(value); }
+    append(...items: Node[]) { this.children.push(...items); }
+    // As in a browser, removing the focused node drops the focus.
+    replaceChildren() { if (focused && this.all().includes(focused)) focused = undefined; this.children = []; this._text = ""; }
+    all(): Node[] { return this.children.flatMap((child) => [child, ...child.all()]); }
+    querySelectorAll() { return this.all().filter((node) => node.dataset.tailUnit); }
+    addEventListener(name: string, listener: (event?: unknown) => unknown) { this.listeners.set(name, listener); }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+    focus() { if (!this.disabled) focused = this; }
+  }
+  let focused: Node | undefined;
+  const cards = new Node(), section = new Node("section"), body = new Node("body"); body.dataset.actions = "enabled";
+  const cut = (from: string, to: string) => { const start = DASH_HTML.indexOf(from), end = DASH_HTML.indexOf(to, start); assert.ok(start >= 0 && end > start, from); return DASH_HTML.slice(start, end); };
+  const elDef = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(elDef);
+  const agent = { unit: "unit-1", agent: "codex", display: "Builder <b>", title: "Ship it", workspace: "/ws", issue: "ABC-1", label: "impl", state: "running", secs: 5 };
+  const snapshot = (agents: unknown[] = [agent], extra = {}) => ({ at: new Date().toISOString(), workspaces: ["/ws"], agents, ...extra });
+  const calls: Record<string, unknown>[] = [], toasts: string[] = [], confirmations: string[] = [], refreshed: string[] = [];
+  let accept = true, finish: (value: unknown) => void = () => {};
+  const page = runInNewContext(`let lastSnapshot=null,online=true,actionToken="token";\n${elDef}\n${cut("async function confirmWork(", "function workButton(")}\n${cut("const stops=new Map()", "function flash(node)")}\n${cut("function agentClass(state)", "function renderEndedAgents(s)")}
+    ({draw:s=>{lastSnapshot=s;renderAgents(s)},setOnline:v=>{online=v;paintStops()},setToken:v=>{actionToken=v}})`, {
+    document: { body, get activeElement() { return focused; }, createElement: (tag: string) => new Node(tag), createElementNS: (_ns: string, tag: string) => new Node(tag), getElementById: () => section },
+    box: () => cards, splitAgents, shortWorkspace, dur: dashDur, liveSecs: (secs: number) => secs, tintOrc() {}, campColorByName: new Map(), openTail() {}, flash() {},
+    toast: (text: string) => { toasts.push(text); }, confirm: (text: string) => { confirmations.push(text); return accept; },
+    loadBoard: async () => { refreshed.push("board"); }, loadInbox: async () => { refreshed.push("inbox"); },
+    action: (name: string, args: Record<string, unknown>) => { calls.push({ name, ...args }); return args.preview ? Promise.resolve({ ok: true, command: 'orq agent "stop" "unit-1" --json' }) : new Promise((done) => { finish = done; }); },
+  }) as { draw: (s: unknown) => void; setOnline: (v: boolean) => void; setToken: (v: string | null) => void };
+  const stop = () => { const button = cards.all().find((node) => node.dataset.stopUnit === "unit-1"); assert.ok(button); return button; };
+  const click = () => stop().listeners.get("click")!() as Promise<void> | undefined;
+  const settle = () => new Promise((done) => setImmediate(done));
+  const off = () => stop().attributes.get("aria-disabled") === "true";
+
+  page.draw(snapshot());
+  assert.deepEqual([stop().textContent, stop().attributes.get("aria-label"), stop().className, off()], ["Stop", "Stop Builder <b>", "action", false]);
+  accept = false; await click();
+  assert.equal(calls.length, 1, "a declined confirmation sends only the preview");
+  for (const part of [/Builder <b>/, /Ship it/, /no undo/i, /Uncommitted work stays in the worktree/, /orq agent "stop" "unit-1" --json/]) assert.match(confirmations[0], part);
+
+  accept = true; focused = stop();
+  const running = click(); void click();
+  await settle();
+  assert.deepEqual(calls.slice(1), [{ name: "agent.stop", unit: "unit-1", preview: true }, { name: "agent.stop", unit: "unit-1", confirm: true }], "a second click sends nothing");
+  for (let refresh = 0; refresh < 2; refresh++) {
+    assert.deepEqual([stop().textContent, off(), focused === stop()], ["Stopping…", true, true]);
+    page.draw(snapshot());
+  }
+  finish({ ok: true, outcome: "stopped", message: "Stopped Builder", dirty: true });
+  await running;
+  assert.match(toasts.at(-1)!, /^Stopped Builder\nUncommitted changes/);
+  assert.deepEqual(refreshed, ["board", "inbox"]);
+  assert.deepEqual([stop().textContent, off()], ["Stop", false]);
+
+  for (const [result, expected] of [[{ ok: true, outcome: "pending", message: "Still stopping" }, "Still stopping"], [{ ok: false, error: "no readable result" }, "no readable result"]] as const) {
+    const again = click(); await settle(); finish(result); await again;
+    assert.equal(toasts.at(-1), expected);
+  }
+
+  page.draw(snapshot([agent], { stopping: ["unit-1"] }));
+  assert.deepEqual([stop().textContent, off()], ["Stopping…", true], "a reloaded page shows a stop it did not start");
+  const sent = calls.length; await click(); assert.equal(calls.length, sent);
+  page.draw(snapshot());
+  page.setOnline(false);
+  assert.equal(off(), true); assert.match(stop().title, /offline/); assert.equal(focused, stop(), "going offline keeps the focus");
+  await click(); assert.equal(calls.length, sent);
+  page.setOnline(true); assert.equal(off(), false);
+  page.draw(snapshot([]));
+  assert.equal(focused, section, "the focus moves to the Agents section when the card goes away");
+
+  page.setToken(null); page.draw(snapshot());
+  assert.equal(stop().disabled, true); assert.match(stop().title, /token URL/);
+  body.dataset.actions = "disabled"; page.draw(snapshot());
+  assert.equal(stop().disabled, true); assert.match(stop().title, /--read-only/);
 });
 
 test("dash: quota level thresholds, mascot posture and duration formatting", () => {

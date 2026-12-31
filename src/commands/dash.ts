@@ -1,7 +1,8 @@
 /** Serves a read only local web view of the board snapshot. */
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { closeSync, existsSync, fstatSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn, spawnSync, type ChildProcess } from "../spawn.js";
@@ -25,6 +26,10 @@ const ACTION_MAX_BYTES = 16 * 1024;
 const FOLLOWUP_MAX_BYTES = 8 * 1024;
 const STARTUP_OUTPUT_BYTES = 4 * 1024;
 const STARTUP_WAIT_MS = 3000;
+/** `orq agent stop` waits up to 20 s by itself; the dashboard answers "pending" a little later. */
+const STOP_WAIT_MS = 25_000;
+const PREVIEW_TTL_MS = 5 * 60_000;
+const WORK_ACTIONS = ["verify", "review.repick", "agent.resume", "agent.stop"];
 const TAIL_MAX_BYTES = 256 * 1024;
 const TAIL_RENDER_MAX = 256 * 1024;
 
@@ -476,7 +481,7 @@ main{max-width:1320px;margin:auto;padding:20px;display:flex;flex-direction:colum
 .st-fail .dot{background:var(--err)}
 .st-done .dot{background:var(--ok)}
 .agent .sub{font-size:12px;color:var(--mut);margin-top:3px}
-.agent .foot{display:flex;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px}
+.agent .foot{display:flex;flex-wrap:wrap;gap:4px 8px;justify-content:space-between;align-items:center;margin-top:6px;font-size:12px}
 .agent .foot .agent-actions{display:flex;gap:5px}
 .pill{display:inline-block;padding:1px 7px;font-size:11px;border:1px solid currentColor}
 .pill.unreviewed{color:var(--warn);background:color-mix(in srgb,var(--warn) 16%,transparent)}
@@ -506,10 +511,10 @@ th{color:var(--mut);font-weight:600;font-size:11px;text-transform:uppercase;lett
 .score-line{font-size:13px;margin-bottom:10px}
 #scoreboard-dialog .scroll{max-height:70vh}
 .flash{animation:pulse .9s ease-out}
-.action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled{opacity:.45;cursor:not-allowed}
+.action{font:inherit;font-size:12px;padding:3px 7px;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);cursor:pointer}.action:disabled,.action[aria-disabled=true]{opacity:.45;cursor:not-allowed}
 #tail-panel{position:fixed;z-index:6;left:16px;right:16px;bottom:16px;max-width:900px;margin:auto;background:var(--panel);color:var(--ink);border:2px solid var(--line2);box-shadow:0 8px 32px var(--shadow);padding:12px}
 #tail-panel[hidden]{display:none}#tail-head{display:flex;justify-content:space-between;align-items:center;gap:8px}#tail-notice{color:var(--mut);font-size:12px;margin:5px 0}#tail-output{white-space:pre-wrap;overflow-wrap:anywhere;max-height:min(55vh,520px);overflow:auto;margin:0;background:var(--panel2);padding:9px;font:12px/1.5 ui-monospace,monospace}
-#toast{position:fixed;right:16px;bottom:16px;z-index:5;max-width:min(520px,90vw);background:var(--panel);border:2px solid var(--line2);padding:10px 14px;white-space:pre-wrap;display:none;box-shadow:0 4px 18px var(--shadow)}
+#toast{position:fixed;right:16px;bottom:16px;z-index:7;overflow-wrap:anywhere;max-width:min(520px,90vw);background:var(--panel);border:2px solid var(--line2);padding:10px 14px;white-space:pre-wrap;display:none;box-shadow:0 4px 18px var(--shadow)}
 dialog{max-width:min(620px,94vw);width:94vw;background:var(--panel);color:var(--ink);border:2px solid var(--line2);padding:18px;box-shadow:0 8px 32px var(--shadow)}dialog::backdrop{background:rgba(0,0,0,.65)}dialog label{display:block;margin:10px 0 5px;font-size:13px;color:var(--ink2)}dialog textarea,dialog select{width:100%;font:inherit;background:var(--panel2);color:var(--ink);border:1px solid var(--line2);padding:8px}dialog textarea{resize:vertical;min-height:150px}dialog .dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
 @keyframes pulse{0%{box-shadow:0 0 0 2px var(--accent-bright)}100%{box-shadow:0 0 0 0 transparent}}
 @media(prefers-reduced-motion:reduce){.flash{animation:none}}
@@ -590,11 +595,15 @@ let actionToken=document.body.dataset.actions==='enabled'?new URLSearchParams(lo
 const el=(tag,cls,text,title)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);if(title)n.title=title;return n};
 function toast(text){const n=document.getElementById('toast'),undoKey=document.activeElement?.dataset?.hordeUndoKey;clearTimeout(toastTimer);n.onmouseenter=n.onmouseleave=n.onfocusin=n.onfocusout=null;n.textContent=text;n.style.display='block';toastTimer=setTimeout(()=>n.style.display='none',4500);if(undoKey)hordeNodes.get(undoKey)?.select?.focus()}
 async function action(name,args={},quiet=false){if(!actionToken){if(!quiet)toast('Actions need a token URL from this orq dash run');return null}try{const r=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Orq-Token':actionToken},body:JSON.stringify({action:name,...args})});const data=await r.json();if(!quiet&&(!data.command||!r.ok))toast(data.output||data.error||'Done');if(!quiet&&r.ok&&(!data.command||args.confirm)){const b=await fetch('/api/board',{cache:'no-store'});if(b.ok)update(await b.json());const i=await fetch('/api/issues',{cache:'no-store'});if(i.ok)applyIssues(await i.json())}return data}catch{if(!quiet)toast('Action failed · dashboard offline');return {ok:false,output:'Action failed · dashboard offline'}}}
-async function workAction(name,args,label){
+/** Asks the server for the exact command and the user to confirm it, below an optional note. */
+async function confirmWork(name,args,note=''){
   const preview=await action(name,{...args,preview:true});
-  if(!preview?.ok||!preview.command){toast(preview?.error||'Could not preview action');return}
+  if(!preview?.ok||!preview.command){toast(preview?.error||preview?.output||'Could not preview action');return false}
   const followup=preview.followupFile?'\\n\\nThis creates '+preview.followupFile+' in the issue folder.':'';
-  if(!confirm('Run this command?\\n\\n'+preview.command+followup))return;
+  return confirm((note?note+'\\n\\n':'')+'Run this command?\\n\\n'+preview.command+followup);
+}
+async function workAction(name,args,label){
+  if(!await confirmWork(name,args))return;
   const result=await action(name,{...args,confirm:true});
   if(result?.ok)toast(result.output||label+' started'+(result.pid?' · pid '+result.pid:'')+'\\n'+result.command);
   else if(result?.error)toast(result.error)
@@ -623,6 +632,40 @@ function actionButton(label,name,args,confirmation){
   b.addEventListener('click',()=>{if(!confirmation||confirm(confirmation))action(name,args)});
   return b;
 }
+/** Units whose stop this page is asking about ('asking') or has sent ('stopping'), and the drawn Stop buttons. */
+const stops=new Map(),stopButtons=new Map();
+/** Stopping and offline pass by themselves, so they use aria-disabled: a disabled button would drop the focus. */
+function paintStop(button,a,s){
+  const name=a.display||a.agent||'agent',stopping=stops.get(a.unit)==='stopping'||(s.stopping||[]).includes(a.unit);
+  const blocked=!(s.workspaces||[]).includes(a.workspace)?'Agent belongs to a workspace outside this dash':
+    document.body.dataset.actions!=='enabled'?'Actions are disabled by --read-only':
+    !actionToken?'Open the token URL printed by this orq dash run to enable actions':'';
+  button.disabled=Boolean(blocked);
+  button.setAttribute('aria-disabled',String(Boolean(blocked)||stopping||!online));
+  button.textContent=stopping?'Stopping…':'Stop';
+  button.setAttribute('aria-label',(stopping?'Stopping ':'Stop ')+name);
+  button.title=blocked||(!online?'The dashboard is offline':stopping?'Waiting for the agent to stop':'Stop this agent');
+}
+function paintStops(){if(lastSnapshot)for(const {button,agent} of stopButtons.values())paintStop(button,agent,lastSnapshot)}
+function stopButton(a,s){
+  const button=el('button','action');button.type='button';button.dataset.stopUnit=a.unit;
+  paintStop(button,a,s);
+  button.addEventListener('click',()=>{if(!button.disabled&&online&&!(lastSnapshot?.stopping||[]).includes(a.unit))return stopAgent(a)});
+  stopButtons.set(a.unit,{button,agent:a});
+  return button;
+}
+async function stopAgent(a){
+  if(stops.has(a.unit))return;
+  stops.set(a.unit,'asking');
+  try{
+    const note='Stop '+(a.display||a.agent||'agent')+(a.title?' · '+a.title:'')+' ('+a.issue+'/'+a.label+')?\\n\\nThere is no undo. Uncommitted work stays in the worktree.';
+    if(!await confirmWork('agent.stop',{unit:a.unit},note))return;
+    stops.set(a.unit,'stopping');paintStops();
+    const result=await action('agent.stop',{unit:a.unit,confirm:true},true);
+    toast((result?.message||result?.error||result?.output||'Could not stop the agent')+(result?.dirty?'\\nUncommitted changes were left in the worktree.':''));
+    await Promise.allSettled([loadBoard(),loadInbox()]);
+  }finally{stops.delete(a.unit);paintStops()}
+}
 const prevState=new Map();
 function flash(node){if(!node)return;node.classList.remove('flash');void node.offsetWidth;node.classList.add('flash')}
 function box(id){return document.querySelector('#'+id+' .cards')||document.querySelector('#'+id+' .scroll')}
@@ -644,7 +687,7 @@ function renderQueue(s){const c=box('queue');c.replaceChildren();const q=s.queue
 
 function agentClass(state){return state==='running'?'st-run':state==='idle'?'st-idle':state==='ok'?'st-done':'st-fail'}
 const endText={ok:'done',fail:'failed',killed:'killed',died:'died'};
-function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit;const c=box('agents');c.replaceChildren();const {live}=splitAgents(s.agents||[]),groups=new Map();
+function renderAgents(s){const active=document.activeElement,focusedUnit=active?.dataset?.tailUnit,focusedStop=active?.dataset?.stopUnit;const c=box('agents');c.replaceChildren();stopButtons.clear();const {live}=splitAgents(s.agents||[]),groups=new Map();
   document.getElementById('agents').classList.toggle('compact',!live.length);
   for(const a of live){const k=shortWorkspace(a.workspace)+' · '+(a.title||'No conductor');if(!groups.has(k))groups.set(k,[]);groups.get(k).push(a)}
   for(const [name,items] of groups){
@@ -658,7 +701,7 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
       const sub=el('div','sub',a.issue+'/'+a.label+(a.activity?' · '+a.activity:'')+quiet);
       const foot=el('div','foot'),secs=el('span','agent-state',a.state+' · '+dur(liveSecs(a.secs||0,a.state,Date.parse(s.at),Date.now(),online)));
       foot.append(secs);
-      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('mousedown',event=>{if(event.button===0&&!tail.disabled){event.preventDefault();openTail(a)}});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail);foot.append(actions);
+      const actions=el('span','agent-actions'),tail=el('button','action','Tail');tail.type='button';tail.dataset.tailUnit=a.unit;tail.setAttribute('aria-label','Tail '+(a.display||a.agent||'agent'));const inScope=Array.isArray(s.workspaces)&&s.workspaces.includes(a.workspace);tail.disabled=!inScope;tail.title=inScope?'Tail agent output':'Agent belongs to a workspace outside this dash';tail.addEventListener('mousedown',event=>{if(event.button===0&&!tail.disabled){event.preventDefault();openTail(a)}});tail.addEventListener('click',event=>{if(event.detail===0&&!tail.disabled)openTail(a)});actions.append(tail,stopButton(a,s));foot.append(actions);
       if((s.fronts||[]).some(f=>f.unreviewed&&f.workspace===a.workspace&&f.name===a.issue))foot.append(el('span','pill unreviewed','Unreviewed'));
       card.append(top,sub,foot);
       if(prevState.get(a.unit)!==undefined&&prevState.get(a.unit)!==a.state)flash(card);
@@ -668,7 +711,10 @@ function renderAgents(s){const active=document.activeElement,focusedUnit=active?
     c.append(g);
   }
   if(!live.length)c.append(el('span','muted','No live agents'));
-  if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus()}}
+  if(focusedUnit){const button=[...c.querySelectorAll('[data-tail-unit]')].find(n=>n.dataset.tailUnit===focusedUnit);if(button)button.focus();else focusAgents()}
+  if(focusedStop){const entry=stopButtons.get(focusedStop);if(entry)entry.button.focus();if(document.activeElement!==entry?.button)focusAgents()}}
+/** Where the focus goes when the card that held it is gone. */
+function focusAgents(){document.getElementById('agents').focus({preventScroll:true})}
 
 function renderEndedAgents(s){const c=box('ended-agents'),{ended}=splitAgents(s.agents||[]);c.replaceChildren();
   document.getElementById('ended-agents').classList.toggle('compact',!ended.length);
@@ -1409,13 +1455,15 @@ function update(s,forceHordeKey){
   document.getElementById('offline').style.display='none';
   renderHeadline();
 }
-async function poll(){try{const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();online=true;update(await r.json())}
-  catch{online=false;document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';document.getElementById('camp').classList.add('offline');setTimeout(poll,3000);return}
+async function loadBoard(){const r=await fetch('/api/board',{cache:'no-store'});if(!r.ok)throw Error();online=true;update(await r.json())}
+async function poll(){try{await loadBoard()}
+  catch{online=false;paintStops();document.getElementById('offline').textContent='Offline · the orchestra has gone quiet, reconnecting…';document.getElementById('offline').style.display='inline';document.getElementById('updated').textContent='';document.getElementById('mascot').dataset.pose='offline';document.getElementById('camp').classList.add('offline');setTimeout(poll,3000);return}
   setTimeout(poll,3000)}
 let lastStats=[];
 async function pollStats(){try{const r=await fetch('/api/stats',{cache:'no-store'});if(r.ok)applyStats(await r.json())}catch{}setTimeout(pollStats,15000)}
 async function pollIssues(){try{const r=await fetch('/api/issues',{cache:'no-store'});if(!r.ok)throw Error();applyIssues(await r.json())}catch{issuesLoaded=false;renderHeadline()}setTimeout(pollIssues,15000)}
-async function pollInbox(){try{const r=await fetch('/api/inbox',{cache:'no-store'});if(!r.ok)throw Error();applyInbox(await r.json())}catch{inboxLoaded=false;renderHeadline()}setTimeout(pollInbox,5000)}
+async function loadInbox(){const r=await fetch('/api/inbox',{cache:'no-store'});if(!r.ok)throw Error();applyInbox(await r.json())}
+async function pollInbox(){try{await loadInbox()}catch{inboxLoaded=false;renderHeadline()}setTimeout(pollInbox,5000)}
 setInterval(tickAgents,1000);
 poll();pollStats();pollIssues();pollInbox();
 const cliToggle=document.getElementById('horde-cli-toggle');try{showHordeCli=localStorage.getItem('orq-horde-cli')==='true';cliToggle.checked=showHordeCli}catch{}cliToggle.addEventListener('change',()=>{showHordeCli=cliToggle.checked;try{localStorage.setItem('orq-horde-cli',String(showHordeCli))}catch{}if(lastSnapshot)renderHorde(lastSnapshot)});document.getElementById('gc').disabled=!actionToken;document.getElementById('gc').title=actionToken?'Show safe GC dry-run report':'Open the token URL printed by this orq dash run to enable actions';document.getElementById('gc').addEventListener('click',async()=>{const report=await action('gc');if(report&&report.ok&&confirm('Apply GC and remove the items listed as removable or archivable?'))action('gc',{confirm:true})});
@@ -1437,6 +1485,8 @@ export interface DashServerOptions {
   readOnly?: boolean;
   /** Test seam for detached CLI launches with stdout and stderr redirected to the supplied file descriptor. */
   spawnAction?: (args: string[], cwd: string | undefined, logFd: number) => ChildProcess;
+  /** Test seam for how long a stop request waits for `orq agent stop` before it answers "pending". */
+  stopWaitMs?: number;
   /** Test seam for the read-only reviewer selection performed while preparing a re-pick preview. */
   pickReview?: (args: string[], cwd?: string) => { code: number; output: string };
   /** Test seam for the rotation history, written only once a re-picked review has started. */
@@ -1628,8 +1678,8 @@ function artifactStamp(path: string): string | undefined {
   } catch { return undefined; }
 }
 
-/** Reads and scrubs the last complete lines in the launch log, within the startup output limit. */
-function startupOutput(logPath: string): string {
+/** Reads the last complete lines in the launch log, within the startup output limit. */
+function launchLog(logPath: string): string {
   try {
     const fd = openSync(logPath, "r");
     try {
@@ -1638,22 +1688,22 @@ function startupOutput(logPath: string): string {
       const buffer = Buffer.alloc(size - offset);
       const length = readSync(fd, buffer, 0, buffer.length, offset);
       const tail = buffer.toString("utf8", 0, length);
-      return String(scrub((offset ? tail.replace(/^[^\n]*(?:\n|$)/, "") : tail).trim()));
+      return (offset ? tail.replace(/^[^\n]*(?:\n|$)/, "") : tail).trim();
     } finally { closeSync(fd); }
   } catch { return ""; }
 }
 
 type StartupResult = { ok: true; output: string } | { ok: true; pid: number; started: "artifact" | "timeout" } | { ok: false; error: string };
 
-/** Reports launcher refusals until the new job appears or the startup window elapses. */
-function startAction(preview: WorkPreview, issueDir: string, spawner: NonNullable<DashServerOptions["spawnAction"]>): Promise<StartupResult> {
-  const artifacts = [".job.json", ".pid"].map((suffix) => preview.prefix + suffix);
+/** Reports launcher refusals until the new job appears or the wait elapses. `onEnd` runs when the command ends, even after that. */
+function startAction(preview: WorkPreview, logPath: string, spawner: NonNullable<DashServerOptions["spawnAction"]>,
+  waitMs = STARTUP_WAIT_MS, onEnd?: () => void): Promise<StartupResult> {
+  const artifacts = preview.prefix ? [".job.json", ".pid"].map((suffix) => preview.prefix + suffix) : [];
   const before = artifacts.map(artifactStamp);
   const hasNewArtifact = () => artifacts.some((path, i) => {
     const stamp = artifactStamp(path);
     return stamp !== undefined && stamp !== before[i];
   });
-  const logPath = join(issueDir, `${basename(preview.prefix)}.dash-${randomBytes(8).toString("hex")}.log`);
   const fd = openSync(logPath, "ax", 0o600);
   let child: ChildProcess;
   try { child = spawner(preview.args, preview.cwd, fd); }
@@ -1667,7 +1717,7 @@ function startAction(preview: WorkPreview, issueDir: string, spawner: NonNullabl
       resolveStart(result);
     }
     function exited(code: number | null, signal: NodeJS.Signals | null) {
-      const output = startupOutput(logPath);
+      const output = String(scrub(launchLog(logPath)));
       if (code === 0) finish({ ok: true, output });
       else finish({ ok: false, error: output || (signal ? `Command exited with signal ${signal}` : `Command exited with code ${code}`) });
     }
@@ -1679,8 +1729,9 @@ function startAction(preview: WorkPreview, issueDir: string, spawner: NonNullabl
       if (child.exitCode !== null || child.signalCode !== null) exited(child.exitCode, child.signalCode);
       else if (child.pid) finish({ ok: true, pid: child.pid, started: hasNewArtifact() ? "artifact" : "timeout" });
       else finish({ ok: false, error: "Could not start action" });
-    }, STARTUP_WAIT_MS);
+    }, waitMs);
     child.once("exit", exited);
+    if (onEnd) { child.once("exit", onEnd); child.once("error", onEnd); }
     child.once("error", (error) => finish({ ok: false, error: String(scrub(error.message.trim())) }));
   });
 }
@@ -1702,15 +1753,92 @@ function withWorkAvailability(issues: unknown): unknown {
   return Array.isArray(issues) ? annotated : { ...(issues as object), issues: annotated };
 }
 
-type WorkPreview = { args: string[]; cwd?: string; command: string; prefix: string; pick?: string; followupPath?: string; at: number };
+type WorkReply = { status: number; body: Record<string, unknown> };
+type WorkPreview = { args: string[]; cwd?: string; command: string; prefix?: string; pick?: string; followupPath?: string; at: number };
+
+function savePreview(previews: Map<string, WorkPreview>, key: string, preview: Omit<WorkPreview, "at">): void {
+  for (const [oldKey, old] of previews) if (Date.now() - old.at > PREVIEW_TTL_MS) previews.delete(oldKey);
+  while (previews.size >= 32) previews.delete(previews.keys().next().value!);
+  previews.set(key, { ...preview, at: Date.now() });
+}
+
+/** Consumes a preview: each confirmation needs its own. */
+function takePreview(previews: Map<string, WorkPreview>, key: string): WorkPreview | undefined {
+  const preview = previews.get(key);
+  previews.delete(key);
+  return preview && Date.now() - preview.at <= PREVIEW_TTL_MS ? preview : undefined;
+}
+const NO_PREVIEW = { status: 400, body: { ok: false, error: "No valid preview for this target; preview the action again" } };
+
+type StopReport = { outcome: string; message: string; dirty: boolean };
+
+/** Finds the JSON line of `orq agent stop --json` in its output, which can also hold warnings. */
+function stopReport(output: string): StopReport | undefined {
+  for (const line of output.split(/\r?\n/).reverse()) {
+    try {
+      const value = JSON.parse(line) as Partial<StopReport> | null;
+      if (value && ["stopped", "pending", "ended", "dead", "starting", "unknown"].includes(value.outcome ?? "") && typeof value.message === "string")
+        return { outcome: value.outcome!, message: String(scrub(value.message)), dirty: value.dirty === true };
+    } catch { /* not the JSON line */ }
+  }
+  return undefined;
+}
+
+/** Previews or runs `orq agent stop` for a live agent of the current board snapshot. A unit stays in `stopping` until
+ *  its command ends, even when the request has already answered "pending". */
+async function stopAction(action: DashAction, options: DashServerOptions, previews: Map<string, WorkPreview>, stopping: Set<string>): Promise<WorkReply> {
+  const refuse = (error: string, status = 400): WorkReply => ({ status, body: { ok: false, error } });
+  const { unit } = action;
+  if (typeof unit !== "string" || !unit) return refuse("Agent unit is required");
+  const board = await options.getBoard();
+  const agent = board.agents.find((item) => item.unit === unit);
+  if (!agent) return refuse("Unknown agent");
+  if (!agent.workspace || !Array.isArray(board.workspaces) || !board.workspaces.includes(agent.workspace)) return refuse("Agent belongs to a workspace outside this dash");
+  if (agent.state !== "running" && agent.state !== "idle") return refuse(`This agent has already ended (${agent.state})`);
+  if (stopping.has(unit)) return refuse("This agent is already being stopped", 409);
+  const key = JSON.stringify([action.action, unit]);
+  if (action.preview === true) {
+    const args = ["agent", "stop", unit, "--json"], command = commandText(args);
+    savePreview(previews, key, { args, cwd: agent.workspace, command });
+    return { status: 200, body: { ok: true, command } };
+  }
+  const preview = takePreview(previews, key);
+  if (!preview) return NO_PREVIEW;
+  const { command } = preview;
+  let dir: string | undefined, output = "";
+  const release = () => {
+    stopping.delete(unit);
+    try { if (dir) rmSync(dir, { recursive: true, force: true }); } catch { /* a temporary file left behind is harmless */ }
+  };
+  stopping.add(unit);
+  let result: StartupResult;
+  try {
+    dir = mkdtempSync(join(tmpdir(), "orq-dash-stop-"));
+    const logPath = join(dir, "stop.log");
+    result = await startAction(preview, logPath, options.spawnAction ?? spawnCli, options.stopWaitMs ?? STOP_WAIT_MS, () => { output = launchLog(logPath); release(); });
+  } catch (error) {
+    release();
+    return { status: 400, body: { ok: false, command, error: error instanceof Error ? scrub(error.message.trim()) : "Could not start action" } };
+  }
+  if (result.ok && "started" in result)
+    return { status: 200, body: { ok: true, command, outcome: "pending", message: "The agent has not stopped yet; the stop command is still running" } };
+  const report = stopReport(output);
+  if (!report) {
+    const detail = String(scrub(output)) || (result.ok ? "" : result.error);
+    return { status: 409, body: { ok: false, command, error: `orq agent stop gave no readable result${detail ? `: ${detail}` : ""}` } };
+  }
+  const ok = report.outcome === "stopped" || report.outcome === "pending";
+  return { status: ok ? 200 : 409, body: { ok, command, ...report, ...(ok ? {} : { error: report.message }) } };
+}
 
 /** Builds and optionally starts one work action using the current snapshot and the front's recorded run metadata. */
-async function workAction(action: DashAction, options: DashServerOptions, previews: Map<string, WorkPreview>): Promise<{ status: number; body: Record<string, unknown> }> {
+async function workAction(action: DashAction, options: DashServerOptions, previews: Map<string, WorkPreview>, stopping: Set<string>): Promise<WorkReply> {
   const only = (...keys: string[]) => Object.keys(action).every((key) => ["action", "preview", "confirm"].includes(key) || keys.includes(key));
-  if (!["verify", "review.repick", "agent.resume"].includes(action.action)) return { status: 400, body: { ok: false, error: "Unknown action" } };
+  if (!WORK_ACTIONS.includes(action.action)) return { status: 400, body: { ok: false, error: "Unknown action" } };
   if (action.preview !== true && action.confirm !== true) return { status: 400, body: { ok: false, error: "Preview or confirmation required" } };
-  const keys = action.action === "agent.resume" ? ["id", "workspace", "front", "reason", "prompt"] : ["id", "workspace", "front"];
+  const keys = action.action === "agent.stop" ? ["unit"] : action.action === "agent.resume" ? ["id", "workspace", "front", "reason", "prompt"] : ["id", "workspace", "front"];
   if (!only(...keys)) return { status: 400, body: { ok: false, error: "Unexpected action argument" } };
+  if (action.action === "agent.stop") return stopAction(action, options, previews, stopping);
   if (action.action === "agent.resume" && (!(["review", "verify", "unblock", "external"] as unknown[]).includes(action.reason) || typeof action.prompt !== "string"))
     return { status: 400, body: { ok: false, error: "Resume needs a valid reason and follow-up prompt" } };
   if (action.action === "agent.resume") {
@@ -1754,14 +1882,11 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
         ...(impl!.model ? ["-m", impl!.model] : []), ...(impl!.effort ? ["-e", impl!.effort] : []), ...(impl!.account ? ["-c", impl!.account] : []), "--", followupPath];
     }
     command ??= commandText(args);
-    for (const [oldKey, old] of previews) if (Date.now() - old.at > 5 * 60_000) previews.delete(oldKey);
-    while (previews.size >= 32) previews.delete(previews.keys().next().value!);
-    previews.set(key, { args, cwd, command, prefix, pick, followupPath, at: Date.now() });
+    savePreview(previews, key, { args, cwd, command, prefix, pick, followupPath });
     return { status: 200, body: { ok: true, command, ...(followupPath ? { followupFile: basename(followupPath) } : {}) } };
   }
-  const preview = previews.get(key);
-  previews.delete(key);
-  if (!preview || Date.now() - preview.at > 5 * 60_000) return { status: 400, body: { ok: false, error: "No valid preview for this target; preview the action again" } };
+  const preview = takePreview(previews, key);
+  if (!preview) return NO_PREVIEW;
   const { followupPath } = preview;
   if (action.action === "agent.resume") {
     if (!followupPath) return { status: 400, body: { ok: false, error: "Resume preview has no prompt target" } };
@@ -1778,7 +1903,8 @@ async function workAction(action: DashAction, options: DashServerOptions, previe
   const discard = () => { for (const f of [followupPath, pickPath]) if (f) rmSync(f, { force: true }); };
   let result: StartupResult;
   try {
-    result = await startAction(preview, target.dir, options.spawnAction ?? spawnCli);
+    const logPath = join(target.dir, `${basename(preview.prefix!)}.dash-${randomBytes(8).toString("hex")}.log`);
+    result = await startAction(preview, logPath, options.spawnAction ?? spawnCli);
   } catch (error) {
     discard();
     return { status: 400, body: { ok: false, command: preview.command, error: error instanceof Error ? scrub(error.message.trim()) : "Could not start action" } };
@@ -1908,6 +2034,7 @@ export function createDashHandler(options: DashServerOptions) {
   let inboxAt = 0, inboxSig = "", inboxValue: { events: InboxEvent[]; total: number } | undefined;
   let conductorNames = new Map<string, string>();
   const workPreviews = new Map<string, WorkPreview>();
+  const stopping = new Set<string>();
   const tails = new Map<string, { at: number; value: TailReply }>();
   const tailsInFlight = new Map<string, Promise<TailReply | undefined>>();
   return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
@@ -1931,8 +2058,8 @@ export function createDashHandler(options: DashServerOptions) {
       }
       if (body.status) { jsonReply(res, body.status, { error: body.status === 400 ? "Invalid JSON action" : "JSON required" }); return; }
       try {
-        if (["verify", "review.repick", "agent.resume"].includes(body.value!.action)) {
-          const result = await workAction(body.value!, options, workPreviews);
+        if (WORK_ACTIONS.includes(body.value!.action)) {
+          const result = await workAction(body.value!, options, workPreviews, stopping);
           if (result.body.ok === true && body.value!.confirm === true) { issuesValue = undefined; issuesAt = 0; statsValue = undefined; statsAt = 0; }
           jsonReply(res, result.status, result.body);
           return;
@@ -1999,7 +2126,8 @@ export function createDashHandler(options: DashServerOptions) {
         // Board data is fetched for every request; keep the post-action refresh independent of any older poll.
         const board = await options.getBoard();
         conductorNames = new Map((board.conductors ?? []).map((conductor) => [conductor.id, conductor.name]));
-        data = board;
+        // Lets a reloaded page, or a second one, show the stops still running.
+        data = stopping.size ? { ...board, stopping: [...stopping] } : board;
       }
       else if (path === "/api/issues") {
         if (!issuesValue || Date.now() - issuesAt > 3000) { issuesValue = options.getIssues ? await options.getIssues() : []; issuesAt = Date.now(); }
