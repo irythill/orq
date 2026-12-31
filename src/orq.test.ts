@@ -2572,7 +2572,7 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   // re-archive (mtimes survived the round trip, so it is idle again), then restore with a plain tar instead.
   assert.equal(run("gc", "-w", ws, "--yes").status, 0);
   assert.equal(existsSync(arch), false);
-  const plain = spawnSync("tar", ["-xzf", join(orq, ".archive", "ARCH-1.tar.gz"), "-C", orq], { encoding: "utf8" });
+  const plain = spawnSync("tar", ["-xzf", ".orquestra/.archive/ARCH-1.tar.gz", "-C", ".orquestra"], { cwd: ws, encoding: "utf8" });
   assert.equal(plain.status, 0, plain.stderr);
   assert.deepEqual(readdirSync(arch).sort(), archFiles);
 
@@ -2580,6 +2580,29 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   rmSync(arch, { recursive: true, force: true }); // undo the plain-tar restore to exercise the archived path again
   const noRounds = run("rounds", "ARCH-1", "-w", ws);
   assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
+});
+
+test("gc: archives and restores in a path with spaces, with each tar of the machine first on PATH (#416)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "my ws"), orq = join(ws, ".orquestra"), dir = join(orq, "ARCH-1");
+  const old = new Date(Date.now() - 100 * 86400_000), file = join(dir, "impl notes.md");
+  // Windows ships bsdtar; Git for Windows brings GNU tar, on PATH only in Git Bash. "" leaves PATH as it is.
+  const gitRoot = resolve(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "..", "..", "..");
+  const tars = process.platform !== "win32" ? [""]
+    : ["", join(process.env.SystemRoot ?? "C:\\Windows", "System32"), join(gitRoot, "usr", "bin")].filter((d) => !d || existsSync(join(d, "tar.exe")));
+  const path = process.env.PATH ?? "";
+  for (const first of tars) {
+    Object.assign(env, { PATH: first ? `${first}${delimiter}${path}` : path });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "done\n"); utimesSync(file, old, old);
+    const applied = run("gc", "-w", ws, "--yes");
+    assert.equal(applied.status, 0, `${first}: ${applied.stdout}${applied.stderr}`);
+    assert.equal(existsSync(dir), false, first);
+    assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), true, first);
+    const restored = run("gc", "-w", ws, "--restore", "ARCH-1");
+    assert.equal(restored.status, 0, `${first}: ${restored.stderr}`);
+    assert.equal(readFileSync(file, "utf8"), "done\n", first);
+    assert.deepEqual(readdirSync(join(orq, ".archive")), [], first);
+  }
 });
 
 test("stats: an archived second-reviewer pair outside the days window stays excluded, matching the live result (#58)", async () => {
