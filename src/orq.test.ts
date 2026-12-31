@@ -12078,3 +12078,219 @@ writeFileSync(${JSON.stringify(out)}, JSON.stringify(codes));
     assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [10, 10, 10]);
   } finally { rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
 });
+
+/** A sandbox with a fake agent that records its pid in <folder>/agent.pid and then works until it is stopped. */
+function stopSandbox(extra: { agents?: object; roles?: object } = {}) {
+  const { root, env, run } = sandbox();
+  for (const k of ["TMUX", "AGENT", "HERDR_AGENT_TUI", "ORQ_REVIEW_RETRY"]) delete (env as Record<string, string | undefined>)[k];
+  Object.assign(env, { ORQ_TERMINAL: "plain", HERDR_CLOSE_DELAY: "0" });
+  const fake = join(root, "linger.mjs"), repo = join(root, "w"), agentsDir = join(root, "state", "orq", "agents");
+  writeFileSync(fake, `import { writeFileSync } from "node:fs";
+writeFileSync(${JSON.stringify(join(root, "agent.pid"))}, String(process.pid));
+setTimeout(() => {}, 60_000);\n`);
+  const linger = `'${process.execPath}' '${fake}'`;
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({
+    agents: { fake: { run: linger, tui: linger, turn_hook: "text", write: "", commit: false, mem_max: "off" }, ...extra.agents }, ...(extra.roles ? { roles: extra.roles } : {}) }));
+  mkdirSync(repo);
+  for (const args of [["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "base"]])
+    assert.equal(spawnSync("git", ["-C", repo, ...args], { env }).status, 0);
+  writeFileSync(join(root, "p.md"), "work\n");
+  const until = async (what: string, ok: () => boolean) => {
+    for (let i = 0; i < 300 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+    assert.ok(ok(), what);
+  };
+  const agentPid = () => { try { return Number(readFileSync(join(root, "agent.pid"), "utf8")); } catch { return 0; } };
+  /** Runs orq without blocking this process. */
+  const orq = (...args: string[]) => new Promise<{ status: number | null; stdout: string; stderr: string }>((res, rej) => {
+    const c = spawn(process.execPath, [CLI, ...args], { env, cwd: root });
+    let stdout = "", stderr = "";
+    c.stdout.on("data", (d) => { stdout += d; }); c.stderr.on("data", (d) => { stderr += d; });
+    c.on("error", rej).on("close", (status) => res({ status, stdout, stderr }));
+  });
+  const job = (O: string, more: object) => {
+    mkdirSync(dirname(O), { recursive: true });
+    writeFileSync(`${O}.job.json`, JSON.stringify({ agent: "fake", title: "T", repo, dir: repo, prefix: O, prompt: join(root, "p.md"),
+      argv: [process.execPath, fake], env: {}, unset: [], stdin: false, format: "text", answer: "stdout", parent: "", host: "plain",
+      unit: "herdr-agent-1-1", mode: "off", throwaway: false, promptInDir: false, closeAfter: 0, keep: true, owner: "", token: "tok", ...more }));
+    return `${O}.job.json`;
+  };
+  const doneEvents = () => { try { return readdirSync(join(root, "state", "orq", "inbox")).filter((f) => f.endsWith(".json")); } catch { return []; } };
+  /** Ends the fake agent if a failed assertion left it running. */
+  const cleanup = () => { const pid = agentPid(); if (alive(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } };
+  return { root, env, run, orq, repo, agentsDir, until, agentPid, job, doneEvents, cleanup };
+}
+
+test("agent stop: a headless run ends once through the normal protocol and keeps uncommitted work (#398)", async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  try {
+    writeFileSync(join(s.repo, "wip.txt"), "half done\n");
+    const r = s.run("agent", "-a", "fake", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    const waiting = s.orq("wait", "--timeout", "60", O);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const stopped = await s.orq("agent", "stop", relative(s.root, O));
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    assert.match(stopped.stdout, /^stopped .*impl-x; the worktree has uncommitted changes/);
+    assert.equal(stopped.stdout.trim().split("\n").length, 1);
+    const w = await waiting;
+    assert.equal(w.status, 1, w.stdout + w.stderr);
+    assert.match(w.stdout, /status=fail rc=3 reason=stopped dirty=yes/);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=stopped dirty=yes /);
+    assert.match(readFileSync(`${O}.out.md`, "utf8"), /stopped on request[\s\S]*uncommitted changes/);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+    for (const f of [".lock", ".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    assert.equal(s.doneEvents().length, 1);
+    // `commit: false` makes orq commit a finished run's changes; a stopped one's stay as they were.
+    const git = (...a: string[]) => spawnSync("git", ["-C", s.repo, ...a], { encoding: "utf8" }).stdout.trim();
+    assert.equal(git("status", "--porcelain"), "?? wip.txt");
+    assert.equal(git("rev-list", "--count", "HEAD"), "1");
+
+    // An ended run is refused, by prefix and by unit, and nothing is written.
+    const unit = JSON.parse(readFileSync(`${O}.job.json`, "utf8")).unit as string, before = readdirSync(dirname(O)).sort();
+    const again = s.run("agent", "stop", O);
+    assert.equal(again.status, 1);
+    assert.match(again.stderr, /already ended \(status=fail reason=stopped\)/);
+    const json = s.run("agent", "stop", unit, "--json");
+    assert.equal(json.status, 1);
+    const facts = JSON.parse(json.stdout);
+    assert.deepEqual([facts.outcome, facts.unit, facts.prefix], ["ended", unit, O]);
+    assert.deepEqual(readdirSync(dirname(O)).sort(), before);
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a review stopped by unit is not retried with another reviewer (#398)", async () => {
+  const steady = { run: `'${process.execPath}' -e 'console.log(1)'`, write: false, mem_max: "off", vendor: "b" };
+  const s = stopSandbox({ agents: { steady }, roles: { reviewer: { pool: ["fake", "steady"] } } }), O = join(s.root, "out", "review-x");
+  try {
+    const r = s.run("agent", "-a", "fake", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", s.repo, "-o", O, "-r", "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const job = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+    assert.equal(job.retry.left, 1); // it would have been retried
+    const stopped = await s.orq("agent", "stop", job.unit, "--json");
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    const facts = JSON.parse(stopped.stdout);
+    assert.deepEqual([facts.outcome, facts.prefix, facts.unit, facts.dirty], ["stopped", O, job.unit, false]);
+    assert.equal(existsSync(`${O}.try1.done`), false);
+    assert.equal(JSON.parse(readFileSync(`${O}.job.json`, "utf8")).agent, "fake");
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: unknown runs, dead runners and pending requests say so (#398)", () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  for (const target of ["herdr-agent-1-2", O]) {
+    const r = s.run("agent", "stop", target);
+    assert.equal(r.status, 1);
+    assert.ok(r.stderr.includes(`no run known as ${target}`), r.stderr);
+  }
+  assert.equal(existsSync(join(s.root, "out")), false);
+  s.job(O, {});
+  mkdirSync(s.agentsDir, { recursive: true });
+  const state = (pid: number) => writeFileSync(join(s.agentsDir, "herdr-agent-1-1.json"), JSON.stringify({ pid, prefix: O, at: new Date().toISOString() }));
+  state(999999999);
+  const dead = s.run("agent", "stop", O);
+  assert.equal(dead.status, 1);
+  assert.match(dead.stderr, /its runner \(pid 999999999\) is gone.*orq wait/);
+  assert.equal(existsSync(`${O}.stop`), false);
+  // A live process that never acts on the request.
+  state(process.pid);
+  (s.env as Record<string, string>).ORQ_STOP_WAIT_S = "0.3";
+  const pending = s.run("agent", "stop", O);
+  assert.equal(pending.status, 124);
+  assert.match(pending.stderr, /still pending/);
+  assert.equal(JSON.parse(readFileSync(`${O}.stop`, "utf8")).unit, "herdr-agent-1-1");
+  // Usage: a target is required, and `stop` stays usable as a prompt file name in the normal form.
+  assert.equal(s.run("agent", "stop").status, 2);
+  const asPrompt = s.run("agent", "stop", "-a", "nope", "-t", "T", "-d", s.repo, "-o", join(s.root, "out", "p"));
+  assert.doesNotMatch(asPrompt.stderr, /agent stop/);
+});
+
+test("agent stop: another run's request is ignored; one present before the agent starts keeps it from starting (#398)", async () => {
+  const s = stopSandbox({ agents: { quick: { run: `'${process.execPath}' -e 'setTimeout(() => console.log(1), 2500)'`, write: "", mem_max: "off" } } });
+  try {
+    const O = join(s.root, "out", "impl-x"), stale = JSON.stringify({ unit: "herdr-agent-0-0" });
+    mkdirSync(dirname(O));
+    writeFileSync(`${O}.stop`, stale);
+    const r = s.run("agent", "-a", "quick", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(existsSync(`${O}.stop`), false, "a new run clears it");
+    writeFileSync(`${O}.stop`, stale); // and its runner ignores one that names another unit
+    const w = await s.orq("wait", "--timeout", "60", O);
+    assert.equal(w.status, 0, w.stdout + w.stderr);
+    assert.match(w.stdout, /status=ok rc=0/);
+
+    for (const tui of [false, true]) {
+      const P = join(s.root, "out", `early-${tui}`), file = s.job(P, { tui });
+      writeFileSync(`${P}.stop`, JSON.stringify({ unit: "herdr-agent-1-1" }));
+      assert.equal((await s.orq("agent", "--run", file)).status, 0);
+      assert.match(readFileSync(`${P}.done`, "utf8"), /^status=fail rc=3 reason=stopped /);
+      assert.equal(existsSync(`${P}.stop`), false);
+      assert.equal(s.agentPid(), 0, "the agent never started");
+    }
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a screen run is stopped mid-turn; a turn that already ended keeps its result (#398)", async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "impl-x");
+  try {
+    const runner = s.orq("agent", "--run", s.job(O, { tui: true }));
+    await s.until("the agent started", () => s.agentPid() > 0);
+    // The turn ended: the command refuses, and a request that raced it is dropped without closing the screen.
+    writeFileSync(`${O}.done`, "status=ok rc=0 agent=fake mode=tui\n");
+    const late = await s.orq("agent", "stop", O);
+    assert.equal(late.status, 1);
+    assert.match(late.stderr, /already ended \(status=ok\).*screen is still open/);
+    writeFileSync(`${O}.stop`, JSON.stringify({ unit: "herdr-agent-1-1" }));
+    await s.until("the late request is dropped", () => !existsSync(`${O}.stop`));
+    assert.ok(alive(s.agentPid()));
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=ok /);
+    // A tentative .done is not an end: the run can still be stopped.
+    writeFileSync(`${O}.done`, "status=unconfirmed rc=0 reason=no-hook agent=fake mode=tui\n");
+    const stopped = await s.orq("agent", "stop", O);
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    assert.equal((await runner).status, 0);
+    assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail rc=3 reason=stopped dirty=no .*mode=tui/);
+    const state = JSON.parse(readFileSync(join(s.agentsDir, "herdr-agent-1-1.json"), "utf8"));
+    assert.deepEqual([state.status, state.rc, state.reason], ["fail", 3, "stopped"]);
+    for (const f of [".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    assert.equal(s.doneEvents().length, 1);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+  } finally { s.cleanup(); }
+});
+
+test("agent stop: a -T run in tmux is stopped and wakes orq wait (#398)", { skip: !hasTmux && "no tmux" }, async () => {
+  const s = stopSandbox(), O = join(s.root, "out", "x"), sock = join(s.root, "tmux.sock");
+  assert.equal(spawnSync("tmux", ["-S", sock, "-f", "/dev/null", "new-session", "-d", "-s", "t", "-x", "120", "-y", "30"], { env: s.env }).status, 0);
+  try {
+    Object.assign(s.env, { TMUX: `${sock},0,0`, ORQ_TERMINAL: "tmux" });
+    const r = s.run("agent", "-a", "fake", "-T", "-t", "T", "-d", s.repo, "-o", O, "--", join(s.root, "p.md"));
+    assert.equal(r.status, 0, r.stderr);
+    const waiting = s.orq("wait", "--timeout", "60", O);
+    await s.until("the agent started", () => s.agentPid() > 0);
+    const stopped = await s.orq("agent", "stop", O);
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    const w = await waiting;
+    assert.equal(w.status, 1);
+    assert.match(w.stdout, /reason=stopped/);
+    for (const f of [".lock", ".pid", ".stop"]) assert.equal(existsSync(O + f), false, f);
+    await s.until("the agent is gone", () => !alive(s.agentPid()));
+  } finally { spawnSync("tmux", ["-S", sock, "kill-server"]); s.cleanup(); }
+});
+
+test("stats: a run stopped on request is neither a failure nor a success (#398)", async () => {
+  const { collectRuns, rows } = await import("./stats.js");
+  const ws = mkdtempSync(join(tmpdir(), "orq-stats-")), d = join(ws, ".orquestra", "X-1");
+  mkdirSync(d, { recursive: true });
+  try {
+    for (const [name, done] of [["review-a", "status=ok rc=0"], ["review-b", "status=fail rc=3 reason=stopped dirty=no"], ["review-c", "status=fail rc=3 reason=quota"]]) {
+      writeFileSync(join(d, `${name}.run.sh`), "#!/usr/bin/env bash\n");
+      writeFileSync(join(d, `${name}.job.json`), JSON.stringify({ agent: "codex", argv: ["codex", "-m", "gpt-6-sol"] }));
+      writeFileSync(join(d, `${name}.out.md`), "APPROVED");
+      writeFileSync(join(d, `${name}.done`), `${done} at=x agent=codex\n`);
+    }
+    const runs = collectRuns(ws, 30);
+    assert.deepEqual(runs.map((r) => r.name).sort(), ["review-a", "review-c"]);
+    assert.deepEqual(rows(runs).map((r) => [r.n, r.ok]), [[2, 50]]);
+  } finally { rmSync(ws, { recursive: true, force: true }); }
+});

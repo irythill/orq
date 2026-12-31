@@ -11,6 +11,7 @@ import { spawnSync } from "./spawn.js";
 import { agentDisplayName, argvModel, tokenize } from "./agents.js";
 import { DEFAULTS, type Obj } from "./config.js";
 import { doneStatus } from "./process.js";
+import { stoppedOnRequest } from "./stop-request.js";
 import { collectRounds, designReviewRecords, fronts, HEAVY, hasVerdict, parseFindings, readInvalid, readSeverity, similar,
   summarizeDesignReviews, type DesignMetrics, type DesignReview, type Metrics } from "./rounds.js";
 import { claudeTranscript } from "./run-guard.js";
@@ -243,7 +244,7 @@ function parseRefs(text: string): { head: string; missing: number } | undefined 
 const LOOPING = new Set(["over_max", "at_max", "same_finding", "repeated"]);
 
 /** The runs of one `.orquestra/<issue>/` folder, as `collectRuns` builds them (no `approved`/`loop`/`halluc` yet:
- *  those need the full batch, set by `setApproved`/`judge`). `cutoff` skips runs started before it (ms epoch; -Infinity for none). */
+ *  those need the full batch, set by `setApproved`/`judge`). A run ended by `orq agent stop` is left out. `cutoff` skips runs started before it (ms epoch; -Infinity for none). */
 export function collectIssueRuns(ws: string, issue: string, cutoff: number): Run[] {
   const base = join(ws, ".orquestra"), runs: Run[] = [];
   let files: string[];
@@ -259,7 +260,9 @@ export function collectIssueRuns(ws: string, issue: string, cutoff: number): Run
     let job: { agent?: string; argv?: string[]; env?: Record<string, string>; session?: string } | undefined;
     try { job = JSON.parse(read(`${pre}.job.json`)); } catch { /* older run */ }
     const [agent, model] = agentModel(txt, log, job, read(`${pre}.pick`));
-    const dt = read(done), start = rs.mtimeMs, doneAt = statSync(done).mtimeMs;
+    const dt = read(done);
+    if (stoppedOnRequest(dt)) continue; // says nothing about the agent: neither a failure nor a success
+    const start = rs.mtimeMs, doneAt = statSync(done).mtimeMs;
     const first = read(`${pre}.turns`).split("\n").map((l) => Date.parse(l)).find((t) => t >= start) ?? NaN;
     const end = Number.isFinite(first) ? first : doneAt;
     const timed = Number.isFinite(first) || (!/\bmode=tui\b/.test(dt) && doneStatus(dt) !== "killed");
