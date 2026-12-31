@@ -10846,7 +10846,7 @@ test("deps-check: records a lockfile hash at link time and flags a worktree whos
   mkdirSync(wt, { recursive: true });
   writeFileSync(join(main, "package-lock.json"), '{"v":1}');
   recordDepsLock(main);
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   // the worktree's own lockfile still matches what was just installed: no mismatch.
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   assert.equal(depsMismatch(wt), undefined);
@@ -10865,7 +10865,7 @@ test("deps-check: a marker that parses to non-object JSON (null, a number, an ar
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
     writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
@@ -10884,7 +10884,7 @@ test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_mod
   mkdirSync(join(wt, "node_modules"), { recursive: true }); // a real install, not a link
   assert.equal(depsMismatch(wt), undefined, "unlinked node_modules");
   rmSync(join(wt, "node_modules"), { recursive: true, force: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
   rmSync(root, { recursive: true, force: true });
 });
@@ -10895,7 +10895,7 @@ test("deps-check: without a marker, falls back to npm's own install metadata —
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
   writeFileSync(join(main, "package-lock.json"), lock);
   writeFileSync(join(wt, "package-lock.json"), lock);

@@ -10,6 +10,7 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
   with `spawn … ENOENT`. (#416)
 - `orq gc` archives and restores issue folders on Windows with GNU tar first on PATH (Git Bash), not only with Windows'
   own `tar`. (#416)
+- The `deps-check` tests pass on Windows without the symlink privilege (Developer Mode off). (#416)
 
 ## [0.41.0] — 2026-12-30
 
