@@ -7,7 +7,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
-import { test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { Script, runInNewContext } from "node:vm";
@@ -43,10 +43,12 @@ const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 /** Programs with the developer's login, network or terminal behind them. A test that needs one puts its own fake first on PATH. */
 const REAL_CLIS = [...new Set([...Object.values(BUILTIN_AGENTS).map((d) => d.run.trim().split(/\s+/)[0]), "agy", "gh", "herdr"])];
 const SUITE_DIR = mkdtempSync(join(tmpdir(), "orq-test-suite-")), STUB_BIN = join(SUITE_DIR, "bin");
+/** Pids of the delivery processes (`orq notice --send`) started inside `withRealDelivery()`. */
+const DELIVERY_PIDS = join(SUITE_DIR, "delivery-pids");
 
 /** Hides the real CLIs, logins and workspace from the whole suite: `sandbox()` copies this environment, and tests that
- *  call orq's functions directly run in it. SUITE_DIR is never removed: a detached `orq notice --send` outlives the
- *  suite, and without the stubs it would reach the real herdr. */
+ *  call orq's functions directly run in it. Notices are logged but not delivered (see `withRealDelivery()`): a delivery
+ *  retries for minutes, and once SUITE_DIR is gone it would reach the real herdr. */
 function isolateSuite(): void {
   const win = process.platform === "win32", cwd = join(SUITE_DIR, "cwd");
   mkdirSync(STUB_BIN); mkdirSync(cwd);
@@ -58,10 +60,45 @@ function isolateSuite(): void {
   const rest = (process.env.PATH ?? "").split(delimiter).filter((d) => !win || !REAL_CLIS.some((n) => existsSync(join(d, `${n}.exe`))));
   process.env.PATH = [STUB_BIN, ...rest].join(delimiter);
   process.env.ORQ_KEYRING = "off";
+  process.env.ORQ_TEST_DELIVERY = "off";
   for (const k of ["CODEX_HOME", "MINIMAX_API_KEY", "XDG_DATA_HOME", "GH_TOKEN", "GITHUB_TOKEN"]) delete process.env[k];
   process.chdir(cwd); // the checkout may sit inside a real workspace
 }
 isolateSuite();
+
+const liveDeliveries = (): number[] =>
+  existsSync(DELIVERY_PIDS) ? readFileSync(DELIVERY_PIDS, "utf8").split("\n").map(Number).filter(alive) : [];
+
+/** Stops the recorded deliveries, by pid, and returns the ones that were still alive. */
+async function stopDeliveries(): Promise<number[]> {
+  const live = liveDeliveries();
+  for (const pid of live) try { process.kill(pid, "SIGKILL"); } catch { /* exited meanwhile */ }
+  const deadline = Date.now() + 10_000;
+  while (live.some(alive) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(live.filter(alive), [], "delivery processes that could not be stopped");
+  rmSync(DELIVERY_PIDS, { force: true }); // a pid may be reused later: never look at it again
+  return live;
+}
+
+/** Runs `body` with real detached deliveries, also from the CLI commands it runs with this environment, and stops them. */
+async function withRealDelivery(body: () => Promise<void>): Promise<void> {
+  process.env.ORQ_TEST_DELIVERY = DELIVERY_PIDS;
+  try { await body(); } finally {
+    process.env.ORQ_TEST_DELIVERY = "off";
+    await stopDeliveries();
+  }
+}
+
+async function assertNoDeliveryLeft(): Promise<void> {
+  assert.deepEqual(await stopDeliveries(), [], "a test left its `orq notice --send` running: use withRealDelivery()");
+}
+afterEach(assertNoDeliveryLeft);
+after(async () => {
+  try { await assertNoDeliveryLeft(); } finally {
+    process.chdir(tmpdir()); // Windows can't remove the current folder
+    rmSync(SUITE_DIR, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
 
 test("suite isolation: no real agent CLI, gh or herdr is reachable from the tests or from sandbox()", () => {
   const { env } = sandbox(), win = process.platform === "win32";
@@ -7468,11 +7505,11 @@ test("notify: never throws on an unreadable or cyclic handoff chain", async () =
   try {
     // A directory where a handoff file is expected simulates the exists-then-read race: readFileSync throws EISDIR.
     mkdirSync(handoffFile("bad"), { recursive: true });
-    assert.doesNotThrow(() => notify("bad", "msg"));
+    assert.doesNotThrow(() => notify("bad", "msg", () => {}));
     // a <-> b redirect each other: following it must stop instead of looping forever.
     writeFileSync(handoffFile("a"), "b");
     writeFileSync(handoffFile("b"), "a");
-    assert.doesNotThrow(() => notify("a", "msg"));
+    assert.doesNotThrow(() => notify("a", "msg", () => {}));
   } finally {
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
   }
@@ -7493,6 +7530,35 @@ test("notify: returns at once, logs the notice, and never starts anything slow i
     assert.equal(n.issue, "ABC-1");
   } finally {
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+  }
+});
+
+test("notify: the real delivery runs detached, logs its try, and is stopped by the suite (#423)", async () => {
+  const { notify } = await import("./testrun.js");
+  const { readLog } = await import("./notice.js");
+  const st = mkdtempSync(join(tmpdir(), "orq-n-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    let started: number[] = [];
+    await withRealDelivery(async () => {
+      notify("w1:p9", "msg");
+      const deadline = Date.now() + 30_000;
+      while (!readLog().some((e) => e.ev === "try") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(readLog().map((e) => [e.ev, e.pane]), [["notice", "w1:p9"], ["try", "w1:p9"]]);
+      started = liveDeliveries();
+      assert.equal(started.length, 1, "it waits for its next try");
+    });
+    assert.deepEqual(started.filter(alive), []);
+    notify("w1:p9", "msg");
+    assert.deepEqual(liveDeliveries(), [], "outside withRealDelivery() nothing starts");
+
+    process.env.ORQ_TEST_DELIVERY = DELIVERY_PIDS;
+    try { notify("w1:p9", "msg"); } finally { process.env.ORQ_TEST_DELIVERY = "off"; }
+    await assert.rejects(assertNoDeliveryLeft, /left its `orq notice --send` running/);
+    assert.deepEqual(liveDeliveries(), [], "the check also stops what it found");
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(st, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
