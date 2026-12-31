@@ -2,14 +2,14 @@
 import { agentSwitch } from "../enabled.js";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, copyFileSync, createWriteStream, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { claudeAccounts } from "../accounts.js";
 import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js";
 import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, resolvedExt, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
 import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
@@ -24,7 +24,7 @@ import { type Budget, budgetFor, claudeTranscript, feed, judge, kfmt, lastContex
 import { homedir } from "node:os";
 import { spawnSync } from "../spawn.js";
 import { stateDir, workspaceOfPrefix } from "../paths.js";
-import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveMode, runCapped, withHeap } from "../process.js";
+import { doneField, encodeDeniedCommands, heapMB, killedRc, killTree, processTableAsync, pwdEnv, readableDeniedField, type MemMode, parsePriority, parseSize, type Priority, resolveCommand, resolveMode, runCapped, viaCmdExe, withHeap } from "../process.js";
 import { idleFor, treeCpuTicks, type CpuBase } from "../cpu.js";
 import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTitle, typeInto } from "../terminal.js";
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
@@ -442,15 +442,16 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   }
   if (!tpl.includes("{mode}") && !resume && !tui) cmd.push(...(vars.mode as string[]));
   if (!tpl.includes("{net}")) cmd.push(...(vars.net as string[]));
+  const env: Record<string, string> = {};
+  for (const [k, val] of Object.entries(def.env ?? {})) env[k] = expandString(String(val), vars);
   // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.
-  const tooBig = argvTooBig(cmd);
+  const found = process.platform === "win32" ? resolveCommand(cmd[0], childEnv({ env, unset: def.unset_env ?? [], parent: process.env.HERDR_PANE_ID ?? "" }), dir) : undefined;
+  const tooBig = argvTooBig(cmd, process.platform, found && extname(found));
   if (tooBig) {
     console.error(`prompt too big for ${a}: ${tooBig}. Attach less with -i (e.g. only the round's diff; the agent can run git diff itself) or use an agent that reads the prompt from stdin or a file. Nothing started.`);
     return 2;
   }
-  const env: Record<string, string> = {};
   let quotaGuard: QuotaGuard | undefined;
-  for (const [k, val] of Object.entries(def.env ?? {})) env[k] = expandString(String(val), vars);
   if (acc) {
     const ac = claudeAccounts().find((x) => x.name === acc);
     if (!ac) { console.error(`account '${acc}' does not exist`); return 2; }
@@ -1218,16 +1219,15 @@ export const spawnFailText = (j: Pick<Job, "agent" | "argv">, e: NodeJS.ErrnoExc
   (e.code === "E2BIG" ? "The prompt (with its -i attachments) is too big to pass as an argument: attach less (e.g. the round's diff only) and let the agent read the rest with git.\n"
     : e.code === "ENOENT" ? `Command not found: ${j.argv[0]}. Is it installed for the current PATH (and Node version)?\n` : "");
 
-/** Largest command line the OS takes: Linux caps each argument (MAX_ARG_STRLEN, 128 KiB); Windows the whole line, but
- * a .cmd/.bat shim (most npm-installed CLIs, including copilot) runs through cmd.exe, whose own line is ~8191 chars,
- * not the ~32 KB a native .exe gets. `ext` is the PATHEXT extension `argv[0]` resolves to (undefined off Windows or
- * when it can't be resolved): injectable so tests don't need a real Windows PATH. */
-export function argvTooBig(argv: string[], platform = process.platform, ext = resolvedExt(argv[0])): string | undefined {
+/** Largest command line the OS takes: Linux caps each argument (MAX_ARG_STRLEN, 128 KiB); Windows the whole line: ~32 KB
+ * for a native program, ~8191 characters for what goes through cmd.exe (.cmd/.bat shims, as most npm-installed CLIs).
+ * `ext` is the extension `argv[0]` resolves to on Windows (undefined = not found, so cmd.exe gets it). */
+export function argvTooBig(argv: string[], platform = process.platform, ext?: string): string | undefined {
   const kb = (n: number) => `${Math.round(n / 1024)} KB`;
   if (platform === "win32") {
     const n = argv.reduce((s, a) => s + a.length + 3, 0);
-    if (/\.(cmd|bat)$/i.test(ext ?? "")) return n > 8_191
-      ? `the command line is ${n} characters (${argv[0]} is a .cmd/.bat shim, run through cmd.exe, which takes only ~8191)`
+    if (viaCmdExe(argv[0], ext)) return n > 8_191
+      ? `the command line is ${n} characters (${argv[0]} runs through cmd.exe, which takes only ~8191; a native .exe on PATH takes ~32 KB)`
       : undefined;
     return n > 32_000 ? `the command line is ${kb(n)} (Windows takes ~32 KB)` : undefined;
   }

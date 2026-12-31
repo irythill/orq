@@ -4961,16 +4961,68 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.deepEqual(errs, process.platform === "linux" ? ["E2BIG", "ENOENT"] : process.platform === "win32" ? [] : ["ENOENT"]);
   assert.match(argvTooBig(["codex", huge], "linux")!, /128 KB/);
   assert.equal(argvTooBig(["codex", "x".repeat(100 * 1024)], "linux"), undefined);
-  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
+  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /\(Windows takes ~32 KB\)/);
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
-  // copilot is a .cmd shim on Windows (no --prompt-file or stdin-as-prompt option): its own cmd.exe caps at ~8191
-  // chars, well under the ~32 KB a native .exe gets — `ext` makes this testable without a real Windows PATH.
+  // What goes through cmd.exe caps at ~8191 chars, well under the ~32 KB a native .exe gets — `ext` makes this
+  // testable without a real Windows PATH.
   assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".CMD")!, /8191/);
   assert.equal(argvTooBig(["copilot", "x".repeat(4000)], "win32", ".CMD"), undefined);
   assert.equal(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".EXE"), undefined); // a native .exe: the ~32 KB limit applies
-  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
+  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /\(Windows takes ~32 KB\)/);
+  assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32")!, /8191/); // not found: cmd.exe gets it
+  assert.match(argvTooBig(["C:\\bin\\copilot.cmd", "x".repeat(9000)], "win32")!, /8191/);
+  assert.equal(argvTooBig(["C:\\bin\\copilot.exe", "x".repeat(9000)], "win32"), undefined);
+});
+
+test("process: how Windows starts a command: natively for an .exe/.com on PATH, else through cmd.exe (#418)", async () => {
+  const { resolveCommand, viaCmdExe } = await import("./process.js");
+  for (const [cmd, ext, shell] of [
+    ["copilot", ".EXE", false], ["copilot", ".com", false], ["copilot", ".CMD", true], ["copilot", ".bat", true], ["copilot", ".JS", true],
+    ["copilot", undefined, true], ["copilot.exe", undefined, false], ["C:\\my bin\\copilot.EXE", undefined, false],
+    ["C:\\bin\\copilot.cmd", undefined, true], ["C:\\bin\\copilot", undefined, true],
+  ] as const) assert.equal(viaCmdExe(cmd, ext), shell, `${cmd} ${ext}`);
+
+  const root = mkdtempSync(join(tmpdir(), "orq-resolve-")), a = join(root, "a"), b = join(root, "b"), PATHEXT = ".EXE;.CMD";
+  try {
+    mkdirSync(join(a, "tool.EXE"), { recursive: true }); mkdirSync(b); // a folder is not a match
+    for (const f of [join(a, "tool.CMD"), join(b, "tool.EXE"), join(b, "tool.CMD"), join(b, "other.x")]) writeFileSync(f, "");
+    assert.equal(resolveCommand("tool", { Path: `${a};${b}`, PATHEXT }), join(a, "tool.CMD")); // the PATH order comes first
+    assert.equal(resolveCommand("tool", { PATH: `"${b}";${a}`, PATHEXT }), join(b, "tool.EXE")); // then the PATHEXT order
+    assert.equal(resolveCommand("tool", { Path: a, PATH: b, PATHEXT }), join(b, "tool.EXE")); // the spelling the child gets
+    assert.equal(resolveCommand("tool", { PATH: "b", PATHEXT }, root), join(b, "tool.EXE")); // relative to the child's folder
+    assert.equal(resolveCommand("other.x", { PATH: b, PATHEXT }), join(b, "other.x"));
+    assert.equal(resolveCommand("missing", { PATH: `${a};${b}`, PATHEXT }), undefined);
+    assert.equal(resolveCommand(join(b, "tool"), { PATH: b, PATHEXT }), undefined); // already a path
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("process: on Windows a bare name that is a native .exe gets its arguments intact, over cmd.exe's limit, and PWD (#418)", { skip: process.platform !== "win32" }, async () => {
+  const { runCapped } = await import("./process.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-native-")), out = join(root, "args.json");
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+  env.Path = [STUB_BIN, dirname(process.execPath)].join(delimiter); env.PWD = "C:\\stale";
+  const args = ["x".repeat(10_000), "two words", 'say "hi" \\', "%PATH%", "a & b", "a&b", "line 1\nline 2\r\nline 3", ""];
+  try {
+    const script = "require('fs').writeFileSync(process.argv[1], JSON.stringify([process.env.PWD, ...process.argv.slice(2)]))";
+    assert.equal(await runCapped("node", ["-e", script, out, ...args], { mode: "off", quote: true, stdio: "ignore", env, cwd: root }), 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [resolve(root), ...args]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("process: on Windows a .cmd shim on PATH starts through cmd.exe and gets its arguments and PWD (#418)", { skip: process.platform !== "win32" }, async () => {
+  const { runCapped } = await import("./process.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-shim-")), out = join(root, "args.json");
+  writeFileSync(join(root, "echo.cjs"), "require('fs').writeFileSync(process.argv[2], JSON.stringify([process.env.PWD, ...process.argv.slice(3)]))");
+  writeFileSync(join(root, "orq-shim-418.cmd"), `@"${process.execPath}" "%~dp0echo.cjs" %*\r\n`);
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+  env.Path = [root, process.env.PATH].join(delimiter); env.PWD = "C:\\stale";
+  const args = ["plain", "two words", "a & b", "(x|y)"];
+  try {
+    assert.equal(await runCapped("orq-shim-418", [out, ...args], { mode: "off", quote: true, stdio: "ignore", env, cwd: root }), 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [resolve(root), ...args]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {
@@ -8384,21 +8436,12 @@ test("watchdog: no throwaway worktree outside git, review tools that ignore prom
 });
 
 test("agents: review notes steer copilot off the working tree and keep agy off the terminal on Windows", async () => {
-  const { reviewVendorNote, resolvedExt } = await import("./agents.js");
+  const { reviewVendorNote } = await import("./agents.js");
   assert.match(reviewVendorNote("copilot"), /## Review notes.*\n- You are reviewing the commits.*origin\/<base>\.\.\.HEAD/s);
   assert.match(reviewVendorNote("copilot", "win32"), /origin\/<base>\.\.\.HEAD/); // platform-independent
   assert.equal(reviewVendorNote("antigravity", "linux"), ""); // agy's terminal is only auto-denied on Windows
   assert.match(reviewVendorNote("antigravity", "win32"), /## Review notes.*\n- Don't use your terminal/s);
   assert.equal(reviewVendorNote("claude"), ""); // no note for vendors that don't need one
-  // resolvedExt resolves PATHEXT only on a real Windows platform: off it (this test's actual platform), it's always
-  // undefined, even with a matching shim on PATH — argvTooBig's own "win32" tests inject the extension instead.
-  if (process.platform !== "win32") {
-    const dir = mkdtempSync(join(tmpdir(), "orq-ext-"));
-    writeFileSync(join(dir, "copilot.cmd"), "");
-    const path = process.env.PATH;
-    process.env.PATH = dir;
-    try { assert.equal(resolvedExt("copilot"), undefined); } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
-  }
 });
 
 test("gate and orq rounds count rounds the same way (all .rounds-* files and fix-<n>)", async () => {
@@ -9940,7 +9983,7 @@ test("stats: a front is under-classified by an escalated fix round or by reachin
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-10");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // A fix round after a rejected review that bumped effort (src/commands/agent.ts marks it "escalated"):
@@ -9977,7 +10020,7 @@ test("stats: groups under-classification by level and by classifier, and counts 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-11");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // Classifier suggested "simple" and the pick kept it; a fix round escalated effort, so it's under-classified.
@@ -10008,7 +10051,7 @@ test("stats: an old job.json without classifier fields is grouped as manual and 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-12");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
   at("impl-old.id", T, "SO"); at("impl-old.md", T);
   at("impl-old.job.json", T, JSON.stringify({ agent: "claude", argv: ["claude"] })); // pre-#272 job file
