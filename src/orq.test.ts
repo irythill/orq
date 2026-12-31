@@ -2609,7 +2609,7 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   // re-archive (mtimes survived the round trip, so it is idle again), then restore with a plain tar instead.
   assert.equal(run("gc", "-w", ws, "--yes").status, 0);
   assert.equal(existsSync(arch), false);
-  const plain = spawnSync("tar", ["-xzf", join(orq, ".archive", "ARCH-1.tar.gz"), "-C", orq], { encoding: "utf8" });
+  const plain = spawnSync("tar", ["-xzf", ".orquestra/.archive/ARCH-1.tar.gz", "-C", ".orquestra"], { cwd: ws, encoding: "utf8" });
   assert.equal(plain.status, 0, plain.stderr);
   assert.deepEqual(readdirSync(arch).sort(), archFiles);
 
@@ -2617,6 +2617,29 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   rmSync(arch, { recursive: true, force: true }); // undo the plain-tar restore to exercise the archived path again
   const noRounds = run("rounds", "ARCH-1", "-w", ws);
   assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
+});
+
+test("gc: archives and restores in a path with spaces, with each tar of the machine first on PATH (#416)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "my ws"), orq = join(ws, ".orquestra"), dir = join(orq, "ARCH-1");
+  const old = new Date(Date.now() - 100 * 86400_000), file = join(dir, "impl notes.md");
+  // Windows ships bsdtar; Git for Windows brings GNU tar, on PATH only in Git Bash. "" leaves PATH as it is.
+  const gitRoot = resolve(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "..", "..", "..");
+  const tars = process.platform !== "win32" ? [""]
+    : ["", join(process.env.SystemRoot ?? "C:\\Windows", "System32"), join(gitRoot, "usr", "bin")].filter((d) => !d || existsSync(join(d, "tar.exe")));
+  const path = process.env.PATH ?? "";
+  for (const first of tars) {
+    Object.assign(env, { PATH: first ? `${first}${delimiter}${path}` : path });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "done\n"); utimesSync(file, old, old);
+    const applied = run("gc", "-w", ws, "--yes");
+    assert.equal(applied.status, 0, `${first}: ${applied.stdout}${applied.stderr}`);
+    assert.equal(existsSync(dir), false, first);
+    assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), true, first);
+    const restored = run("gc", "-w", ws, "--restore", "ARCH-1");
+    assert.equal(restored.status, 0, `${first}: ${restored.stderr}`);
+    assert.equal(readFileSync(file, "utf8"), "done\n", first);
+    assert.deepEqual(readdirSync(join(orq, ".archive")), [], first);
+  }
 });
 
 test("stats: an archived second-reviewer pair outside the days window stays excluded, matching the live result (#58)", async () => {
@@ -6675,6 +6698,15 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.match(readFileSync(out, "utf8"), /^# sha \w+ \d{4}-\d\d-\d\d — tests already failing on origin\/main\na\.test\.js :: old\n$/);
   assert.match(readFileSync(`${out}.done`, "utf8"), /^status=ok sha=\w+ at=/);
   assert.match(base().stdout, /baseline already up to date/);
+  // In the background, started from outside the workspace.
+  rmSync(out);
+  r = spawnSync(process.execPath, [CLI, "baseline", "-w", ws, "-r", "api", "-b", "main"], { env, cwd: tmpdir(), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^\[orq baseline\] baseline api main → pid:\d+/);
+  const bw = run("wait", "--timeout", "60", out);
+  assert.equal(bw.status, 0, bw.stdout);
+  assert.match(bw.stdout, /baseline api main status=ok sha=\w+/);
+  assert.match(readFileSync(out, "utf8"), /\na\.test\.js :: old\n$/);
   assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
   assert.equal(run("verify", "-w", ws).status, 2);
 });
@@ -10923,7 +10955,7 @@ test("deps-check: records a lockfile hash at link time and flags a worktree whos
   mkdirSync(wt, { recursive: true });
   writeFileSync(join(main, "package-lock.json"), '{"v":1}');
   recordDepsLock(main);
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   // the worktree's own lockfile still matches what was just installed: no mismatch.
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   assert.equal(depsMismatch(wt), undefined);
@@ -10942,7 +10974,7 @@ test("deps-check: a marker that parses to non-object JSON (null, a number, an ar
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
     writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
@@ -10961,7 +10993,7 @@ test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_mod
   mkdirSync(join(wt, "node_modules"), { recursive: true }); // a real install, not a link
   assert.equal(depsMismatch(wt), undefined, "unlinked node_modules");
   rmSync(join(wt, "node_modules"), { recursive: true, force: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
   rmSync(root, { recursive: true, force: true });
 });
@@ -10972,7 +11004,7 @@ test("deps-check: without a marker, falls back to npm's own install metadata —
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
   writeFileSync(join(main, "package-lock.json"), lock);
   writeFileSync(join(wt, "package-lock.json"), lock);
