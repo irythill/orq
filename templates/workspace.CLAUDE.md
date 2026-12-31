@@ -52,6 +52,7 @@ rules — read the repo's own before touching it. This file only holds the map a
 - **Verb map:** `orq issue`
   | Playbook verb | `orq issue` call |
   |---|---|
+  | list open issues | `orq issue list` (prints every state: skip Done); `orq issue show <ID>` for the body |
   | read issue (including comments) | `orq issue show <ID>` |
   | comment | `orq issue comment <ID> "<text>"` |
   | set state | `orq issue state <ID> "<state>"` |

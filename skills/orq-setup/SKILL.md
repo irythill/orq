@@ -98,7 +98,7 @@ Explain simply, then suggest the example's values and ask if they want to change
 ## 6. Workspace
 - Ask for the folder that groups their repos (e.g. `~/Code/acme-platform`). After the OK:
   `orq setup --workspace <folder> --conductor <the conductor agent>` — `.orquestra/`, `.worktrees/`, the map
-  `<folder>/ORQ.md` from the template (never overwrites one) and `.orquestra-conductor.md` with issue, status and
+  `<folder>/ORQ.md` from the template (never overwrites one) and `.orquestra-conductor.md` with issue, triage, status and
   setup entry points. Installed native skills are referenced; missing or unsupported skills are embedded there.
   Codex and OpenCode also get a marked pointer block in `AGENTS.md`.
 - Fill the repo table in `<folder>/ORQ.md` by inspecting each git repo inside it:
@@ -120,7 +120,7 @@ Explain simply, then suggest the example's values and ask if they want to change
 - **No tracker MCP found (or the user wants none): default to the file tracker.** Nothing to install or log into —
   fill the workspace `ORQ.md` Tracker section straight from the "File (no tracker)" example in `docs/trackers.md`
   (each playbook verb → its `orq issue` subcommand).
-- Either way, map the playbook verbs and states in the workspace `ORQ.md`.
+- Either way, map the playbook verbs (including *list open issues*, which triage uses) and states in the workspace `ORQ.md`.
 
 ## 8. Wrap up
 Short checklist: agents tested and enabled (roles), accounts, config path (+ backup), workspace and repos filled,

@@ -2469,6 +2469,20 @@ ignored text
   assert.deepEqual(parsePlan("# Not a plan\n## Fronts\n"), { title: "", fronts: [], decisions: [] });
 });
 
+test("plan: the example in the orq-triage skill parses into its fronts and pending decisions", () => {
+  const skill = readFileSync(new URL("../skills/orq-triage/SKILL.md", import.meta.url), "utf8");
+  const example = /^```markdown\r?\n([\s\S]*?)^```/m.exec(skill)?.[1];
+  assert.ok(example, "SKILL.md has a markdown plan example");
+  assert.deepEqual(parsePlan(example), {
+    title: "Triage of example-project",
+    fronts: [
+      { name: "ABC-12", description: "Validate the import file (simple; unblocks ABC-15)", done: false },
+      { name: "ABC-15", description: "Show import errors (medium; after ABC-12, same area: not in parallel)", done: false },
+    ],
+    decisions: [{ text: "ABC-20: Which currencies must checkout accept? (user input: yes)", pending: true }],
+  });
+});
+
 test("board render: plan fronts and pending decisions appear only when present", async () => {
   const { render } = await import("./commands/board.js");
   const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
@@ -5321,7 +5335,9 @@ test("instructions: fallback entry points preserve user text, refresh owned bloc
   assert.match(claude, /## Issue playbook/);
   assert.match(claude, /## Status workflow/);
   assert.match(claude, /## Setup workflow/);
-  assert.doesNotMatch(claude, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.match(claude, /## Triage workflow/);
+  assert.doesNotMatch(claude, /when when/);
+  assert.doesNotMatch(claude, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
   // The template's own step 1 already says this; strategyText() (embedded further down) must not repeat it (#120).
   assert.equal((claude.match(/On start or resume, run `orq inbox`/g) ?? []).length, 1);
   assert.equal(existsSync(join(env.HOME!, ".claude")), false);
@@ -5356,7 +5372,8 @@ test("instructions: fallback entry points preserve user text, refresh owned bloc
   assert.match(generated, /## Issue playbook/);
   assert.match(generated, /## Status workflow/);
   assert.match(generated, /## Setup workflow/);
-  assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.match(generated, /## Triage workflow/);
+  assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
   assert.equal(existsSync(join(custom, "AGENTS.md")), false);
   assert.equal(run("instructions", "nope").status, 2);
 });
@@ -7425,7 +7442,7 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   const { root, env, run } = sandbox(), home = join(root, "home");
   writeFileSync(join(root, "accounts"), `work ${join(root, "claude-work")}\n`);
   (env as Record<string, string>).CLAUDE_ACCOUNTS_FILE = join(root, "accounts");
-  mkdirSync(join(home, ".claude", "skills", "orq-status"), { recursive: true }); // a real folder of the user's
+  for (const skill of ["orq-status", "orq-triage"]) mkdirSync(join(home, ".claude", "skills", skill), { recursive: true }); // real folders of the user's
   let r = run("setup", "--install");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Environment\n  node +v\d+/);
@@ -7433,6 +7450,8 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   for (const d of [join(home, ".claude"), join(root, "claude-work")])
     assert.match(readFileSync(join(d, "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
   assert.match(r.stdout, /skip .*orq-status/);
+  assert.match(r.stdout, /skip .*orq-triage/);
+  assert.deepEqual(readdirSync(join(home, ".claude", "skills", "orq-triage")), []);
   r = run("setup", "--install");
   assert.match(r.stdout, /ok +\S+issue/);
   assert.doesNotMatch(r.stdout, /link /);
@@ -7490,7 +7509,7 @@ test("setup --install is harness-aware: Codex and OpenCode get their own documen
   assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
 });
 
-test("workspace instruction fixtures expose issue, status and setup natively or as embedded workflows", () => {
+test("workspace instruction fixtures expose issue, triage, status and setup natively or as embedded workflows", () => {
   for (const agent of ["claude", "codex", "opencode", "custom"]) {
     const { root, env, run } = sandbox(), home = join(root, "home"), configDir = join(env.XDG_CONFIG_HOME!, "orq");
     mkdirSync(configDir, { recursive: true });
@@ -7506,20 +7525,21 @@ test("workspace instruction fixtures expose issue, status and setup natively or 
     const hasNative = agent !== "custom";
     assert.match(generated, /## Entry points/);
     if (hasNative) {
-      assert.doesNotMatch(generated, /## (?:Issue playbook|Status workflow|Setup workflow)/);
+      assert.doesNotMatch(generated, /## (?:Issue playbook|Triage workflow|Status workflow|Setup workflow)/);
       if (agent === "claude") {
-        for (const skill of ["issue <ID>", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
+        for (const skill of ["issue <ID>", "orq-triage", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
       } else {
-        for (const skill of ["issue", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
-        assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+        for (const skill of ["issue", "orq-triage", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
+        assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
       }
       if (agent === "codex" || agent === "opencode") assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /\.orquestra-conductor\.md/);
       if (agent !== "claude") assert.equal(existsSync(join(home, ".claude")), false);
     } else {
       assert.match(generated, /^## Issue playbook\r?\n\r?\nYou are the \*\*orchestrator\*\*/m);
+      assert.match(generated, /^## Triage workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
       assert.match(generated, /^## Status workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
       assert.match(generated, /^## Setup workflow\r?\n\r?\nYou are setting up orq/m);
-      assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
       assert.doesNotMatch(generated, /issue playbook <ID>|status workflow 30|issue playbook DEMO-123|In Claude Code/);
       assert.match(generated, /show status for the last 30 days/);
       assert.match(generated, /take issue DEMO-123/);
@@ -7566,7 +7586,7 @@ test("setup --check: read-only diagnostics name the right files/state and remedi
     else assert.match(r.stdout, /custom has no documented native discovery file/);
     if (agent === "custom") assert.match(r.stdout, /custom: generic fallback — no documented skill folder/);
     else {
-      for (const skill of ["issue", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
+      for (const skill of ["issue", "orq-triage", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
       // a missing/stale native skill must come with a concrete remedy, not just the bare state.
       assert.match(r.stdout, new RegExp(`${agent}: missing or stale native skills — run \`orq setup --install\``));
     }
@@ -9240,7 +9260,7 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     }
     assert.equal(resume[1], "resume");
     const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
-    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, triage, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;

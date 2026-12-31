@@ -99,7 +99,7 @@ Which of these a conductor may use depends on its harness, not on its name: see
 [Conductor continuation](conductor-continuation.md).
 
 ### Conductor instructions — one source, several formats
-The shipped issue, status and setup skills are the instruction sources. `orq setup` generates
+The shipped issue, triage, status and setup skills are the instruction sources. `orq setup` generates
 `.orquestra-conductor.md` with a native skill reference when that skill is installed for the selected harness, and an
 embedded section when it is missing or unsupported. Claude Code gets slash skill references; Codex and OpenCode get
 their native skill names. The generated entry points do not ask other harnesses to use slash commands. `orq conductor`

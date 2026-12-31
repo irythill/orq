@@ -5,6 +5,12 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Added
+- New `orq-triage` skill: "triage project X, direction Y" makes the conductor read the project's open issues once,
+  classify and order them, write `.orquestra/triage-<project>/plan.md` (shown by `orq board` and `orq dash`) and stop
+  for approval. Read-only: no dispatch and no tracker change. Run `orq setup --install` to link it. The tracker verb map
+  gains **list open issues**. (#446)
+
 ## [0.42.0] — 2026-12-31
 
 ### Added
