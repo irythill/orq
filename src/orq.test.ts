@@ -23,7 +23,7 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childEnv, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, promptOnStdin, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDef, agentDisplayName, baseCommit, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, promptOnStdin, usesPrompt, useThrowaway } from "./agents.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
@@ -188,6 +188,23 @@ function sandbox() {
   for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
   return { root, env, run };
+}
+
+/** Deletes a sandbox once the detached agent runners started in it are gone. */
+async function removeSandbox(root: string): Promise<void> {
+  // Result files can appear before the detached runners release their working directories on Windows.
+  const agents = join(root, "state", "orq", "agents");
+  if (process.platform === "win32" && existsSync(agents)) {
+    let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
+      .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
+    const deadline = Date.now() + 15_000;
+    while (running.length && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      running = running.filter(alive);
+    }
+    assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
+  }
+  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }
 
 test("progress: known stream activities are safe, partial logs are ignored, and screen clocks do not count", async () => {
@@ -3921,21 +3938,7 @@ test("classifier: parses short answers, honors explicit levels, and falls back o
 
 test("pick: classification preserves fallback arguments and records both levels without changing the impl budget", (t) => {
   const { root, env, run } = sandbox();
-  t.after(async () => {
-    // Result files can appear before the detached runners release their working directories on Windows.
-    const agents = join(env.XDG_STATE_HOME, "orq", "agents");
-    if (process.platform === "win32" && existsSync(agents)) {
-      let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
-        .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
-      const deadline = Date.now() + 15_000;
-      while (running.length && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        running = running.filter(alive);
-      }
-      assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
-    }
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  });
+  t.after(() => removeSandbox(root));
   const testEnv = env as Record<string, string | undefined>;
   testEnv.ORQ_TERMINAL = "plain";
   testEnv.XDG_RUNTIME_DIR = root;
@@ -5370,46 +5373,44 @@ function promptSandbox(kind: "script" | "exe", agents: Obj = {}) {
 
 for (const kind of ["script", "exe"] as const)
   test(`agent: a prompt over 32 KB reaches Copilot and OpenCode whole on stdin, run and resume (${kind === "exe" ? "native .exe" : "script or .cmd shim"}) (#415)`,
-    { skip: kind === "exe" && !(process.platform === "win32" && existsSync(CSC)) && "needs Windows and its C# compiler" }, () => {
+    { skip: kind === "exe" && !(process.platform === "win32" && existsSync(CSC)) && "needs Windows and its C# compiler" }, (t) => {
       const { root, repo, git, go } = promptSandbox(kind);
-      try {
-        const long = Buffer.from(`${"revisão: ação, ñandú, 日本 %PATH% \"q\" & <x>\r\nsecond line\n".repeat(1500)}última linha`, "utf8");
-        assert.ok(long.length > 64 * 1024);
-        for (const [name, agent, ...extra] of [
-          ["cp-new", "copilot", "-r"], ["cp-again", "copilot", "-r", "-R", "sid-1"],
-          ["oc-read", "opencode", "-r"], ["oc-read-again", "opencode", "-r", "-R", "ses_1"],
-          ["oc-write", "opencode"], ["oc-write-again", "opencode", "-R", "ses_1"],
-        ]) {
-          const { args, stdin, job } = go(name, agent, long, ...extra);
-          assert.ok(stdin && stdin.equals(long), `${name}: got ${stdin?.length} of ${long.length} bytes`);
-          assert.doesNotMatch(args, /revisão|última/, name);
-          const words = args.split(/\r?\n/);
-          if (agent === "copilot") {
-            assert.ok(!words.includes("-p"), name);
-            assert.equal(words[words.indexOf("--deny-tool") + 1], "write", name);
-          } else {
-            const ro = extra.includes("-r");
-            assert.equal(JSON.parse(job.env.OPENCODE_CONFIG_CONTENT).permission.edit, ro ? "deny" : "allow", name);
-            assert.equal(words.includes("--auto"), !ro, name);
-          }
-          assert.equal(git("status", "--porcelain", "--ignored").stdout, "", name); // no prompt file left in the worktree
+      t.after(() => removeSandbox(root));
+      const long = Buffer.from(`${"revisão: ação, ñandú, 日本 %PATH% \"q\" & <x>\r\nsecond line\n".repeat(1500)}última linha`, "utf8");
+      assert.ok(long.length > 64 * 1024);
+      for (const [name, agent, ...extra] of [
+        ["cp-new", "copilot", "-r"], ["cp-again", "copilot", "-r", "-R", "sid-1"],
+        ["oc-read", "opencode", "-r"], ["oc-read-again", "opencode", "-r", "-R", "ses_1"],
+        ["oc-write", "opencode"], ["oc-write-again", "opencode", "-R", "ses_1"],
+      ]) {
+        const { args, stdin, job } = go(name, agent, long, ...extra);
+        assert.ok(stdin && stdin.equals(long), `${name}: got ${stdin?.length} of ${long.length} bytes`);
+        assert.doesNotMatch(args, /revisão|última/, name);
+        const words = args.split(/\r?\n/);
+        if (agent === "copilot") {
+          assert.ok(!words.includes("-p"), name);
+          assert.equal(words[words.indexOf("--deny-tool") + 1], "write", name);
+        } else {
+          const ro = extra.includes("-r");
+          assert.equal(JSON.parse(job.env.OPENCODE_CONFIG_CONTENT).permission.edit, ro ? "deny" : "allow", name);
+          assert.equal(words.includes("--auto"), !ro, name);
         }
-        assert.deepEqual(readdirSync(repo).sort(), [".git", "a.txt"]);
-      } finally { rmSync(root, { recursive: true, force: true }); }
+        assert.equal(git("status", "--porcelain", "--ignored").stdout, "", name); // no prompt file left in the worktree
+      }
+      assert.deepEqual(readdirSync(repo).sort(), [".git", "a.txt"]);
     });
 
-test("agent: a user's own Copilot template with {prompt_text} gets the prompt once and an empty stdin; not reading stdin is no crash (#415)", () => {
+test("agent: a user's own Copilot template with {prompt_text} gets the prompt once and an empty stdin; not reading stdin is no crash (#415)", (t) => {
   const { root, env, go } = promptSandbox("script", { copilot: { run: "copilot -s -p {prompt_text}" } });
-  try {
-    const own = go("own", "copilot", Buffer.from("only-once"), "-r");
-    assert.match(own.args, /^-s\r?\n-p\r?\nonly-once\r?\n$/);
-    assert.equal(own.stdin?.length, 0);
-    const again = go("again", "copilot", Buffer.from("only-once"), "-r", "-R", "sid-1"); // the built-in resume
-    assert.doesNotMatch(again.args, /only-once/);
-    assert.equal(again.stdin?.toString(), "only-once");
-    env.ORQ_FAKE_NOREAD = "1";
-    assert.equal(go("noread", "opencode", Buffer.alloc(1 << 20, "x"), "-r").stdin, undefined);
-  } finally { rmSync(root, { recursive: true, force: true }); }
+  t.after(() => removeSandbox(root));
+  const own = go("own", "copilot", Buffer.from("only-once"), "-r");
+  assert.match(own.args, /^-s\r?\n-p\r?\nonly-once\r?\n$/);
+  assert.equal(own.stdin?.length, 0);
+  const again = go("again", "copilot", Buffer.from("only-once"), "-r", "-R", "sid-1"); // the built-in resume
+  assert.doesNotMatch(again.args, /only-once/);
+  assert.equal(again.stdin?.toString(), "only-once");
+  env.ORQ_FAKE_NOREAD = "1";
+  assert.equal(go("noread", "opencode", Buffer.alloc(1 << 20, "x"), "-r").stdin, undefined);
 });
 
 test("agents: the template in use decides whether the prompt goes on stdin, so it arrives exactly once (#415)", () => {
@@ -5428,6 +5429,20 @@ test("agents: the template in use decides whether the prompt goes on stdin, so i
   assert.equal(on({ stdin: true }, "copilot -p {prompt_text}"), false);
   assert.equal(on({ stdin: true }, "acme --label {prompt}", "acme"), true); // explicit: kept
   assert.equal(on({}, "acme", "acme"), false);
+});
+
+test("agents: stdin = false doesn't make a built-in template look like a tool that ignores the prompt (#415)", () => {
+  for (const name of ["claude", "codex", "copilot", "opencode"]) {
+    const cfg = { agents: { [name]: { vendor: "v2", roles: ["watchdog"], stdin: false } } }, def = agentDef(cfg, name);
+    assert.equal(promptOnStdin(cfg, name, def.run), true, name);
+    assert.equal(usesPrompt(def), true, name);
+    assert.equal(baseCommit(def), true, name);
+    const r = pickAgent({ cfg, role: "watchdog", level: "simple", implVendor: "v1", exclude: new Set(), stats: [], quota: {}, blocks: new Set(), recent: [] });
+    assert.deepEqual(r.cands.map((c) => c.agent), [name]);
+    const tool = agentDef({ agents: { [name]: { stdin: false, run: "tool --markdown" } } }, name); // the user's own command
+    assert.equal(usesPrompt(tool), false, name);
+    assert.equal(baseCommit(tool), false, name);
+  }
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {

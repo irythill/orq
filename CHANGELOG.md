@@ -15,8 +15,9 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 - Headless Copilot and OpenCode runs (new and `-R`) get their prompt through stdin, like Claude and Codex, so a prompt
   over the Windows command-line limit (~8 KB through a `.cmd` shim, ~32 KB for a native `.exe`) no longer stops them from
   starting. An `[agents.copilot]`/`[agents.opencode]` `run` or `resume` of your own that has `{prompt_text}`, `{prompt}` or
-  `{prompt_hint}` keeps working as before and doesn't get the prompt twice; one with no prompt placeholder now gets it on
-  stdin (`stdin = false` turns that off). (#415)
+  `{prompt_hint}` keeps working as before: the new stdin default doesn't apply to it (with your own `stdin = true`,
+  `{prompt}` and `{prompt_hint}` still go along with stdin). One with no prompt placeholder now gets the prompt on stdin;
+  `stdin = false` turns that off. (#415)
 
 ## [0.42.0] — 2026-12-31
 

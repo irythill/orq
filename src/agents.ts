@@ -75,9 +75,14 @@ export interface AgentDef {
 
 const PROMPT_PH = /\{prompt(_text|_hint)?\}/;
 
+/** Is `tpl` a built-in's own `run` or `resume` that reads the prompt from stdin? It always gets it there, whatever the
+ *  config's `stdin` says: that key is about the user's own templates. */
+const builtinOnStdin = (tpl: string | undefined): boolean =>
+  Object.values(BUILTIN_AGENTS).some((b) => b.stdin && (tpl === b.run || tpl === b.resume));
+
 /** Does the agent's command take the prompt (stdin, a file in its folder or a {prompt*} placeholder)? A review tool like revtool does not. */
 export const usesPrompt = (a: Pick<AgentDef, "run" | "stdin" | "prompt_in_dir">) =>
-  Boolean(a.stdin || a.prompt_in_dir || PROMPT_PH.test(a.run ?? ""));
+  Boolean(a.stdin || builtinOnStdin(a.run) || a.prompt_in_dir || PROMPT_PH.test(a.run ?? ""));
 
 /**
  * Does a headless run of `name` with template `tpl` (its `run` or `resume`) get the prompt on stdin? The config merges
@@ -87,7 +92,7 @@ export const usesPrompt = (a: Pick<AgentDef, "run" | "stdin" | "prompt_in_dir">)
 export function promptOnStdin(cfg: Obj, name: string, tpl: string): boolean {
   const builtin = BUILTIN_AGENTS[name], user = ((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {};
   if (tpl.includes("{prompt_text}")) return false; // the whole text is already an argument
-  if (builtin?.stdin && (tpl === builtin.run || tpl === builtin.resume)) return true;
+  if (builtinOnStdin(tpl)) return true;
   // Set by the user: kept, also next to {prompt} or {prompt_hint}, which only name a file.
   if (user.stdin !== undefined) return Boolean(user.stdin);
   return Boolean(builtin?.stdin) && !user.prompt_in_dir && !PROMPT_PH.test(tpl);
