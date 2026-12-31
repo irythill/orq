@@ -5,6 +5,30 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.41.0] — 2026-12-31
+
+### Fixed
+- `orq baseline` starts from any folder. Outside the workspace it used the repo's name as the launch folder and crashed
+  with `spawn … ENOENT`. (#416)
+- `orq gc` archives and restores issue folders on Windows with GNU tar first on PATH (Git Bash), not only with Windows'
+  own `tar`. (#416)
+- The `deps-check` tests pass on Windows without the symlink privilege (Developer Mode off). (#416)
+- On Windows, an agent installed as a native `.exe` (e.g. Copilot CLI from WinGet) now starts directly instead of through
+  `cmd.exe`, so a prompt between ~8 KB and ~32 KB no longer fails with "The command line is too long." The size check
+  follows the same resolution as the launch: ~8191 characters for whatever goes through `cmd.exe`, ~32 KB otherwise. (#418)
+
+### Changed
+- `orq dash` gets a themed camp header: working, idle and ready agents have colored orcs, while off and out-of-quota agents shelter under tents; narrow and crowded camps use a compact grid. (#399)
+- `orq dash` combines quota and agent/account availability in the wide **The horde** table, with used 5h and weekly
+  readings, reset times, one control per row with Undo, and an optional remembered CLI command display. (#399)
+- `orq dash` orders its page around what needs attention. A one-sentence headline links to running and idle agents,
+  issues needing action, pending decisions, red CI, inbox failures and the tightest quota. Live agents and Issues come
+  first at full width, then Inbox and The horde beside a column with the test queue, CI, ended agents, a scoreboard
+  summary (full table in a dialog) and tools. Issues needing action (red CI, failed verify, changes requested, a pending
+  decision with its text, or an unreviewed front, unless an agent is already on it) are open at the top; the others
+  collapse by group, including older issues with unfinished fronts, which were hidden before. Open answers and
+  keyboard focus survive a refresh. (#399)
+
 ## [0.40.0] — 2026-12-30
 
 ### Added

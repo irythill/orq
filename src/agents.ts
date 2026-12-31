@@ -263,7 +263,7 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
   copilot: {
     // Second opinion, always read only: git reads allowed, anything else denied by -p without asking.
     // -p takes the prompt as one argument, not a file or stdin (copilot --help: stdin is only --decision context):
-    // on Windows it goes through cmd.exe as copilot.cmd, so argvTooBig guards at that shim's own, smaller limit.
+    // on Windows argvTooBig guards at the limit of how it starts (a copilot.cmd shim goes through cmd.exe, copilot.exe doesn't).
     run: `copilot --session-id={session} ${COPILOT}`, resume: `copilot --resume={session} ${COPILOT}`,
     readonly: "", write: false, session: "uuid",
   },
@@ -290,16 +290,6 @@ export function onPath(bin: string): boolean {
   if (/[\\/]/.test(bin)) return existsSync(bin);
   const exts = process.platform === "win32" ? (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";") : [""];
   return (process.env.PATH ?? "").split(delimiter).some((d) => d && exts.some((e) => existsSync(join(d, bin + e))));
-}
-
-/** The PATHEXT extension `bin` resolves to on PATH (e.g. ".CMD"), or undefined when none matches. Windows only: a
- * .cmd/.bat shim runs through cmd.exe, whose command line is far smaller than a native .exe's. */
-export function resolvedExt(bin: string): string | undefined {
-  if (process.platform !== "win32" || /[\\/]/.test(bin)) return undefined;
-  const exts = (process.env.PATHEXT ?? ".EXE;.CMD;.BAT").split(";");
-  for (const d of (process.env.PATH ?? "").split(delimiter)) if (d)
-    for (const e of exts) if (existsSync(join(d, bin + e))) return e;
-  return undefined;
 }
 
 /** Why `name` can't start here (its CLI doesn't resolve on the PATH the child inherits), or undefined when it can. */

@@ -7,10 +7,10 @@ import { syncBuiltinESMExports } from "node:module";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir, userInfo } from "node:os";
 import { delimiter, dirname, join, relative, resolve } from "node:path";
-import { test } from "node:test";
+import { after, afterEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { runInNewContext } from "node:vm";
+import { Script, runInNewContext } from "node:vm";
 import { DEFAULTS, merge, type Obj } from "./config.js";
 import { limitsFor, parseWindows, pick as pickAgent } from "./pick.js";
 import { block as runBlock, parseLocal, quotaUntil } from "./commands/block.js";
@@ -32,8 +32,9 @@ import { agyNote, antigravityFromGroups, configuredModels, copilotFromUser, form
 import { writeAtomic } from "./fsutil.js";
 import { alive } from "./lock.js";
 import { parseUpArgs, plan as upPlan, recentAnswers, selectAnswer, sessionName as upSessionName } from "./commands/up.js";
-import { createDashServer, DASH_HTML, evictExpiredTailCache, rosterStatus, dur as dashDur, liveSecs, posture, quotaLevel, quotaMetric, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
-import { faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
+import { campColorSlots, campOrcs, campRestoreText, compareAction, createDashServer, DASH_HTML, dashUntilArg, evictExpiredTailCache, frontReasons, headline, hordeRows, hordeSame, hordeSteps, hordeUndo, dur as dashDur, issueTriage, liveSecs, pctOf, posture, quotaLevel, quotaMetric, scoreboardSummary, scoreCols, shortWorkspace, splitAgents } from "./commands/dash.js";
+import { DASH_FONT } from "./commands/dash-font.js";
+import { CAMP_SPRITE_GRIDS, campSceneSvg, campSpriteSymbols, faviconDataUri, mascotSvgs } from "./commands/dash-art.js";
 import type { Snapshot } from "./commands/board.js";
 import { recordDepsLock } from "./deps-check.js";
 
@@ -42,10 +43,12 @@ const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 /** Programs with the developer's login, network or terminal behind them. A test that needs one puts its own fake first on PATH. */
 const REAL_CLIS = [...new Set([...Object.values(BUILTIN_AGENTS).map((d) => d.run.trim().split(/\s+/)[0]), "agy", "gh", "herdr"])];
 const SUITE_DIR = mkdtempSync(join(tmpdir(), "orq-test-suite-")), STUB_BIN = join(SUITE_DIR, "bin");
+/** Pids of the delivery processes (`orq notice --send`) started inside `withRealDelivery()`. */
+const DELIVERY_PIDS = join(SUITE_DIR, "delivery-pids");
 
 /** Hides the real CLIs, logins and workspace from the whole suite: `sandbox()` copies this environment, and tests that
- *  call orq's functions directly run in it. SUITE_DIR is never removed: a detached `orq notice --send` outlives the
- *  suite, and without the stubs it would reach the real herdr. */
+ *  call orq's functions directly run in it. Notices are logged but not delivered (see `withRealDelivery()`): a delivery
+ *  retries for minutes, and once SUITE_DIR is gone it would reach the real herdr. */
 function isolateSuite(): void {
   const win = process.platform === "win32", cwd = join(SUITE_DIR, "cwd");
   mkdirSync(STUB_BIN); mkdirSync(cwd);
@@ -57,10 +60,45 @@ function isolateSuite(): void {
   const rest = (process.env.PATH ?? "").split(delimiter).filter((d) => !win || !REAL_CLIS.some((n) => existsSync(join(d, `${n}.exe`))));
   process.env.PATH = [STUB_BIN, ...rest].join(delimiter);
   process.env.ORQ_KEYRING = "off";
+  process.env.ORQ_TEST_DELIVERY = "off";
   for (const k of ["CODEX_HOME", "MINIMAX_API_KEY", "XDG_DATA_HOME", "GH_TOKEN", "GITHUB_TOKEN"]) delete process.env[k];
   process.chdir(cwd); // the checkout may sit inside a real workspace
 }
 isolateSuite();
+
+const liveDeliveries = (): number[] =>
+  existsSync(DELIVERY_PIDS) ? readFileSync(DELIVERY_PIDS, "utf8").split("\n").map(Number).filter(alive) : [];
+
+/** Stops the recorded deliveries, by pid, and returns the ones that were still alive. */
+async function stopDeliveries(): Promise<number[]> {
+  const live = liveDeliveries();
+  for (const pid of live) try { process.kill(pid, "SIGKILL"); } catch { /* exited meanwhile */ }
+  const deadline = Date.now() + 10_000;
+  while (live.some(alive) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(live.filter(alive), [], "delivery processes that could not be stopped");
+  rmSync(DELIVERY_PIDS, { force: true }); // a pid may be reused later: never look at it again
+  return live;
+}
+
+/** Runs `body` with real detached deliveries, also from the CLI commands it runs with this environment, and stops them. */
+async function withRealDelivery(body: () => Promise<void>): Promise<void> {
+  process.env.ORQ_TEST_DELIVERY = DELIVERY_PIDS;
+  try { await body(); } finally {
+    process.env.ORQ_TEST_DELIVERY = "off";
+    await stopDeliveries();
+  }
+}
+
+async function assertNoDeliveryLeft(): Promise<void> {
+  assert.deepEqual(await stopDeliveries(), [], "a test left its `orq notice --send` running: use withRealDelivery()");
+}
+afterEach(assertNoDeliveryLeft);
+after(async () => {
+  try { await assertNoDeliveryLeft(); } finally {
+    process.chdir(tmpdir()); // Windows can't remove the current folder
+    rmSync(SUITE_DIR, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+  }
+});
 
 test("suite isolation: no real agent CLI, gh or herdr is reachable from the tests or from sandbox()", () => {
   const { env } = sandbox(), win = process.platform === "win32";
@@ -523,8 +561,9 @@ test("setTomlString: replaces, adds key, adds section, keeps the rest", () => {
 });
 
 test("dash serves read-only routes with a loopback Host guard", async (t) => {
+  let boardCalls = 0;
   const board = { at: "2026-01-01T00:00:00.000Z", queue: { holders: [], waiters: [] }, agents: [{ agent: "codex", display: "Builder" }], scoreboard: [{ role: "impl", agent: "a", display: "Builder", model: "m", n: 2, ok: 100, approved: null, min: null, new: null, tot: null, loop: null, halluc: null, n_appr: 0 }], fronts: [], quota: { lines: [] }, ci: { entries: [] }, marker: "api_key=hidden" } as unknown as Snapshot;
-  const server = createDashServer({ getBoard: async () => board, getStats: async () => board.scoreboard });
+  const server = createDashServer({ getBoard: async () => { boardCalls++; return board; }, getStats: async () => board.scoreboard });
   try { await new Promise<void>((resolveListen, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolveListen); }); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EPERM") { t.skip("sandbox does not allow binding a local test port"); return; } throw error; }
   const address = server.address(); assert.ok(address && typeof address !== "string");
@@ -532,8 +571,10 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
   try {
     const page = await fetch(base);
     assert.equal(page.status, 200);
+    assert.equal(page.headers.get("content-security-policy"), "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; connect-src 'self'; frame-ancestors 'none'");
     const html = await page.text();
-    assert.match(html, /id="scoreboard"/);
+    assert.match(html, /id="score-summary"/);
+    assert.match(html, /id="scoreboard-dialog"/);
     assert.match(html, /id="inbox"/);
     assert.match(html, /Nothing waiting/);
     assert.match(html, /setTimeout\(pollInbox,5000\)/);
@@ -558,6 +599,8 @@ test("dash serves read-only routes with a loopback Host guard", async (t) => {
     assert.deepEqual([json.scoreboard[0].agent, json.scoreboard[0].display], ["a", "Builder"]);
     assert.equal(json.scoreboard[0].role, "impl");
     assert.equal(json.marker, "api_key=[redacted]");
+    assert.equal((await fetch(`${base}/api/board`)).status, 200);
+    assert.equal(boardCalls, 2, "board requests fetch independent snapshots rather than sharing a cached result");
     assert.equal((await fetch(`${base}/api/stats`)).status, 200);
     assert.equal((await fetch(`${base}/missing`)).status, 404);
     assert.equal((await fetch(base, { method: "POST" })).status, 405);
@@ -895,6 +938,21 @@ test("dash actions switch agents, block accounts and release another conductor's
     const block = JSON.parse(readFileSync(blocks, "utf8"))["builder-account"];
     assert.ok(block.until > Date.now() / 1000);
     assert.equal(block.reason, "maintenance");
+    const until = Math.ceil((Date.now() / 1000 + 180) / 60) * 60 + 1;
+    await succeeds({ action: "block", name: "builder-account", until, reason: "restored block" });
+    const restored = JSON.parse(readFileSync(blocks, "utf8"))["builder-account"];
+    assert.equal(restored.until, Math.ceil(until / 60) * 60);
+    assert.equal(restored.reason, "restored block");
+    for (const invalid of [Date.now() / 1000 - 60, Date.now() / 1000 + 366 * 86400, null, "soon"]) {
+      const rejected = await post({ action: "block", name: "builder-account", until: invalid });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.parse(rejected.body).output, /--until/);
+    }
+    for (const extra of [{ days: 1 }, { quota: true }]) {
+      const rejected = await post({ action: "block", name: "builder-account", until: Date.now() / 1000 + 180, ...extra });
+      assert.equal(rejected.status, 400);
+      assert.match(JSON.parse(rejected.body).output, /cannot be combined/);
+    }
     await succeeds({ action: "unblock", name: "builder-account" });
     assert.deepEqual(JSON.parse(readFileSync(blocks, "utf8")), {});
 
@@ -1079,6 +1137,729 @@ test("dash: quota level thresholds, mascot posture and duration formatting", () 
   assert.equal(posture({ runningAgents: 0, redCi: 0, failedAgents: 1, tightest: "ok" }), "alert");
   assert.equal(posture({ runningAgents: 2, redCi: 0, failedAgents: 0, tightest: "over" }), "alert");
   assert.deepEqual([dashDur(5), dashDur(65), dashDur(3700), dashDur(90000)], ["5s", "1m05s", "1h01m", "1d01h"]);
+});
+
+test("dash headline: plurals, idle agents, nothing to do, data not loaded, both quota windows and off lines", () => {
+  const base = { runningAgents: 0, idleAgents: 0, issuesLoaded: true, actionIssues: 0, pendingDecisions: 0, ciRed: 0, inboxLoaded: true, inboxFailures: 0, quota: [] };
+  assert.deepEqual(headline(base), [{ text: "No agents running", level: "ok", target: "#agents" }, { text: "nothing needs action", level: "ok" }]);
+  assert.deepEqual(headline({ ...base, runningAgents: 1 })[0], { text: "1 agent running", level: "ok", target: "#agents" });
+  assert.deepEqual(headline({ ...base, runningAgents: 3 })[0], { text: "3 agents running", level: "ok", target: "#agents" });
+  // Idle agents are their own part and are not counted as "running".
+  assert.deepEqual(headline({ ...base, runningAgents: 3, idleAgents: 2 }).map((p) => p.text), ["3 agents running", "2 idle", "nothing needs action"]);
+  assert.deepEqual(headline({ ...base, idleAgents: 1 }).map((p) => p.text), ["No agents running", "1 idle", "nothing needs action"]);
+  const full = headline({ ...base, runningAgents: 3, actionIssues: 2, pendingDecisions: 1, ciRed: 1, inboxFailures: 4 });
+  assert.deepEqual(full.map((p) => p.text), [
+    "3 agents running", "2 issues need action", "1 pending decision", "CI red on 1", "4 failures in the inbox",
+  ]);
+  assert.deepEqual(headline({ ...base, actionIssues: 1 }).map((p) => p.text), ["No agents running", "1 issue needs action"]);
+  // Before the first /api/issues or /api/inbox answer (or when one failed), say nothing about issues or inbox —
+  // never claim "nothing needs action" without knowing either.
+  assert.deepEqual(headline({ ...base, issuesLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, inboxLoaded: false }).map((p) => p.text), ["No agents running"]);
+  assert.deepEqual(headline({ ...base, issuesLoaded: false, ciRed: 1 }).map((p) => p.text), ["No agents running", "CI red on 1"]);
+  const resetTime = (secs: number) => new Date(secs * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const resetWeekTime = (secs: number) => new Date(secs * 1000).toLocaleTimeString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+  const resetWeek = Math.floor(Date.now() / 1000) + 3600;
+  const quota = headline({ ...base, quota: [
+    { name: "amber", five: "40%", week: "20%" },
+    { name: "jade", five: "50%", week: "77%", resetWeek },
+    { name: "maple", five: "99%", week: "5%", off: true },
+  ] });
+  // The week window's reset carries its weekday too, since a bare time is ambiguous for a week-long window.
+  assert.deepEqual(quota.at(-1), { text: `tightest quota: jade week 77%, resets ${resetWeekTime(resetWeek)}`, level: "warn", target: "#horde" });
+  const reset5h = Math.floor(Date.now() / 1000) + 1800;
+  const quota5h = headline({ ...base, quota: [{ name: "amber", five: "81%", week: "20%", reset5h }] });
+  // The 5h window's reset is a bare time: no ambiguity, so no weekday.
+  assert.deepEqual(quota5h.at(-1), { text: `tightest quota: amber 5h 81%, resets ${resetTime(reset5h)}`, level: "warn", target: "#horde" });
+  assert.equal(headline({ ...base, quota: [{ name: "amber", five: "-", week: "?" }] }).length, 2, "no reading on either window: the quota part is left out");
+});
+
+test("dash issue triage: every reason, busy suppression, each group and action ordering", () => {
+  type TestFront = { worktree: string; head: string; unreviewed: boolean; ciState?: string; verify?: { result: string }; review?: { verdict: string } };
+  type TestIssue = { ended?: boolean; age?: number; fronts?: TestFront[]; plan?: { pendingDecisions: string[] } };
+  const front = (over: Partial<TestFront> = {}): TestFront => ({ worktree: "front-a", head: "abc", unreviewed: false, ...over });
+  const issue = (over: Partial<TestIssue> = {}): TestIssue => ({ ended: false, age: 0, fronts: [], plan: { pendingDecisions: [] }, ...over });
+  const day = 86_400_000;
+  assert.deepEqual(frontReasons(front({ ciState: "failed" }), false), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" } }), false), ["verify-failed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true }), false), ["changes-requested"]);
+  assert.deepEqual(frontReasons(front({ unreviewed: true }), false), ["unreviewed"]);
+  assert.deepEqual(frontReasons(front({ review: { verdict: "changes" }, unreviewed: true, ciState: "failed" }), false), ["ci-failed", "changes-requested"]);
+  // Busy: an agent is already on it, so only red CI still counts.
+  assert.deepEqual(frontReasons(front({ ciState: "failed", verify: { result: "fail" }, review: { verdict: "changes" }, unreviewed: true }), true), ["ci-failed"]);
+  assert.deepEqual(frontReasons(front({ verify: { result: "fail" }, unreviewed: true }), true), []);
+
+  assert.deepEqual(issueTriage(issue({}), false, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2 }), false, day), { group: "ended", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2 }), false, day), { group: "hidden", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ ciState: "failed" })] }), false, day), { group: "action", reasons: ["ci-failed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day / 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "action", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ ended: true, age: day * 2, fronts: [front({ unreviewed: true })] }), false, day), { group: "stale", reasons: ["unreviewed"] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), false, day), { group: "action", reasons: ["pending-decisions"] });
+  // Pending decisions and red CI are reasons regardless of busy; an issue that is only busy-suppressed goes to active.
+  assert.deepEqual(issueTriage(issue({ fronts: [front({ unreviewed: true })] }), true, day), { group: "active", reasons: [] });
+  assert.deepEqual(issueTriage(issue({ plan: { pendingDecisions: ["pick a base branch"] } }), true, day), { group: "action", reasons: ["pending-decisions"] });
+
+  const items: { reasons: ReturnType<typeof frontReasons>; age: number }[] = [
+    { reasons: ["unreviewed"], age: 1000 },
+    { reasons: ["ci-failed"], age: 5000 },
+    { reasons: ["ci-failed"], age: 1000 },
+  ];
+  assert.deepEqual([...items].sort(compareAction).map((x) => x.age), [1000, 5000, 1000]);
+});
+
+test("dash scoreboard summary weights OK % by runs and Approved % by judged implementation runs", () => {
+  const rows = [
+    { role: "impl", n: 10, ok: 80, approved: 50, n_appr: 8 },
+    { role: "impl", n: 10, ok: 100, approved: 100, n_appr: 2 },
+    { role: "fix", n: 5, ok: 60, approved: null, n_appr: 0 },
+  ];
+  assert.deepEqual(scoreboardSummary(rows), { runs: 25, okPct: 84, approvedPct: 60 });
+  assert.deepEqual(scoreboardSummary([]), { runs: 0, okPct: null, approvedPct: null });
+  assert.equal(scoreboardSummary([{ role: "fix", n: 3, ok: 50, approved: null, n_appr: 0 }]).approvedPct, null, "no judged impl rows: Approved is left out");
+});
+
+test("dash pctOf reads a plain percentage and leaves unreadable values out", () => {
+  assert.deepEqual([pctOf("42%"), pctOf("42"), pctOf("-"), pctOf("?")], [42, 42, undefined, undefined]);
+});
+
+test("dash issues page: cached cards keep an open answer and focus across refreshes, collapsed groups build no cards until opened, and 60 action issues show 10", () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; className = ""; id = ""; title = "";
+    style: Record<string, string> = {};
+    disabled = false; hidden = false; open = false; value = ""; parentNode?: Node;
+    listeners = new Map<string, (...a: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get classList() {
+      const self = this;
+      return { toggle(name: string, force?: boolean) {
+        const set = new Set(self.className.split(" ").filter(Boolean)), has = set.has(name), want = force === undefined ? !has : force;
+        if (want) set.add(name); else set.delete(name);
+        self.className = [...set].join(" ");
+      } };
+    }
+    get textContent(): string { return this._text + this.children.map((c) => c.textContent).join(""); }
+    set textContent(v: string) { this.replaceChildren(); this._text = String(v); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const c of this.children) c.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = undefined; }
+    addEventListener(name: string, fn: (...a: unknown[]) => unknown) { this.listeners.set(name, fn); }
+    setAttribute() {}
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((c) => c.contains(node)); }
+    focus() { focused = this; }
+  }
+  let focused: Node | undefined;
+  const findAll = (node: Node, pred: (n: Node) => boolean, out: Node[] = []): Node[] => { if (pred(node)) out.push(node); for (const c of node.children) findAll(c, pred, out); return out; };
+  const matches = (n: Node, token: string): boolean => token.startsWith("#") ? n.id === token.slice(1) : token.startsWith(".") ? n.className.split(" ").filter(Boolean).includes(token.slice(1)) : false;
+  const root = new Node("root"), issuesSection = new Node("section"), cardsDiv = new Node("div"), moreDiv = new Node("div"), groupsDiv = new Node("div"), headlineP = new Node("p");
+  issuesSection.id = "issues"; cardsDiv.className = "cards"; moreDiv.className = "issues-more"; groupsDiv.className = "issue-groups"; headlineP.id = "headline";
+  issuesSection.append(cardsDiv, moreDiv, groupsDiv);
+  root.append(issuesSection, headlineP);
+  const document = {
+    get activeElement() { return focused; },
+    createElement: (tag: string) => new Node(tag),
+    getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
+    querySelector(sel: string) {
+      const tokens = sel.trim().split(/\s+/);
+      const first = findAll(root, (n) => matches(n, tokens[0]))[0];
+      if (tokens.length === 1 || !first) return first;
+      return findAll(first, (n) => n !== first && matches(n, tokens[1]))[0];
+    },
+    contains: (node: Node | undefined) => root.contains(node),
+  };
+  const elDef = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(elDef);
+  const sliceCStart = DASH_HTML.indexOf("function pctOf(value)");
+  const sliceCEnd = DASH_HTML.indexOf("function scoreboardSummary(rows)");
+  const sliceAStart = DASH_HTML.indexOf("function workButton(label,name,args,unavailable){");
+  const boxStart = DASH_HTML.indexOf("function box(id){return document.querySelector");
+  const sliceAEnd = DASH_HTML.indexOf("\n", boxStart);
+  const sliceBStart = DASH_HTML.indexOf("const REASON_LABEL=");
+  const sliceBEnd = DASH_HTML.indexOf("function update(s,forceHordeKey){");
+  assert.ok(sliceCStart >= 0 && sliceCEnd > sliceCStart && sliceAStart > sliceCEnd && boxStart > sliceAStart && sliceBStart > boxStart && sliceBEnd > sliceBStart);
+  // pctOf/headline/frontReasons/issueTriage/compareAction are NOT passed in as hand-picked function objects: the
+  // slice below runs the text embedded in the page, so an outer name one of them uses fails here as in a browser.
+  const script = `${elDef}\n${DASH_HTML.slice(sliceCStart, sliceCEnd)}\n${DASH_HTML.slice(sliceAStart, sliceAEnd)}\n${DASH_HTML.slice(sliceBStart, sliceBEnd)}\n` +
+    "({apply:applyIssues,drawHeadline:()=>renderHeadline(),entry:(ws,id)=>cardEntry(ws,id),groups:()=>groupEls,setSnapshot:s=>{lastSnapshot=s}})";
+  const runtime = runInNewContext(script, {
+    document, actionToken: "token", confirm: () => true, Date,
+    lastIssues: null, issuesLoaded: false, inboxLoaded: false, inboxFailures: 0, actionExpanded: false,
+    issueCache: new Map(), groupOpen: { active: false, ended: false, stale: false }, lastSnapshot: null,
+    dur: dashDur, shortWorkspace, splitAgents, quotaLevel,
+  }) as {
+    apply: (payload: unknown) => void; drawHeadline: () => void;
+    entry: (ws: string, id: string) => { ui: { moreFrontsOpen: boolean }; answers: Map<string, { file: string; details: Node; summary: Node; body: Node }>; card: Node };
+    groups: () => { active: { details: Node; summary: Node }; ended: { details: Node; summary: Node }; stale: { details: Node; summary: Node } } | null;
+    setSnapshot: (s: unknown) => void;
+  };
+
+  runtime.drawHeadline();
+  assert.doesNotMatch(document.getElementById("headline")!.textContent, /issue/i, "the headline says nothing about issues before they load");
+  // Before any board snapshot has arrived, the headline keeps its static text rather than claiming "No agents
+  // running", which it does not yet know to be true.
+  assert.match(document.getElementById("headline")!.textContent, /Waiting for data/);
+
+  const front = (over: Record<string, unknown> = {}) => ({ worktree: "front-a", head: "abc1234567", unreviewed: false, answer: "impl-front-a.out.md", ...over });
+  const issueA = { id: "atlas-1", name: "<b>atlas-1</b>", workspace: "/repo/alpha", owner: "chevron", age: 1000, plan: { pendingDecisions: [] }, fronts: [front({ ciState: "failed" })] };
+  runtime.apply({ issues: [issueA], retentionHours: 24 });
+  const cardsBox1 = document.querySelector("#issues .cards")!;
+  assert.equal(cardsBox1.children.length, 1);
+  assert.match(cardsBox1.textContent, /CI red/);
+  assert.equal(cardsBox1.textContent.includes("<b>atlas-1</b>"), true, "an HTML-looking issue name stays literal text");
+  const byFocusKey = (scope: Node, key: string) => findAll(scope, (n) => n.dataset.focusKey === key)[0];
+  const answerSummary = (scope: Node) => byFocusKey(scope, "answer:front-a");
+  const answerDetails = (scope: Node) => answerSummary(scope)?.parentNode;
+
+  // Open the answer and seed loaded text directly on the cached node, as if a user had expanded it and the
+  // fetch had already completed: a card rebuild must reuse this very node (not recreate and refetch it).
+  const details1 = answerDetails(cardsBox1);
+  assert.ok(details1);
+  details1!.open = true;
+  const body1 = details1!.children.find((c) => c.tag === "pre")!;
+  body1.textContent = "LOADED ANSWER TEXT";
+  const summary1 = answerSummary(cardsBox1)!;
+  focused = summary1;
+
+  // Only `age` changes: the card must not be rebuilt, so the very same nodes (and their open state and loaded
+  // text) survive, and focus is never disturbed because nothing was torn down.
+  runtime.apply({ issues: [{ ...issueA, age: 2000 }], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details1, "an age-only refresh does not rebuild the card");
+  assert.equal(details1!.open, true);
+  assert.equal(focused, summary1);
+
+  // A real change to this issue forces a rebuild; the answer's own `<details>` node (and its loaded text) is
+  // reused rather than recreated, so it does not revert to "Open to load answer…" and refetch, and the focus
+  // restored by key lands on that same, reused node.
+  runtime.apply({ issues: [{ ...issueA, owner: "jade" }], retentionHours: 24 });
+  const details2 = answerDetails(cardsBox1);
+  assert.equal(details2, details1, "the cached answer node is reused across a card rebuild, not recreated");
+  assert.equal(details2!.open, true, "the open state survives because it is the same node");
+  assert.equal(details2!.children.find((c) => c.tag === "pre")!.textContent, "LOADED ANSWER TEXT", "the loaded text is not discarded by a rebuild");
+  assert.equal(focused, answerSummary(cardsBox1), "focus is restored to the answer summary by its key");
+
+  // Every other focusable control in a card is restored by the same key mechanism, not just the answer summary.
+  const releaseBtn1 = byFocusKey(cardsBox1, "release");
+  assert.ok(releaseBtn1);
+  focused = releaseBtn1;
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz" }], retentionHours: 24 });
+  const releaseBtn2 = byFocusKey(cardsBox1, "release");
+  assert.notEqual(releaseBtn2, releaseBtn1, "the release button itself is rebuilt...");
+  assert.equal(focused, releaseBtn2, "...but focus follows it by key");
+
+  // Another issue's card is untouched by a refresh that only changes a different issue.
+  const issueB = { id: "atlas-2", name: "atlas-2", workspace: "/repo/alpha", age: 500, plan: { pendingDecisions: [] }, fronts: [front({ worktree: "front-b", ciState: "failed" })] };
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz" }, issueB], retentionHours: 24 });
+  assert.equal(answerDetails(cardsBox1), details2, "rendering a second issue does not touch the first issue's card");
+
+  // Once the front's CI is no longer red and nothing else needs attention, the issue moves from `action` to
+  // `active`; its card is removed from the open list (the destination group stays collapsed), and since the
+  // card held focus, focus moves to that group's summary instead of being silently dropped.
+  const verifyBtn = byFocusKey(cardsBox1, "verify:front-a");
+  assert.ok(verifyBtn);
+  focused = verifyBtn;
+  runtime.apply({ issues: [{ ...issueA, owner: "quartz", fronts: [front()] }, issueB], retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 1, "atlas-1 left the action group");
+  const groups = runtime.groups()!;
+  assert.equal(groups.active.details.hidden, false);
+  assert.equal(groups.active.details.children.length, 1, "the collapsed group starts closed, holding only its summary");
+  assert.equal(groups.active.details.open, false);
+  assert.equal(answerSummary(root), undefined, "the moved card is detached, not rendered, while its group stays collapsed");
+  assert.equal(focused, groups.active.summary, "focus moves to the now-closed destination group's summary");
+  const cachedAnswer = runtime.entry("/repo/alpha", "atlas-1").answers.get("front-a");
+  assert.equal(cachedAnswer?.details, details1, "the answer node (and its loaded text) is still cached while the card is hidden");
+  assert.equal(cachedAnswer?.details.open, true);
+
+  // Opening the collapsed group only now builds its card — not before — and it keeps the still-open, still-loaded
+  // answer, since the same cached node is reused yet again.
+  groups.active.details.open = true;
+  groups.active.details.listeners.get("toggle")?.();
+  assert.equal(groups.active.details.children.length, 2, "summary plus the one active issue's card");
+  const reopened = answerDetails(groups.active.details);
+  assert.equal(reopened, details1);
+  assert.equal(reopened!.open, true);
+  assert.equal(reopened!.children.find((c) => c.tag === "pre")!.textContent, "LOADED ANSWER TEXT");
+
+  // 60 issues all needing action show only the first 10, with a "Show N more" button kept as a single node (not
+  // recreated) across the two renders, so focusing it would survive a refresh.
+  const moreBtnBefore = document.querySelector("#issues .issues-more")!.children[0];
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `atlas-${i + 10}`, name: `atlas-${i + 10}`, workspace: "/repo/alpha", age: i, plan: { pendingDecisions: [] }, fronts: [front({ worktree: `front-${i}`, ciState: "failed" })] }));
+  runtime.apply({ issues: many, retentionHours: 24 });
+  assert.equal(document.querySelector("#issues .cards")!.children.length, 10);
+  const moreBtnAfter = document.querySelector("#issues .issues-more")!.children[0];
+  assert.equal(moreBtnAfter, moreBtnBefore, "the Show-more button is the same node across renders");
+  assert.match(moreBtnAfter.textContent, /Show 50 more/);
+  focused = byFocusKey(document.querySelector("#issues .cards")!, "verify:front-0");
+  assert.ok(focused);
+  runtime.apply({ issues: many.map((issue, i) => i ? issue : { ...issue, age: 999_999 }), retentionHours: 24 });
+  assert.equal(focused, moreBtnAfter, "a focused card pushed past the first ten hands its focus to Show more");
+
+  const undecided = { id: "atlas-q", name: "atlas-q", workspace: "/repo/alpha", age: 1, plan: { pendingDecisions: ["one", "two", "three", "four", "five"] }, fronts: [] };
+  runtime.apply({ issues: [undecided], retentionHours: 24 });
+  const decisions = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.equal(decisions?.textContent, "2 more");
+  decisions.parentNode!.open = true;
+  decisions.parentNode!.listeners.get("toggle")?.();
+  focused = decisions;
+  runtime.apply({ issues: [{ ...undecided, owner: "jade" }], retentionHours: 24 });
+  const rebuilt = byFocusKey(document.querySelector("#issues .cards")!, "decisions");
+  assert.notEqual(rebuilt, decisions);
+  assert.equal(focused, rebuilt, "the decisions summary keeps focus over a rebuild");
+  assert.equal(rebuilt!.parentNode!.open, true, "and stays open");
+  runtime.apply({ issues: [], retentionHours: 24 });
+  assert.equal(moreBtnAfter.hidden, true, "the button hides itself (rather than being removed) once there is nothing to expand");
+  assert.equal(focused, document.getElementById("issues"), "a vanished issue leaves the focus on the section");
+
+  // The headline's pending-decision count only tallies `action` issues — a stale issue's own pending decisions
+  // (visible only once its collapsed group is opened) must not inflate the number shown up front.
+  const staleWithDecisions = { id: "atlas-stale", name: "atlas-stale", workspace: "/repo/alpha", ended: true, age: 7_200_000, plan: { pendingDecisions: ["old-1", "old-2", "old-3"] }, fronts: [] };
+  const actionWithDecision = { id: "atlas-action", name: "atlas-action", workspace: "/repo/alpha", ended: false, age: 0, plan: { pendingDecisions: ["new-1"] }, fronts: [] };
+  runtime.apply({ issues: [staleWithDecisions, actionWithDecision], retentionHours: 1 });
+  runtime.setSnapshot({ agents: [], ci: { entries: [] }, quota: { lines: [] } });
+  runtime.drawHeadline();
+  assert.match(document.getElementById("headline")!.textContent, /1 pending decision(?!s)/, "only the action issue's decision is counted, not the stale issue's three");
+});
+
+test("dash complete inline script parses", () => {
+  const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
+  assert.ok(script);
+  assert.doesNotThrow(() => new Script(script));
+});
+
+test("dash camp resolves working, idle, off and exhausted quota states and stable palette slots", () => {
+  const mk = (agent: string, state: "enabled" | "disabled" | "blocked", account?: string, until?: number) => ({
+    name: account ?? agent, agent, ...(account ? { account } : {}), state, ...(until === undefined ? {} : { until }), command: "orq agent off " + agent,
+  });
+  const roster = [mk("jade", "enabled"), mk("birch", "enabled"), mk("ember", "enabled"), mk("flint", "blocked", undefined, 2_000_000_000),
+    mk("flint", "blocked", "second", 2_100_000_000), mk("reed", "disabled"), mk("reed", "enabled", "spare"), mk("moss", "enabled", "one"), mk("moss", "enabled", "two")];
+  roster.push(mk("stone", "disabled"), mk("ash", "enabled"), mk("ash", "disabled", "closed"), mk("ash", "blocked", "paused", 2_000_000_100));
+  const snap = { roster, agents: [
+    { agent: "jade", state: "running" }, { agent: "jade", state: "running" }, { agent: "birch", state: "idle" }, { agent: "birch", state: "idle" },
+    { agent: "elsewhere", state: "running" }, { agent: "reed", state: "running" },
+  ], blocks: {}, quota: { lines: [{ name: "one", five: "100%", week: "10%" }, { name: "two", five: "20%", week: "101%" }] } } as unknown as Snapshot;
+  const result = campOrcs(snap);
+  assert.deepEqual(result.map(({ name, state, count, text }) => [name, state, count, text]), [
+    ["jade", "working", 2, "working ×2"], ["birch", "ready", 2, "idle ×2"], ["ember", "ready", 0, "ready"],
+    ["flint", "off", 0, result[3].text], ["reed", "working", 1, "working"], ["moss", "off", 0, "out of quota"],
+    ["stone", "off", 0, "off"], ["ash", "off", 0, "off"], ["elsewhere", "working", 1, "working"],
+  ]);
+  assert.match(result[3].text, /^off until /);
+  assert.equal(result[3].until, 2_100_000_000, "the root block extends through accounts blocked past it");
+  assert.equal(result[5].state, "off", "out of quota uses the tent state");
+  assert.deepEqual(campOrcs({ roster: [{ name: "agent", agent: "agent", state: "enabled", command: "" }, { name: "account", agent: "agent", account: "account", state: "enabled", command: "" }], agents: [], blocks: {}, quota: { lines: [{ name: "agent", five: "100%", week: "100%" }, { name: "account", five: "100%", week: "-", off: true }] } } as unknown as Snapshot)[0].text, "ready", "root quota is ignored when accounts exist and off quota lines are not readings");
+  assert.equal(campOrcs({ agents: [], roster: [], blocks: {}, quota: { lines: [] } } as unknown as Snapshot).length, 0);
+  const names = Array.from({ length: 12 }, (_, i) => "agent-" + i);
+  const slots = campColorSlots(names);
+  assert.equal(new Set(slots.values()).size, 12);
+  assert.deepEqual([...campColorSlots([...names].reverse())], [...slots]);
+  assert.equal(new Set(campColorSlots([...names, "agent-12", "agent-13"]).values()).size, 12);
+  for (const slot of slots.values()) assert.ok(![90, 120, 150].includes((165 + slot * 22) % 360));
+  assert.match(DASH_FONT, /^data:font\/woff2;base64,/);
+  assert.match(readFileSync(fileURLToPath(new URL("./commands/dash-font.js", import.meta.url)), "utf8"), /SIL OPEN FONT LICENSE Version 1\.1/);
+  for (const [name, rows] of Object.entries(CAMP_SPRITE_GRIDS)) assert.ok(rows.every((row) => row.length === rows[0].length), `${name} sprite rows share a width`);
+  for (const row of CAMP_SPRITE_GRIDS.tent) assert.equal(row, [...row].reverse().join(""), "the tent is symmetric");
+  assert.match(campSpriteSymbols(), /fill="#7fb63c"/);
+  assert.match(campSpriteSymbols(), /fill="#5b8f2c"/);
+  assert.match(campSceneSvg(), /width="100%" height="118"/);
+  assert.match(campSceneSvg(), /y="26" patternUnits/);
+  const fixedNow = new Date(2026, 11, 30, 12).getTime();
+  assert.equal(campRestoreText(new Date(2026, 11, 30, 19).getTime() / 1000, fixedNow).text, "19:00");
+  assert.equal(campRestoreText(new Date(2027, 0, 5, 19).getTime() / 1000, fixedNow).text, "Tue 19:00");
+  assert.equal(campRestoreText(new Date(2027, 0, 6, 19).getTime() / 1000, fixedNow).text, "6 Jan");
+  assert.match(campRestoreText(new Date(2026, 11, 30, 19).getTime() / 1000, fixedNow).title, /30 Dec 2026/);
+  assert.match(DASH_HTML, /@media\(prefers-reduced-motion:reduce\)\{\.orc-up,\.orc-down,\.fire-a,\.fire-b\{animation:none!important\}\}/);
+  assert.doesNotMatch(DASH_HTML, /#mascot\s*\{\s*display\s*:\s*none/);
+  assert.match(DASH_HTML, /matchMedia\('\(max-width:1023px\)'\)/);
+  assert.doesNotMatch(DASH_HTML, /@media\(max-width:1023px\).*camp/);
+});
+
+test("dash complete inline script executes end to end and draws an issue card", async () => {
+  // A name missing from the page only throws once a poll has data to draw, so run the whole script with one board
+  // and one issues payload.
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; customProperties: Record<string, string> = {};
+    style = new Proxy({ setProperty: (name: string, value: string) => { this.customProperties[name] = value; } }, {
+      set(target, key, value) {
+        if (String(key).startsWith("--")) throw new Error("custom properties require style.setProperty");
+        (target as Record<string, unknown>)[String(key)] = value;
+        return true;
+      },
+    });
+    className = ""; id = ""; title = ""; tabIndex = -1;
+    insertions = 0;
+    disabled = false; hidden = false; open = false; checked = false; value = ""; parentNode?: Node;
+    listeners = new Map<string, (...a: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get classList() {
+      const self = this;
+      return { add(name: string) {
+        const set = new Set(self.className.split(" ").filter(Boolean));
+        set.add(name);
+        self.className = [...set].join(" ");
+      }, toggle(name: string, force?: boolean) {
+        const set = new Set(self.className.split(" ").filter(Boolean)), has = set.has(name), want = force === undefined ? !has : force;
+        if (want) set.add(name); else set.delete(name);
+        self.className = [...set].join(" ");
+      } };
+    }
+    get cells() { return this.children; }
+    get textContent(): string { return this._text + this.children.map((c) => c.textContent).join(""); }
+    set textContent(v: string) { this.replaceChildren(); this._text = String(v); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      this.insertions++;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const c of this.children) c.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = undefined; }
+    after(node: Node) { this.parentNode?.append(node); }
+    addEventListener(name: string, fn: (...a: unknown[]) => unknown) { this.listeners.set(name, fn); }
+    setAttribute(name: string, value: string) { if (name === "class") this.className = value; if (name === "id") this.id = value; }
+    querySelectorAll(selector: string): Node[] {
+      const found: Node[] = [];
+      for (const child of this.children) { if (selector.startsWith(".") ? child.className.split(" ").includes(selector.slice(1)) : child.tag === selector) found.push(child); found.push(...child.querySelectorAll(selector)); }
+      return found;
+    }
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((c) => c.contains(node)); }
+    focus() { focused = this; }
+    showModal() { this.open = true; } close() { this.open = false; }
+  }
+  let focused: Node | undefined;
+  const findAll = (node: Node, pred: (n: Node) => boolean, out: Node[] = []): Node[] => { if (pred(node)) out.push(node); for (const c of node.children) findAll(c, pred, out); return out; };
+  const matches = (n: Node, token: string): boolean =>
+    token.startsWith("#") ? n.id === token.slice(1) : token.startsWith(".") ? n.className.split(" ").filter(Boolean).includes(token.slice(1)) : n.tag === token;
+  const root = new Node("root");
+  const section = (id: string, ...classes: string[]) => { const s = new Node("section"); s.id = id; for (const cls of classes) { const c = new Node("div"); c.className = cls; s.append(c); } root.append(s); return s; };
+  const byId = (id: string, tag = "div") => { const n = new Node(tag); n.id = id; root.append(n); return n; };
+  section("agents", "cards"); section("issues", "cards", "issues-more", "issue-groups"); section("inbox", "cards");
+  section("ended-agents", "cards"); section("ci", "cards"); section("queue", "cards");
+  const camp = byId("camp"); const campOrcsNode = new Node("ul"); campOrcsNode.id = "camp-orcs"; camp.append(campOrcsNode);
+  const horde = byId("horde"); const table = new Node("table"); const tbody = new Node("tbody"); table.append(tbody); horde.append(table);
+  const scoreSummary = byId("score-summary"); const scoreLine = new Node("p"); scoreLine.className = "score-line"; scoreSummary.append(scoreLine);
+  const scoreboardDialog = byId("scoreboard-dialog"); const scroll = new Node("div"); scroll.className = "scroll"; scoreboardDialog.append(scroll);
+  byId("headline", "p"); byId("updated", "span"); byId("offline", "span"); byId("mascot");
+  byId("horde-cli-toggle", "input"); byId("gc", "button"); byId("full-scoreboard", "button"); byId("scoreboard-close", "button");
+  byId("tail-panel"); byId("tail-title"); byId("tail-notice"); byId("tail-output"); byId("tail-close", "button"); byId("toast");
+  const body = new Node("body"); body.dataset.actions = "disabled";
+  const document = {
+    body,
+    documentElement: new Node("html"),
+    get activeElement() { return focused; },
+    createElement: (tag: string) => new Node(tag),
+    createElementNS: (_ns: string, tag: string) => new Node(tag),
+    getElementById: (id: string) => findAll(root, (n) => n.id === id)[0],
+    querySelector(sel: string) {
+      const tokens = sel.trim().split(/\s+/);
+      const first = findAll(root, (n) => matches(n, tokens[0]))[0];
+      if (tokens.length === 1 || !first) return first;
+      return findAll(first, (n) => n !== first && matches(n, tokens[1]))[0];
+    },
+    addEventListener() {},
+    contains: (node: Node | undefined) => root.contains(node),
+  };
+  const boardPayload = { at: new Date().toISOString(), agents: [], queue: { holders: [], waiters: [] }, ci: { entries: [] }, quota: { lines: [] }, scoreboard: [], roster: [], blocks: {} };
+  const issuesPayload = { issues: [{ id: "atlas-1", name: "atlas-1", workspace: "/repo/alpha", plan: { title: "Ship it", pendingDecisions: [] }, fronts: [{ worktree: "front-a", head: "abcdefabcd", unreviewed: false, ciState: "failed" }] }], retentionHours: 24 };
+  const fetchStub = async (url: string) => {
+    if (url.startsWith("/api/board")) return { ok: true, json: async () => boardPayload };
+    if (url.startsWith("/api/issues")) return { ok: true, json: async () => issuesPayload };
+    if (url.startsWith("/api/inbox")) return { ok: true, json: async () => ({ events: [], total: 0 }) };
+    if (url.startsWith("/api/stats")) return { ok: true, json: async () => [] };
+    return { ok: false };
+  };
+  const script = /<script>([\s\S]*?)<\/script>/.exec(DASH_HTML)?.[1];
+  assert.ok(script);
+  const runtime = {
+    document, fetch: fetchStub, location: { search: "", pathname: "/", hash: "" }, history: { replaceState() {} },
+    window: { matchMedia: () => ({ matches: false, addEventListener() {} }) },
+    confirm: () => true, Date, navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {},
+  };
+  runInNewContext(script + "\nglobalThis.__dashTestUpdate=update;", runtime);
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+  const cards = document.querySelector("#issues .cards")!;
+  assert.equal(cards.children.length, 1, "the real embedded issueTriage/compareAction ran without throwing and drew a card");
+  assert.match(cards.textContent, /atlas-1/);
+  assert.match(cards.textContent, /CI red/);
+  assert.match(document.getElementById("headline")!.textContent, /No agents running/);
+  const update = (runtime as typeof runtime & { __dashTestUpdate: (snapshot: unknown) => void }).__dashTestUpdate;
+  const start = Date.parse(boardPayload.at);
+  const liveAgent = { agent: "<img>", unit: "unit-1", state: "idle", workspace: "/repo/alpha", title: "Conductor", issue: "case", label: "impl", secs: 0 };
+  update({ ...boardPayload, agents: [liveAgent], at: new Date(start + 3_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  const orc = document.getElementById("camp-orcs")!.children[0];
+  assert.ok(orc);
+  assert.match(orc.customProperties["--orc-hue"], /^\d+$/);
+  const head = document.querySelector("#agents .cards")!.querySelectorAll("svg")[0];
+  assert.equal(head.className, "camp-orc-sprite");
+  assert.match(head.customProperties["--orc-hue"], /^\d+$/);
+  const campHost = document.getElementById("camp-orcs")!;
+  const insertions = campHost.insertions;
+  const firstFrame = orc.children[0];
+  update({ ...boardPayload, agents: [liveAgent], at: new Date(start + 6_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  assert.equal(document.getElementById("camp-orcs")!.children[0], orc, "unchanged orcs retain their node across refreshes");
+  assert.equal(campHost.insertions, insertions, "unchanged refreshes do not insert camp nodes");
+  assert.equal(orc.children[0], firstFrame, "unchanged refreshes preserve the sprite frame");
+  const twoRuns = ["run-1", "run-2"].map((unit) => ({ ...liveAgent, unit, state: "running" }));
+  update({ ...boardPayload, agents: twoRuns, at: new Date(start + 9_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  const workingFrame = orc.children[0];
+  assert.equal(orc.textContent, "<img>working ×2");
+  update({ ...boardPayload, agents: [...twoRuns, { ...liveAgent, unit: "run-3", state: "running" }], at: new Date(start + 12_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "enabled", command: "" }] });
+  assert.equal(orc.children[0], workingFrame, "working count text updates preserve the sprite nodes");
+  assert.equal(orc.textContent, "<img>working ×3");
+  update({ ...boardPayload, at: new Date(start + 15_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "disabled", command: "" }] });
+  assert.equal(document.getElementById("camp-orcs")!.children[0], orc, "a changed orc updates its existing node");
+  assert.equal(orc.textContent, "<img>off", "agent names remain text rather than markup");
+  update({ ...boardPayload, at: new Date(start + 18_000).toISOString(), roster: [{ name: "<img>", agent: "<img>", state: "blocked", until: 2_000_000_000, command: "" }] });
+  assert.match(orc.textContent, /^<img>off until /, "a blocked agent shows its restore time");
+  update({ ...boardPayload, at: new Date(start + 21_000).toISOString(), roster: [] });
+  assert.equal(document.getElementById("camp-orcs")!.children.length, 0, "removed agents leave the camp");
+});
+
+test("dash update ignores a board snapshot delivered after a newer snapshot", () => {
+  const start = DASH_HTML.indexOf("function update(s,forceHordeKey){");
+  const assignment = DASH_HTML.indexOf("  lastSnapshot=s;", start);
+  assert.ok(start >= 0 && assignment > start);
+  const guard = DASH_HTML.slice(start, assignment) + "  lastSnapshot=s; return s; }";
+  const latest = { at: "2026-12-30T10:00:02.000Z" };
+  const runtime = runInNewContext("let lastSnapshot=latest;\n" + guard + "\n({update,current:()=>lastSnapshot})", { latest, Date }) as { update: (value: { at: string }) => unknown; current: () => unknown };
+  const older = { at: "2026-12-30T10:00:01.000Z" };
+  runtime.update(older);
+  assert.equal(runtime.current(), latest);
+  const clockStep = { at: "2026-12-30T09:59:01.999Z" };
+  runtime.update(clockStep);
+  assert.equal(runtime.current(), clockStep);
+});
+
+test("dash horde rows model merged, agent, account, orphan, shared, off and blocked entries", () => {
+  const cfg = { agents: { maple: { enabled: false, quota: ["amber", "jade"], accounts: { amber: { enabled: false }, jade: {} } }, birch: {}, cedar: { quota: "cedar-login" }, elm: { quota: "amber" } } };
+  const raw = roster(cfg, { birch: { until: 300, reason: "maintenance" }, amber: { until: 500, reason: "quota" } });
+  const lines = [
+    { name: "maple/fast", five: "72%", week: "20%" }, { name: "amber", five: "30%", week: "40%" },
+    { name: "cedar-login", five: "?", week: "-", note: "login expired: renew" }, { name: "ghost/group", five: "90%", week: "81%" },
+  ];
+  const rows = hordeRows({ roster: raw, quota: { lines }, blocks: { birch: { until: 300, reason: "maintenance" }, amber: { until: 500, reason: "quota" } } });
+  const byKey = new Map(rows.map((row) => [row.key, row]));
+  assert.equal(byKey.get("m:birch")?.state, "blocked");
+  assert.deepEqual(byKey.get("m:cedar")?.line?.name, "cedar-login");
+  assert.equal(byKey.get("m:cedar")?.state, "on");
+  assert.equal(byKey.get("a:maple")?.line, undefined);
+  assert.deepEqual(byKey.get("a:maple")?.subs.map((line) => line.name), ["maple/fast"]);
+  assert.deepEqual(byKey.get("c:maple:amber")?.line?.name, "amber");
+  assert.equal(byKey.get("c:maple:amber")?.state, "off");
+  assert.deepEqual(byKey.get("c:maple:amber")?.blocks.map((block) => block.name), ["amber"]);
+  assert.deepEqual(byKey.get("c:maple:amber")?.sharedWith, ["elm"]);
+  assert.equal(byKey.get("c:maple:jade")?.state, "on");
+  assert.equal(byKey.get("c:maple:jade")?.parent, "off");
+  assert.equal(byKey.get("o:ghost/group")?.kind, "orphan");
+  assert.equal(byKey.get("o:ghost/group")?.line?.name, "ghost/group");
+  const groupOnly = hordeRows({ roster: roster({ agents: { x: {} } }, {}), quota: { lines: [{ name: "x/group", five: "1%", week: "2%" }] } })[0];
+  assert.equal(groupOnly.line, undefined);
+  assert.deepEqual(groupOnly.subs.map((line) => line.name), ["x/group"]);
+});
+
+test("dash horde step plans cover transitions for merged, agent and account rows", () => {
+  const merged = hordeRows({ roster: roster({ agents: { maple: { quota: "amber" } } }, {}), quota: { lines: [] } })[0];
+  const agent = hordeRows({ roster: roster({ agents: { maple: { quota: ["amber", "jade"] } } }, {}), quota: { lines: [] } })[0];
+  const account = hordeRows({ roster: roster({ agents: { maple: { quota: ["amber", "jade"] } } }, {}), quota: { lines: [] } })[1];
+  assert.deepEqual(hordeSteps(merged, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(merged, "on").map((step) => step.action), []);
+  assert.deepEqual(hordeSteps(merged, "day").map((step) => [step.action, step.args]), [["block", { name: "amber", days: 1 }]]);
+  assert.deepEqual(hordeSteps(merged, "quota").map((step) => [step.action, step.args]), [["block", { name: "amber", quota: true }]]);
+  const mergedOff = { ...merged, entries: merged.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }]]);
+  assert.deepEqual(hordeSteps(mergedOff, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(mergedOff, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(agent, "on"), []);
+  assert.deepEqual(hordeSteps(agent, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(agent, "day").map((step) => step.action), ["block"]);
+  assert.deepEqual(hordeSteps(agent, "quota").map((step) => [step.action, step.args]), [["block", { name: "maple", quota: true }]]);
+  const agentOff = { ...agent, entries: agent.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(agentOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple" }]]);
+  assert.deepEqual(hordeSteps(account, "on"), []);
+  assert.deepEqual(hordeSteps(account, "off").map((step) => [step.action, step.args]), [["agent.off", { agent: "maple", account: "amber" }]]);
+  assert.deepEqual(hordeSteps(account, "day").map((step) => [step.action, step.args]), [["block", { name: "amber", days: 1 }]]);
+  assert.deepEqual(hordeSteps(account, "quota").map((step) => step.action), ["block"]);
+  const accountOff = { ...account, entries: account.entries.map((entry) => ({ ...entry, off: true })), state: "off" as const };
+  assert.deepEqual(hordeSteps(accountOff, "on").map((step) => [step.action, step.args]), [["agent.on", { agent: "maple", account: "amber" }]]);
+  const both = { ...merged, entries: merged.entries.map((entry) => ({ ...entry, off: true })), blocks: [{ name: "amber", until: 400, reason: "old" }, { name: "maple", until: 500 }], state: "off" as const };
+  assert.deepEqual(hordeSteps(both, "off").map((step) => [step.action, step.args]), [
+    ["agent.off", { agent: "maple" }], ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
+  ]);
+  assert.deepEqual(hordeSteps(both, "quota").map((step) => [step.action, step.args]), [
+    ["block", { name: "amber", quota: true }], ["unblock", { name: "maple" }],
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+  ]);
+  assert.deepEqual(hordeSteps(both, "on").map((step) => [step.action, step.args]), [
+    ["agent.on", { agent: "maple" }], ["agent.on", { agent: "maple", account: "amber" }],
+    ["unblock", { name: "amber" }], ["unblock", { name: "maple" }],
+  ]);
+});
+
+test("dash horde undo restores only changed flags and blocks, and skips expired blocks", () => {
+  const base = hordeRows({ roster: roster({ agents: { maple: { quota: "amber" } } }, {}), quota: { lines: [] },
+    blocks: { maple: { until: 5000, reason: "saved" } } })[0];
+  const changed = { ...base, entries: base.entries.map((entry) => ({ ...entry, off: true })), blocks: [], state: "off" as const };
+  assert.deepEqual(hordeUndo(base, changed, 1000).map((step) => step.action), ["block", "agent.on", "agent.on"]);
+  const blockedNow = { ...base, blocks: [], state: "on" as const };
+  assert.deepEqual(hordeUndo(base, blockedNow, 1000).map((step) => [step.action, step.args]), [["block", { name: "maple", until: 5000, reason: "saved" }]]);
+  assert.equal(hordeSame(base, { ...changed, entries: base.entries, blocks: base.blocks }), true);
+  const expired = { ...base, blocks: [{ name: "maple", until: 999, reason: "old" }] };
+  assert.deepEqual(hordeUndo(expired, { ...expired, blocks: [] }, 1000), []);
+  assert.equal(hordeSame(base, changed), false);
+});
+
+test("dash block until validation rounds up and rejects invalid or out of range values", () => {
+  const now = Date.UTC(2026, 0, 1);
+  const rounded = new Date(Math.ceil((now / 1000 + 61) / 60) * 60_000), pad = (n: number) => String(n).padStart(2, "0");
+  assert.equal(dashUntilArg(now / 1000 + 61, now).value, `${rounded.getFullYear()}-${pad(rounded.getMonth() + 1)}-${pad(rounded.getDate())}T${pad(rounded.getHours())}:${pad(rounded.getMinutes())}`);
+  assert.match(dashUntilArg(Number.NaN, now).error ?? "", /finite epoch seconds/);
+  assert.match(dashUntilArg("later", now).error ?? "", /finite epoch seconds/);
+  assert.match(dashUntilArg(now / 1000 - 1, now).error ?? "", /future/);
+  assert.match(dashUntilArg(now / 1000 + 366 * 86400, now).error ?? "", /one year/);
+});
+
+test("dash horde page keeps controls keyed, reports transitions, undoes, and renders data as text", async () => {
+  class Node {
+    children: Node[] = []; dataset: Record<string, string> = {}; style: Record<string, string> = {};
+    attributes = new Map<string, string>();
+    className = ""; id = ""; title = ""; disabled = false; hidden = false; value = ""; parentNode?: Node;
+    onmouseenter: unknown = null; onmouseleave: unknown = null; onfocusin: unknown = null; onfocusout: unknown = null;
+    listeners = new Map<string, (...args: unknown[]) => unknown>(); _text = "";
+    constructor(readonly tag = "div") {}
+    get cells() { return this.children; } get options() { return this.children; }
+    get firstChild() { return this.children[0]; }
+    get textContent() { return this._text + this.children.map((child) => child.textContent).join(""); }
+    set textContent(value: string) { this.replaceChildren(); this._text = String(value); }
+    get selectedIndex() { return this.children.findIndex((child) => child.value === this.value); }
+    append(...items: Node[]) { for (const item of items) { item.remove(); item.parentNode = this; this.children.push(item); } }
+    insertBefore(node: Node, reference: Node | null) {
+      if (node === reference) return node;
+      node.remove();
+      const index = reference ? this.children.indexOf(reference) : this.children.length;
+      node.parentNode = this;
+      if (index < 0) this.children.push(node); else this.children.splice(index, 0, node);
+      return node;
+    }
+    replaceChildren(...items: Node[]) { for (const child of this.children) child.parentNode = undefined; this.children = []; this._text = ""; this.append(...items); }
+    remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((child) => child !== this); this.parentNode = undefined; }
+    addEventListener(name: string, listener: (...args: unknown[]) => unknown) { this.listeners.set(name, listener); }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); }
+    querySelector(selector: string): Node | undefined { return this.querySelectorAll(selector)[0]; }
+    querySelectorAll(selector: string): Node[] { const found: Node[] = []; for (const child of this.children) { if (selector.startsWith(".") && child.className.split(" ").includes(selector.slice(1))) found.push(child); found.push(...child.querySelectorAll(selector)); } return found; }
+    matches() { return false; }
+    contains(node: Node | undefined): boolean { return node === this || this.children.some((child) => child.contains(node)); }
+    focus() { focused = this; }
+    after(node: Node) { this.parentNode?.append(node); }
+  }
+  let focused: Node | undefined, snapshot: Record<string, unknown>, failAt = 0, ignoreAction = false, timerId = 0;
+  const copied: string[] = [], timers = new Map<number, () => void>();
+  const tbody = new Node("tbody"), toastNode = new Node("div"), actions: { action: string; args: Record<string, unknown> }[] = [];
+  const document = { body: { dataset: { actions: "enabled" } }, get activeElement() { return focused; }, createElement: (tag: string) => new Node(tag), createTextNode: (value: string) => { const n = new Node("text"); n.textContent = value; return n; },
+    querySelector: (selector: string) => selector === "#horde tbody" ? tbody : undefined, getElementById: () => toastNode };
+  const htmlEl = DASH_HTML.match(/^const el=.*$/m)?.[0]; assert.ok(htmlEl);
+  const toastStart = DASH_HTML.indexOf("function toast(text){"), toastEnd = DASH_HTML.indexOf("\nasync function action", toastStart);
+  const toastScript = DASH_HTML.slice(toastStart, toastEnd);
+  const hordeScript = DASH_HTML.slice(DASH_HTML.indexOf("function hordeRows(snapshot)"), DASH_HTML.indexOf("function renderCi(s)"));
+  const runtime = runInNewContext("let toastTimer=null;\n" + htmlEl + "\n" + toastScript + "\n" + hordeScript + "\nupdate=(current,key)=>renderHorde(current,key);\n({draw:renderHorde,change:(key,choice)=>hordeChange(key,choice,hordeNodes.get(key)),node:key=>hordeNodes.get(key),setShow:value=>showHordeCli=value})", {
+    document, actionToken: "token", showHordeCli: false, quotaLevel, quotaMetric, pctOf: (v: string) => Number.parseInt(v, 10),
+    window: { matchMedia: () => ({ matches: false }) },
+    qbar: () => new Node("meter"), flash: () => {}, setTimeout: (fn: () => void) => { const id = ++timerId; timers.set(id, fn); return id; }, clearTimeout: (id: number) => { timers.delete(id); },
+    fetch: async () => ({ ok: true, json: async () => snapshot }), update: () => {}, Date, navigator: { clipboard: { writeText: async (value: string) => { copied.push(value); } } },
+    action: async (action: string, args: Record<string, unknown>) => {
+      actions.push({ action, args }); if (failAt === actions.length) return { ok: false, output: "step failed" };
+      if (!ignoreAction) {
+        if (action === "block") snapshot = { ...snapshot, blocks: { ...(snapshot.blocks as object), [String(args.name)]: { until: args.until === undefined ? Math.floor(Date.now() / 1000) + 500 : Math.ceil(Number(args.until) / 60) * 60, reason: String(args.reason ?? "new") } } };
+        else if (action === "unblock") { const blocks = { ...(snapshot.blocks as Record<string, unknown>) }; delete blocks[String(args.name)]; snapshot = { ...snapshot, blocks }; }
+        else if (action === "agent.on" || action === "agent.off") snapshot = { ...snapshot, roster: (snapshot.roster as { agent: string; account?: string; state: string }[]).map((entry) => entry.agent === args.agent && (entry.account ?? undefined) === args.account ? { ...entry, state: action === "agent.on" ? "enabled" : "disabled" } : entry) };
+      }
+      return { ok: true, output: "workspace config overrides" };
+    },
+  }) as { draw: (s: unknown, force?: string) => void; change: (key: string, choice: string) => Promise<void>; node: (key: string) => { tr: Node; select: Node; commands: Map<string, Node> }; setShow: (value: boolean) => void };
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", note: "<b>login expired</b>" }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
+  const multiAccount = { ...snapshot, roster: [
+    { name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" },
+    { name: "amber", agent: "maple", account: "amber", state: "enabled", command: "orq agent off maple amber" },
+    { name: "jade", agent: "maple", account: "jade", state: "enabled", command: "orq agent off maple jade" },
+  ] };
+  runtime.draw(multiAccount);
+  assert.equal(runtime.node("c:maple:amber").select.attributes.get("aria-label"), "Control maple amber");
+  runtime.draw(snapshot);
+  const select = runtime.node("m:maple").select, options = [...select.children];
+  assert.match(tbody.children[0].cells[0].textContent, /maple/);
+  assert.match(tbody.children[0].cells[3].textContent, /<b>login expired<\/b>/);
+  assert.equal(tbody.children[0].cells[1].textContent.includes("login expired"), false);
+  const focusedRow = tbody.children[0];
+  focused = select;
+  snapshot = { ...snapshot, quota: { lines: [...(snapshot.quota as { lines: unknown[] }).lines, { name: "maple/fast", five: "5%", week: "6%" }] } };
+  runtime.draw(snapshot);
+  assert.equal(tbody.children[0], focusedRow, "adding a quota sub-line leaves the already ordered parent row attached");
+  assert.equal(focused, select);
+  snapshot = { ...snapshot, quota: { lines: (snapshot.quota as { lines: unknown[] }).lines.slice(0, 1) } };
+  runtime.draw(snapshot);
+  runtime.setShow(true);runtime.draw(snapshot);
+  assert.deepEqual([...runtime.node("m:maple").commands.values()].map((button)=>button.textContent),["orq agent off maple","orq agent on maple amber"]);
+  await runtime.node("m:maple").commands.get("maple:")?.listeners.get("click")?.();
+  assert.deepEqual(copied,["orq agent off maple"]);
+  focused = select; select.value = "day";
+  snapshot = { ...snapshot, roster: (snapshot.roster as { name: string; agent: string; account?: string; state: string; command: string }[]).map((entry) => ({ ...entry, state: "disabled" })) };
+  runtime.draw(snapshot);
+  assert.equal(runtime.node("m:maple").select, select);
+  assert.equal(select.value, "day"); assert.deepEqual(select.children, options);
+  focused = undefined;
+  select.listeners.get("blur")?.();
+  assert.equal(select.value, "off", "blur refreshes options from the latest row");
+  runtime.draw(snapshot, "m:maple"); assert.equal(select.value, "off");
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent off maple amber" }], quota: { lines: [{ name: "amber", five: "50%", week: "10%", reset5h: Math.floor(Date.now() / 1000) + 3600 }] }, blocks: { amber: { until: Math.floor(Date.now() / 1000) + 300, reason: "old" } } };
+  runtime.draw(snapshot);
+  await runtime.change("m:maple", "quota");
+  assert.deepEqual(actions.map((item) => item.action), ["block", "agent.on"]);
+  assert.match(toastNode.textContent, /Updated/);
+  const undoButton = toastNode.children.find((child) => child.tag === "button");
+  assert.ok(undoButton);
+  focused = undoButton;
+  await undoButton.listeners.get("click")?.();
+  assert.deepEqual(actions.map((item) => item.action), ["block", "agent.on", "block", "agent.off"]);
+  assert.equal(focused, select, "replacing the focused Undo button returns focus to its row select");
+  assert.match(toastNode.textContent, /Undo complete/);
+  assert.equal(timers.size, 1, "a plain toast replaces the Undo toast timer");
+  assert.equal(toastNode.onmouseenter, null, "a plain toast clears the prior toast handlers");
+  const beforeRefusal = actions.length;
+  snapshot = { ...snapshot, blocks: {} };
+  focused = select;
+  select.value = "blocked";
+  await undoButton.listeners.get("click")?.();
+  assert.equal(actions.length, beforeRefusal);
+  assert.match(toastNode.textContent, /changed meanwhile/i);
+  assert.equal(focused, select);
+  assert.equal(select.value, "off", "a refused Undo refreshes the focused select from the current row");
+
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "disabled", command: "orq agent on maple" }, { name: "amber", agent: "maple", account: "amber", state: "disabled", command: "orq agent on maple amber" }], quota: { lines: [] }, blocks: { maple: { until: Math.floor(Date.now() / 1000) + 300 }, amber: { until: Math.floor(Date.now() / 1000) + 300 } } };
+  runtime.draw(snapshot);failAt=actions.length+2;
+  await runtime.change("m:maple", "on");
+  assert.match(toastNode.textContent, /step failed.*real state: off/i);
+  failAt=0;ignoreAction=true;
+  snapshot={roster:[{name:"maple",agent:"maple",state:"enabled",command:"off"}],quota:{lines:[]},blocks:{}};
+  runtime.draw(snapshot);
+  await runtime.change("m:maple", "off");
+  assert.match(toastNode.textContent, /did not take effect.*workspace config overrides/i);
+  snapshot = { roster: [{ name: "maple", agent: "maple", state: "enabled", command: "orq agent off maple" }], quota: { lines: [{ name: "stray/group", five: "5%", week: "6%" }] }, blocks: {} };
+  runtime.draw(snapshot);
+  assert.equal(runtime.node("o:stray/group").tr.cells[3].textContent, "no agent uses it");
+  assert.equal(runtime.node("o:stray/group").tr.cells[3].className, "muted");
 });
 
 test("dash: only live agents get cards, recent ended ones are listed, old ones dropped", () => {
@@ -1828,7 +2609,7 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   // re-archive (mtimes survived the round trip, so it is idle again), then restore with a plain tar instead.
   assert.equal(run("gc", "-w", ws, "--yes").status, 0);
   assert.equal(existsSync(arch), false);
-  const plain = spawnSync("tar", ["-xzf", join(orq, ".archive", "ARCH-1.tar.gz"), "-C", orq], { encoding: "utf8" });
+  const plain = spawnSync("tar", ["-xzf", ".orquestra/.archive/ARCH-1.tar.gz", "-C", ".orquestra"], { cwd: ws, encoding: "utf8" });
   assert.equal(plain.status, 0, plain.stderr);
   assert.deepEqual(readdirSync(arch).sort(), archFiles);
 
@@ -1836,6 +2617,29 @@ test("gc: archives idle issue folders, keeps claimed/worktree-backed/live/recent
   rmSync(arch, { recursive: true, force: true }); // undo the plain-tar restore to exercise the archived path again
   const noRounds = run("rounds", "ARCH-1", "-w", ws);
   assert.equal(noRounds.status, 1); assert.match(noRounds.stderr, /--restore ARCH-1/);
+});
+
+test("gc: archives and restores in a path with spaces, with each tar of the machine first on PATH (#416)", () => {
+  const { root, env, run } = sandbox(), ws = join(root, "my ws"), orq = join(ws, ".orquestra"), dir = join(orq, "ARCH-1");
+  const old = new Date(Date.now() - 100 * 86400_000), file = join(dir, "impl notes.md");
+  // Windows ships bsdtar; Git for Windows brings GNU tar, on PATH only in Git Bash. "" leaves PATH as it is.
+  const gitRoot = resolve(spawnSync("git", ["--exec-path"], { encoding: "utf8" }).stdout.trim(), "..", "..", "..");
+  const tars = process.platform !== "win32" ? [""]
+    : ["", join(process.env.SystemRoot ?? "C:\\Windows", "System32"), join(gitRoot, "usr", "bin")].filter((d) => !d || existsSync(join(d, "tar.exe")));
+  const path = process.env.PATH ?? "";
+  for (const first of tars) {
+    Object.assign(env, { PATH: first ? `${first}${delimiter}${path}` : path });
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(file, "done\n"); utimesSync(file, old, old);
+    const applied = run("gc", "-w", ws, "--yes");
+    assert.equal(applied.status, 0, `${first}: ${applied.stdout}${applied.stderr}`);
+    assert.equal(existsSync(dir), false, first);
+    assert.equal(existsSync(join(orq, ".archive", "ARCH-1.tar.gz")), true, first);
+    const restored = run("gc", "-w", ws, "--restore", "ARCH-1");
+    assert.equal(restored.status, 0, `${first}: ${restored.stderr}`);
+    assert.equal(readFileSync(file, "utf8"), "done\n", first);
+    assert.deepEqual(readdirSync(join(orq, ".archive")), [], first);
+  }
 });
 
 test("stats: an archived second-reviewer pair outside the days window stays excluded, matching the live result (#58)", async () => {
@@ -4217,16 +5021,68 @@ test("process: a command that cannot start (E2BIG thrown, ENOENT emitted) resolv
   assert.deepEqual(errs, process.platform === "linux" ? ["E2BIG", "ENOENT"] : process.platform === "win32" ? [] : ["ENOENT"]);
   assert.match(argvTooBig(["codex", huge], "linux")!, /128 KB/);
   assert.equal(argvTooBig(["codex", "x".repeat(100 * 1024)], "linux"), undefined);
-  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
+  assert.match(argvTooBig(["codex", "x".repeat(40_000)], "win32", ".EXE")!, /\(Windows takes ~32 KB\)/);
   assert.match(argvTooBig(["codex", ...Array(12).fill("x".repeat(100 * 1024))], "darwin")!, /1 MB/);
   const e2big = Object.assign(new Error("spawn E2BIG"), { code: "E2BIG" });
   assert.match(spawnFailText({ agent: "codex", argv: ["codex"] }, e2big), /could not start \(E2BIG\)[\s\S]*attach less/);
-  // copilot is a .cmd shim on Windows (no --prompt-file or stdin-as-prompt option): its own cmd.exe caps at ~8191
-  // chars, well under the ~32 KB a native .exe gets — `ext` makes this testable without a real Windows PATH.
+  // What goes through cmd.exe caps at ~8191 chars, well under the ~32 KB a native .exe gets — `ext` makes this
+  // testable without a real Windows PATH.
   assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".CMD")!, /8191/);
   assert.equal(argvTooBig(["copilot", "x".repeat(4000)], "win32", ".CMD"), undefined);
   assert.equal(argvTooBig(["copilot", "x".repeat(9000)], "win32", ".EXE"), undefined); // a native .exe: the ~32 KB limit applies
-  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /32 KB/);
+  assert.match(argvTooBig(["copilot", "x".repeat(40_000)], "win32", ".EXE")!, /\(Windows takes ~32 KB\)/);
+  assert.match(argvTooBig(["copilot", "x".repeat(9000)], "win32")!, /8191/); // not found: cmd.exe gets it
+  assert.match(argvTooBig(["C:\\bin\\copilot.cmd", "x".repeat(9000)], "win32")!, /8191/);
+  assert.equal(argvTooBig(["C:\\bin\\copilot.exe", "x".repeat(9000)], "win32"), undefined);
+});
+
+test("process: how Windows starts a command: natively for an .exe/.com on PATH, else through cmd.exe (#418)", async () => {
+  const { resolveCommand, viaCmdExe } = await import("./process.js");
+  for (const [cmd, ext, shell] of [
+    ["copilot", ".EXE", false], ["copilot", ".com", false], ["copilot", ".CMD", true], ["copilot", ".bat", true], ["copilot", ".JS", true],
+    ["copilot", undefined, true], ["copilot.exe", undefined, false], ["C:\\my bin\\copilot.EXE", undefined, false],
+    ["C:\\bin\\copilot.cmd", undefined, true], ["C:\\bin\\copilot", undefined, true],
+  ] as const) assert.equal(viaCmdExe(cmd, ext), shell, `${cmd} ${ext}`);
+
+  const root = mkdtempSync(join(tmpdir(), "orq-resolve-")), a = join(root, "a"), b = join(root, "b"), PATHEXT = ".EXE;.CMD";
+  try {
+    mkdirSync(join(a, "tool.EXE"), { recursive: true }); mkdirSync(b); // a folder is not a match
+    for (const f of [join(a, "tool.CMD"), join(b, "tool.EXE"), join(b, "tool.CMD"), join(b, "other.x")]) writeFileSync(f, "");
+    assert.equal(resolveCommand("tool", { Path: `${a};${b}`, PATHEXT }), join(a, "tool.CMD")); // the PATH order comes first
+    assert.equal(resolveCommand("tool", { PATH: `"${b}";${a}`, PATHEXT }), join(b, "tool.EXE")); // then the PATHEXT order
+    assert.equal(resolveCommand("tool", { Path: a, PATH: b, PATHEXT }), join(b, "tool.EXE")); // the spelling the child gets
+    assert.equal(resolveCommand("tool", { PATH: "b", PATHEXT }, root), join(b, "tool.EXE")); // relative to the child's folder
+    assert.equal(resolveCommand("other.x", { PATH: b, PATHEXT }), join(b, "other.x"));
+    assert.equal(resolveCommand("missing", { PATH: `${a};${b}`, PATHEXT }), undefined);
+    assert.equal(resolveCommand(join(b, "tool"), { PATH: b, PATHEXT }), undefined); // already a path
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("process: on Windows a bare name that is a native .exe gets its arguments intact, over cmd.exe's limit, and PWD (#418)", { skip: process.platform !== "win32" }, async () => {
+  const { runCapped } = await import("./process.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-native-")), out = join(root, "args.json");
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+  env.Path = [STUB_BIN, dirname(process.execPath)].join(delimiter); env.PWD = "C:\\stale";
+  const args = ["x".repeat(10_000), "two words", 'say "hi" \\', "%PATH%", "a & b", "a&b", "line 1\nline 2\r\nline 3", ""];
+  try {
+    const script = "require('fs').writeFileSync(process.argv[1], JSON.stringify([process.env.PWD, ...process.argv.slice(2)]))";
+    assert.equal(await runCapped("node", ["-e", script, out, ...args], { mode: "off", quote: true, stdio: "ignore", env, cwd: root }), 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [resolve(root), ...args]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("process: on Windows a .cmd shim on PATH starts through cmd.exe and gets its arguments and PWD (#418)", { skip: process.platform !== "win32" }, async () => {
+  const { runCapped } = await import("./process.js");
+  const root = mkdtempSync(join(tmpdir(), "orq-shim-")), out = join(root, "args.json");
+  writeFileSync(join(root, "echo.cjs"), "require('fs').writeFileSync(process.argv[2], JSON.stringify([process.env.PWD, ...process.argv.slice(3)]))");
+  writeFileSync(join(root, "orq-shim-418.cmd"), `@"${process.execPath}" "%~dp0echo.cjs" %*\r\n`);
+  const env: NodeJS.ProcessEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => k.toUpperCase() !== "PATH"));
+  env.Path = [root, process.env.PATH].join(delimiter); env.PWD = "C:\\stale";
+  const args = ["plain", "two words", "a & b", "(x|y)"];
+  try {
+    assert.equal(await runCapped("orq-shim-418", [out, ...args], { mode: "off", quote: true, stdio: "ignore", env, cwd: root }), 0);
+    assert.deepEqual(JSON.parse(readFileSync(out, "utf8")), [resolve(root), ...args]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {
@@ -5842,6 +6698,15 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.match(readFileSync(out, "utf8"), /^# sha \w+ \d{4}-\d\d-\d\d — tests already failing on origin\/main\na\.test\.js :: old\n$/);
   assert.match(readFileSync(`${out}.done`, "utf8"), /^status=ok sha=\w+ at=/);
   assert.match(base().stdout, /baseline already up to date/);
+  // In the background, started from outside the workspace.
+  rmSync(out);
+  r = spawnSync(process.execPath, [CLI, "baseline", "-w", ws, "-r", "api", "-b", "main"], { env, cwd: tmpdir(), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^\[orq baseline\] baseline api main → pid:\d+/);
+  const bw = run("wait", "--timeout", "60", out);
+  assert.equal(bw.status, 0, bw.stdout);
+  assert.match(bw.stdout, /baseline api main status=ok sha=\w+/);
+  assert.match(readFileSync(out, "utf8"), /\na\.test\.js :: old\n$/);
   assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
   assert.equal(run("verify", "-w", ws).status, 2);
 });
@@ -6724,11 +7589,11 @@ test("notify: never throws on an unreadable or cyclic handoff chain", async () =
   try {
     // A directory where a handoff file is expected simulates the exists-then-read race: readFileSync throws EISDIR.
     mkdirSync(handoffFile("bad"), { recursive: true });
-    assert.doesNotThrow(() => notify("bad", "msg"));
+    assert.doesNotThrow(() => notify("bad", "msg", () => {}));
     // a <-> b redirect each other: following it must stop instead of looping forever.
     writeFileSync(handoffFile("a"), "b");
     writeFileSync(handoffFile("b"), "a");
-    assert.doesNotThrow(() => notify("a", "msg"));
+    assert.doesNotThrow(() => notify("a", "msg", () => {}));
   } finally {
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
   }
@@ -6749,6 +7614,35 @@ test("notify: returns at once, logs the notice, and never starts anything slow i
     assert.equal(n.issue, "ABC-1");
   } finally {
     if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+  }
+});
+
+test("notify: the real delivery runs detached, logs its try, and is stopped by the suite (#423)", async () => {
+  const { notify } = await import("./testrun.js");
+  const { readLog } = await import("./notice.js");
+  const st = mkdtempSync(join(tmpdir(), "orq-n-"));
+  const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = st;
+  try {
+    let started: number[] = [];
+    await withRealDelivery(async () => {
+      notify("w1:p9", "msg");
+      const deadline = Date.now() + 30_000;
+      while (!readLog().some((e) => e.ev === "try") && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+      assert.deepEqual(readLog().map((e) => [e.ev, e.pane]), [["notice", "w1:p9"], ["try", "w1:p9"]]);
+      started = liveDeliveries();
+      assert.equal(started.length, 1, "it waits for its next try");
+    });
+    assert.deepEqual(started.filter(alive), []);
+    notify("w1:p9", "msg");
+    assert.deepEqual(liveDeliveries(), [], "outside withRealDelivery() nothing starts");
+
+    process.env.ORQ_TEST_DELIVERY = DELIVERY_PIDS;
+    try { notify("w1:p9", "msg"); } finally { process.env.ORQ_TEST_DELIVERY = "off"; }
+    await assert.rejects(assertNoDeliveryLeft, /left its `orq notice --send` running/);
+    assert.deepEqual(liveDeliveries(), [], "the check also stops what it found");
+  } finally {
+    if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    rmSync(st, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   }
 });
 
@@ -7640,21 +8534,12 @@ test("watchdog: no throwaway worktree outside git, review tools that ignore prom
 });
 
 test("agents: review notes steer copilot off the working tree and keep agy off the terminal on Windows", async () => {
-  const { reviewVendorNote, resolvedExt } = await import("./agents.js");
+  const { reviewVendorNote } = await import("./agents.js");
   assert.match(reviewVendorNote("copilot"), /## Review notes.*\n- You are reviewing the commits.*origin\/<base>\.\.\.HEAD/s);
   assert.match(reviewVendorNote("copilot", "win32"), /origin\/<base>\.\.\.HEAD/); // platform-independent
   assert.equal(reviewVendorNote("antigravity", "linux"), ""); // agy's terminal is only auto-denied on Windows
   assert.match(reviewVendorNote("antigravity", "win32"), /## Review notes.*\n- Don't use your terminal/s);
   assert.equal(reviewVendorNote("claude"), ""); // no note for vendors that don't need one
-  // resolvedExt resolves PATHEXT only on a real Windows platform: off it (this test's actual platform), it's always
-  // undefined, even with a matching shim on PATH — argvTooBig's own "win32" tests inject the extension instead.
-  if (process.platform !== "win32") {
-    const dir = mkdtempSync(join(tmpdir(), "orq-ext-"));
-    writeFileSync(join(dir, "copilot.cmd"), "");
-    const path = process.env.PATH;
-    process.env.PATH = dir;
-    try { assert.equal(resolvedExt("copilot"), undefined); } finally { process.env.PATH = path; rmSync(dir, { recursive: true, force: true }); }
-  }
 });
 
 test("gate and orq rounds count rounds the same way (all .rounds-* files and fix-<n>)", async () => {
@@ -8464,21 +9349,28 @@ test("board idle: the runner's own CPU baseline reports idle on the very first b
 });
 
 test("board idle: an agent that worked for a while and then went idle past the limit reads idle on the first board run, counted from the runner's baseline, not from launch", async () => {
-  const { treeCpuTicks } = await import("./cpu.js");
+  const { ACTIVE_TICKS, treeCpuTicks } = await import("./cpu.js");
   const { processTableAsync } = await import("./process.js");
   const { root, run } = sandbox(), ws = join(root, "ws"), st = join(root, "state", "orq", "agents"), now = Date.now();
   const pre = join(ws, ".orquestra", "A-1", "impl");
   mkdirSync(dirname(pre), { recursive: true }); mkdirSync(st, { recursive: true });
-  const ticks = treeCpuTicks(process.pid, await processTableAsync()) ?? 0; // this test process: real, well-above-zero CPU
-  // Launched 90 min ago, last did real work (the runner's baseline) 35 min ago: idle must be counted from the
-  // baseline (~35 min), not from launch (~90 min) and not 0 (no cpu.json yet, no earlier board).
-  writeFileSync(join(st, "worked-then-idle.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
-    at: new Date(now - 90 * 60_000).toISOString(), childPid: process.pid, cpuBase: { pid: process.pid, ticks, at: now - 35 * 60_000 } }));
-  const r = run("board", "--json", "-w", ws);
-  assert.equal(r.status, 0, r.stderr);
-  const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "worked-then-idle");
-  assert.equal(a.state, "idle");
-  assert.ok(a.idleSecs >= 35 * 60 && a.idleSecs < 89 * 60, `idleSecs=${a.idleSecs}`);
+  // Its own child, not this test process: the board run below is a descendant of the test, and its CPU would count as work.
+  const child = spawn(process.execPath, ["-e", "const cpu = () => { const u = process.cpuUsage(); return u.user + u.system; }; while (cpu() < 2_500_000); console.log('idle'); setInterval(() => {}, 60_000)"],
+    { stdio: ["ignore", "pipe", "ignore"] });
+  try {
+    await new Promise<void>((res, rej) => { child.stdout.once("data", () => res()); child.once("error", rej); child.once("exit", () => rej(new Error("child exited"))); });
+    const ticks = treeCpuTicks(child.pid!, await processTableAsync()) ?? 0;
+    assert.ok(ticks >= ACTIVE_TICKS, `ticks=${ticks}`); // real work before going idle
+    // Launched 90 min ago, last did real work (the runner's baseline) 35 min ago: idle must be counted from the
+    // baseline (~35 min), not from launch (~90 min) and not 0 (no cpu.json yet, no earlier board).
+    writeFileSync(join(st, "worked-then-idle.json"), JSON.stringify({ prefix: pre, pid: process.pid, status: "running",
+      at: new Date(now - 90 * 60_000).toISOString(), childPid: child.pid, cpuBase: { pid: child.pid, ticks, at: now - 35 * 60_000 } }));
+    const r = run("board", "--json", "-w", ws);
+    assert.equal(r.status, 0, r.stderr);
+    const a = JSON.parse(r.stdout).agents.find((x: { unit: string }) => x.unit === "worked-then-idle");
+    assert.equal(a.state, "idle");
+    assert.ok(a.idleSecs >= 35 * 60 && a.idleSecs < 89 * 60, `idleSecs=${a.idleSecs}`);
+  } finally { child.kill("SIGKILL"); }
 });
 
 test("board idle: the later baseline wins — a fresher cpu.json entry is kept, a fresher runner baseline replaces a stale one", async () => {
@@ -9196,7 +10088,7 @@ test("stats: a front is under-classified by an escalated fix round or by reachin
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-10");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // A fix round after a rejected review that bumped effort (src/commands/agent.ts marks it "escalated"):
@@ -9233,7 +10125,7 @@ test("stats: groups under-classification by level and by classifier, and counts 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-11");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
 
   // Classifier suggested "simple" and the pick kept it; a fix round escalated effort, so it's under-classified.
@@ -9264,7 +10156,7 @@ test("stats: an old job.json without classifier fields is grouped as manual and 
   const { root } = sandbox();
   const dir = join(root, ".orquestra", "ABC-12");
   mkdirSync(dir, { recursive: true });
-  const T = Date.parse("2026-12-01T10:00:00Z"), h = 3600_000, iso = (t: number) => new Date(t).toISOString();
+  const h = 3600_000, T = Math.floor(Date.now() / h) * h - 24 * h, iso = (t: number) => new Date(t).toISOString();
   const at = (n: string, t: number, body = "x") => { writeFileSync(join(dir, n), body); utimesSync(join(dir, n), t / 1000, t / 1000); };
   at("impl-old.id", T, "SO"); at("impl-old.md", T);
   at("impl-old.job.json", T, JSON.stringify({ agent: "claude", argv: ["claude"] })); // pre-#272 job file
@@ -10043,8 +10935,6 @@ test("enabled: roster states and commands, TOML edit refuses what would not pars
   const cfg = { agents: { b: { enabled: false }, a: { quota: ["p", "q"], accounts: { q: { enabled: false } } } } };
   assert.deepEqual(roster(cfg, { p: { until: 100, reason: "quota" }, b: { until: 100 } }).map((e) => [e.name, e.state, e.command]), [
     ["a", "enabled", "orq agent off a"], ["p", "blocked", "orq block -r p"], ["q", "disabled", "orq agent on a q"], ["b", "disabled", "orq agent on b"]]);
-  assert.equal(rosterStatus({ state: "blocked", until: 5, reason: "quota" }, (t) => `T${t}`), "blocked until T5 · quota");
-  assert.equal(rosterStatus({ state: "disabled" }, String), "off");
   assert.equal(setEnabledToml("[agents.a]\nrun = \"x\"\n", "agents.a", false), "[agents.a]\nrun = \"x\"\nenabled = false\n");
   assert.throws(() => setEnabledToml("agents = { a = { run = \"x\" } }\n", "agents.a", false), /by hand/);
 });
@@ -10072,7 +10962,7 @@ test("deps-check: records a lockfile hash at link time and flags a worktree whos
   mkdirSync(wt, { recursive: true });
   writeFileSync(join(main, "package-lock.json"), '{"v":1}');
   recordDepsLock(main);
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   // the worktree's own lockfile still matches what was just installed: no mismatch.
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   assert.equal(depsMismatch(wt), undefined);
@@ -10091,7 +10981,7 @@ test("deps-check: a marker that parses to non-object JSON (null, a number, an ar
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   writeFileSync(join(wt, "package-lock.json"), '{"v":1}');
   for (const malformed of ["null", "42", "[1,2,3]", '"just a string"']) {
     writeFileSync(join(main, "node_modules", ".orq-deps-lock.json"), malformed);
@@ -10110,7 +11000,7 @@ test("deps-check: nothing to flag with no lockfile or a real (unlinked) node_mod
   mkdirSync(join(wt, "node_modules"), { recursive: true }); // a real install, not a link
   assert.equal(depsMismatch(wt), undefined, "unlinked node_modules");
   rmSync(join(wt, "node_modules"), { recursive: true, force: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   assert.equal(depsMismatch(wt), undefined, "worktree has no lockfile of its own");
   rmSync(root, { recursive: true, force: true });
 });
@@ -10121,7 +11011,7 @@ test("deps-check: without a marker, falls back to npm's own install metadata —
   const main = join(root, "main"), wt = join(root, "wt");
   mkdirSync(join(main, "node_modules"), { recursive: true });
   mkdirSync(wt, { recursive: true });
-  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "dir");
+  symlinkSync(join(main, "node_modules"), join(wt, "node_modules"), "junction");
   const lock = JSON.stringify({ packages: { "": {}, "node_modules/foo": { version: "1.0.0" } } });
   writeFileSync(join(main, "package-lock.json"), lock);
   writeFileSync(join(wt, "package-lock.json"), lock);
