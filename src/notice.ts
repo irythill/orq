@@ -274,9 +274,15 @@ export function notify(pane: string, line: string, start: (argv: string[]) => vo
   catch { append({ id, ev: "failed", pane, detail: "could not start the delivery process" }); }
 }
 
+/** `ORQ_TEST_DELIVERY` is for orq's own test suite only: "off" starts no delivery process; any other value is a file that
+ *  gets the pid of each one started, one per line, so the suite can stop exactly those. */
 function startDetached(argv: string[]): void {
-  spawn(process.execPath, [CLI, ...argv], { detached: true, stdio: "ignore" })
-    .on("error", () => append({ id: argv[2], ev: "failed", pane: argv[3], detail: "could not start the delivery process" })).unref();
+  const testMode = process.env.ORQ_TEST_DELIVERY;
+  if (testMode === "off") return;
+  const child = spawn(process.execPath, [CLI, ...argv], { detached: true, stdio: "ignore" })
+    .on("error", () => append({ id: argv[2], ev: "failed", pane: argv[3], detail: "could not start the delivery process" }));
+  child.unref();
+  if (testMode && child.pid) appendFileSync(testMode, `${child.pid}\n`);
 }
 
 /** The delivery process: `orq notice --send <id> <pane> <inboxId> <line>`. On a real success WITH a pane to type
