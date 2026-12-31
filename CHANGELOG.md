@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.42.0] — 2026-12-31
+
 ### Added
 - `orq agent stop <unit|prefix> [--json]` stops a running child agent, headless or `-T`, on every OS and terminal. The run
   ends normally with `reason=stopped`, so `orq wait` returns and no lock is left; uncommitted work stays in the worktree
