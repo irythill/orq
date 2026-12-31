@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.41.0] — 2026-12-31
+
 ### Fixed
 - `orq baseline` starts from any folder. Outside the workspace it used the repo's name as the launch folder and crashed
   with `spawn … ENOENT`. (#416)
@@ -14,8 +16,6 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 - On Windows, an agent installed as a native `.exe` (e.g. Copilot CLI from WinGet) now starts directly instead of through
   `cmd.exe`, so a prompt between ~8 KB and ~32 KB no longer fails with "The command line is too long." The size check
   follows the same resolution as the launch: ~8191 characters for whatever goes through `cmd.exe`, ~32 KB otherwise. (#418)
-
-## [0.41.0] — 2026-12-30
 
 ### Changed
 - `orq dash` gets a themed camp header: working, idle and ready agents have colored orcs, while off and out-of-quota agents shelter under tents; narrow and crowded camps use a compact grid. (#399)
