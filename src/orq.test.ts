@@ -6586,6 +6586,15 @@ fs.writeFileSync(out, JSON.stringify({ numTotalTests: total, testResults }));\n`
   assert.match(readFileSync(out, "utf8"), /^# sha \w+ \d{4}-\d\d-\d\d — tests already failing on origin\/main\na\.test\.js :: old\n$/);
   assert.match(readFileSync(`${out}.done`, "utf8"), /^status=ok sha=\w+ at=/);
   assert.match(base().stdout, /baseline already up to date/);
+  // In the background, started from outside the workspace.
+  rmSync(out);
+  r = spawnSync(process.execPath, [CLI, "baseline", "-w", ws, "-r", "api", "-b", "main"], { env, cwd: tmpdir(), encoding: "utf8" });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /^\[orq baseline\] baseline api main → pid:\d+/);
+  const bw = run("wait", "--timeout", "60", out);
+  assert.equal(bw.status, 0, bw.stdout);
+  assert.match(bw.stdout, /baseline api main status=ok sha=\w+/);
+  assert.match(readFileSync(out, "utf8"), /\na\.test\.js :: old\n$/);
   assert.deepEqual(readdirSync(join(ws, ".worktrees")), []);
   assert.equal(run("verify", "-w", ws).status, 2);
 });

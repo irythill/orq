@@ -369,7 +369,8 @@ export interface TestJob {
 
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
-/** Write <out>.job.json and start `orq <cmd> --run <job>` on the host (herdr tab, tmux window or background). */
+/** Write <out>.job.json and start `orq <cmd> --run <job>` on the host (herdr tab, tmux window or background), in the
+ *  worktree (verify) or the main clone (baseline). `j.repo` is a name, so its folder is resolved under the workspace. */
 export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep" | "owner" | "token">, group: string): string {
   const mach = (cfg.machine ?? {}) as Obj;
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
@@ -377,7 +378,7 @@ export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeA
     keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0,
     owner: conductorIdentity().me, token: randomUUID(), progress: progressPolicy(cfg) };
   writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
-  return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : j.repo, keep: job.keep,
+  return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : join(j.ws, j.repo), keep: job.keep,
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
 }
 
