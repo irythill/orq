@@ -209,6 +209,56 @@ export function duplicateHolder(ws: string, env: NodeJS.ProcessEnv = process.env
   return aliveProof && evaluate(reg, undefined).liveness === "alive" ? reg : undefined;
 }
 
+/** Exit code of `orq agent`, `orq verify` and `orq baseline` when the issue belongs to another conductor. */
+export const NOT_OWNER = 5;
+
+/** The issue whose folder (`<ws>/.orquestra/<ID>/`) holds `prefix`, and its owner file. */
+function issueOfPrefix(prefix: string): { id: string; owner: string } | undefined {
+  const m = /^(.*?\/\.orquestra)\/([^/]+)\/./i.exec(resolve(prefix).replace(/\\/g, "/"));
+  return m ? { id: m[2], owner: join(m[1], m[2], "owner") } : undefined;
+}
+
+/** Whether `me` ("" = no identity) may dispatch on `prefix`: `refused` when the issue's owner file names anyone else,
+ *  alive or not and whatever `orq handoff` redirects say; `warning` when nobody can tell who is asking. An owner file
+ *  that can't be read throws: it must not pass for a free issue. */
+function ownership(prefix: string, me: string): { refused?: string; warning?: string } {
+  const issue = issueOfPrefix(prefix);
+  if (!issue) return {};
+  let cur = "";
+  try { cur = readFileSync(issue.owner, "utf8").trim(); } catch (e) {
+    if (!["ENOENT", "ENOTDIR"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+  }
+  const owner = field(cur, "pane"), name = nameOf(cur);
+  if (!cur || (me && owner === me)) return {};
+  const who = `${owner || "an unreadable owner record"}${name && name !== owner ? ` ("${name}")` : ""}`;
+  return me
+    ? { refused: `${issue.id} is owned by another conductor: ${who}; this session is ${me}. Nothing started. Stop and tell the user, or take it over first with \`orq claim ${issue.id}\` (-f only with their OK).` }
+    : { warning: `warning: ${issue.id} is owned by ${who}, and this session has no conductor identity: starting anyway` };
+}
+
+/** An early, unlocked look at the same rule, for a caller with work to do before `dispatchAsOwner` decides: the
+ *  refusal message, or undefined. An owner file that can't be read right now is left to the locked check. */
+export function dispatchRefusal(prefix: string, me: string): string | undefined {
+  try { return ownership(prefix, me).refused; } catch { return undefined; }
+}
+
+/** The fence of every dispatch on an issue: checks that `me` owns it and runs `commit`, which writes the record that
+ *  makes the run exist (`<prefix>.job.json`), under the same `claims` lock as a takeover. So a takeover comes fully
+ *  before (false: refused, message printed, `commit` not called) or after it (already dispatched). `commit` is
+ *  synchronous and must only touch files: no git, network, herdr or other lock while `claims` is held. */
+export async function dispatchAsOwner(prefix: string, me: string, commit: () => void): Promise<boolean> {
+  const issue = issueOfPrefix(prefix);
+  if (!issue) { commit(); return true; }
+  try {
+    await acquire("claims", process.pid, `dispatch ${issue.id}`, 1, undefined, 100);
+    const { refused, warning } = ownership(prefix, me);
+    if (refused) { console.error(refused); return false; }
+    if (warning) console.error(warning);
+    commit();
+    return true;
+  } finally { release("claims", process.pid); }
+}
+
 /** Manages issue ownership and serializes changes with the claims lock. */
 export async function claim(argv: string[]): Promise<number> {
   let ws = process.cwd(), mode = "claim", id: string | undefined, from: string | undefined, anyOwner = false;

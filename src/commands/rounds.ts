@@ -15,6 +15,7 @@ import { expand } from "../paths.js";
 import { collectRounds, roundFoldersForWorktree, type FrontState, mark, markInvalid, markSeverity, normalizeSeverity, readInvalid, readSeverity, type Metrics, parseFindings, type Reason } from "../rounds.js";
 import { findArchivedIssue } from "../stats.js";
 import { alive } from "../lock.js";
+import { NOT_OWNER } from "./claim.js";
 import { wait } from "./wait.js";
 
 export const USAGE = `orq rounds <ID|worktree-path> [-w <workspace>] [--json]   rounds vs max_rounds, time per round, repeated findings, alert level
@@ -186,6 +187,7 @@ async function diagnoseIssue(ws: string, id: string, x: Metrics): Promise<number
       writeFileSync(`${run}.md`, readFileSync(`${prefix}.md`));
       const a = orq("agent", ...picked, "-r", "-t", `${id} watchdog`, "-d", scratch, "-g", "watchdog", "-o", run, "--", `${run}.md`);
       process.stderr.write(a.stderr); process.stdout.write(a.stdout);
+      if (a.status === NOT_OWNER) return NOT_OWNER; // another agent would be refused too
       const rc = a.status !== 0 ? a.status ?? 1 : await finish(await wait(["--timeout", String(WATCHDOG_TIMEOUT), run]), run, out, agent, attempt === 1 || !agent);
       if (rc === 0 || rc === 124 || !agent) return rc;
       if (attempt === 0) console.error(`watchdog ${agent} failed; retrying with another agent`);

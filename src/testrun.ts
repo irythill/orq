@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "./spawn.js";
-import { conductorIdentity } from "./commands/claim.js";
+import { conductorIdentity, dispatchAsOwner } from "./commands/claim.js";
 import { answerPath, formatDoneLine } from "./commands/wait.js";
 import { workerEnv } from "./conductor-id.js";
 import { type Obj } from "./config.js";
@@ -370,14 +370,22 @@ export interface TestJob {
 const CLI = fileURLToPath(new URL("./cli.js", import.meta.url));
 
 /** Write <out>.job.json and start `orq <cmd> --run <job>` on the host (herdr tab, tmux window or background), in the
- *  worktree (verify) or the main clone (baseline). `j.repo` is a name, so its folder is resolved under the workspace. */
-export function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep" | "owner" | "token">, group: string): string {
+ *  worktree (verify) or the main clone (baseline). `j.repo` is a name, so its folder is resolved under the workspace.
+ *  `stale`: an earlier run's files, removed once the dispatch is allowed; `onStart` runs right before the launch.
+ *  Undefined: the issue belongs to another conductor (said on stderr) and nothing was touched or started. */
+export async function launchJob(cfg: Obj, j: Omit<TestJob, "parent" | "host" | "closeAfter" | "keep" | "owner" | "token">, group: string,
+  stale: string[], onStart: () => void = () => {}): Promise<string | undefined> {
   const mach = (cfg.machine ?? {}) as Obj;
   const closeAfter = Number(process.env.HERDR_CLOSE_DELAY ?? mach.close_tab_after ?? 20);
   const job: TestJob = { ...j, parent: process.env.HERDR_PANE_ID ?? "", host: detectHost(cfg), closeAfter,
     keep: process.env.HERDR_KEEP_TAB === "1" || process.env.ORQ_KEEP_TAB === "1" || closeAfter <= 0,
     owner: conductorIdentity().me, token: randomUUID(), progress: progressPolicy(cfg) };
-  writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
+  const started = await dispatchAsOwner(j.out, job.owner ?? "", () => {
+    for (const f of stale) rmSync(f, { force: true });
+    writeAtomic(`${j.out}.job.json`, JSON.stringify(job, null, 1));
+  });
+  if (!started) return undefined;
+  onStart();
   return launch(job.host, { group, title: j.title, dir: j.cmd === "verify" ? j.wt : join(j.ws, j.repo), keep: job.keep,
     argv: [process.execPath, CLI, j.cmd, "--run", `${j.out}.job.json`], id: `${j.cmd}-${Math.floor(Date.now() / 1000)}-${process.pid}` });
 }
