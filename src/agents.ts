@@ -6,7 +6,7 @@
 //   resume   = "acme exec --resume {session} --prompt-file {prompt} {mode}"  # follow-up (-R)
 //   readonly = "--sandbox read-only"       # {mode} in read-only runs (-r); appended to `run` when it has no {mode}
 //   write    = "--sandbox workspace-write" # {mode} otherwise; false = the agent only runs read only
-//   stdin    = true                        # the prompt goes on stdin (else use {prompt} or {prompt_text})
+//   stdin    = true                        # the prompt goes on stdin (else use {prompt} or {prompt_text}); see promptOnStdin
 //   format   = "text"                      # text (answer = stdout) | claude | codex | opencode | antigravity
 //   session  = { from_log = "session: (\\S+)" }   # or "uuid": orq makes one and passes it as {session}
 //   answer   = "stdout"                    # stdout | file (the agent writes {out} itself)
@@ -73,9 +73,30 @@ export interface AgentDef {
   list_models?: string; // shell line listing the valid model ids (first word of each line): orq agent refuses a -m not in it
 }
 
+const PROMPT_PH = /\{prompt(_text|_hint)?\}/;
+
+/** Is `tpl` a built-in's own `run` or `resume` that reads the prompt from stdin? It always gets it there, whatever the
+ *  config's `stdin` says: that key is about the user's own templates. */
+const builtinOnStdin = (tpl: string | undefined): boolean =>
+  Object.values(BUILTIN_AGENTS).some((b) => b.stdin && (tpl === b.run || tpl === b.resume));
+
 /** Does the agent's command take the prompt (stdin, a file in its folder or a {prompt*} placeholder)? A review tool like revtool does not. */
 export const usesPrompt = (a: Pick<AgentDef, "run" | "stdin" | "prompt_in_dir">) =>
-  Boolean(a.stdin || a.prompt_in_dir || /\{prompt(_text|_hint)?\}/.test(a.run ?? ""));
+  Boolean(a.stdin || builtinOnStdin(a.run) || a.prompt_in_dir || PROMPT_PH.test(a.run ?? ""));
+
+/**
+ * Does a headless run of `name` with template `tpl` (its `run` or `resume`) get the prompt on stdin? The config merges
+ * over the built-in key by key, so a user's `run` can sit next to a built-in `resume` and an inherited `stdin = true`:
+ * the template in use decides, so the prompt arrives exactly once.
+ */
+export function promptOnStdin(cfg: Obj, name: string, tpl: string): boolean {
+  const builtin = BUILTIN_AGENTS[name], user = ((cfg.agents ?? {}) as Record<string, Obj>)[name] ?? {};
+  if (tpl.includes("{prompt_text}")) return false; // the whole text is already an argument
+  if (builtinOnStdin(tpl)) return true;
+  // Set by the user: kept, also next to {prompt} or {prompt_hint}, which only name a file.
+  if (user.stdin !== undefined) return Boolean(user.stdin);
+  return Boolean(builtin?.stdin) && !user.prompt_in_dir && !PROMPT_PH.test(tpl);
+}
 
 /** Can the agent review the delta from a commit (`-b <sha>`)? A tool that ignores the prompt diffs against origin/<base> itself, so by default it can't. */
 export const baseCommit = (def: Pick<AgentDef, "base_commit" | "run" | "stdin" | "prompt_in_dir">) => def.base_commit ?? usesPrompt(def);
@@ -141,7 +162,7 @@ const OPENCODE ="opencode run --standalone --format json [-m {model}]"; // v2: e
 const AGY = "agy --output-format stream-json --sandbox [--model {model}] [--effort {effort}]";
 const COPILOT = "-s -C {dir} --disable-builtin-mcps {copilot_mcp} --allow-tool 'shell(git diff:*)' " +
   "--allow-tool 'shell(git log:*)' --allow-tool 'shell(git show:*)' --deny-tool write [--model {model}] " +
-  "[--reasoning-effort {effort}] -p {prompt_text}";
+  "[--reasoning-effort {effort}]";
 
 function configObject(path: string | undefined, toml = false): Obj {
   if (!path) return {};
@@ -247,8 +268,9 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
     // Permissions and MCPs off via OPENCODE_CONFIG_CONTENT. Headless has nobody to approve, so write = --auto (only
     // ever in a worktree) and read only = throwaway worktree with the edit tool denied. Each run gets its own database
     // next to the prefix: runs sharing the default one fail mid-run with "database is locked".
-    run: `${OPENCODE} {mode} {prompt_text}`, resume: `${OPENCODE} -s {session} {mode} {prompt_text}`, readonly: "", write: "--auto",
-    format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}", OPENCODE_DB: "{prefix}.opencode.db" },
+    // With no message argument, `opencode run` takes stdin as the message (with one, it appends stdin to it).
+    run: `${OPENCODE} {mode}`, resume: `${OPENCODE} -s {session} {mode}`, readonly: "", write: "--auto",
+    stdin: true, format: "opencode", throwaway: true, env: { OPENCODE_CONFIG_CONTENT: "{opencode_config}", OPENCODE_DB: "{prefix}.opencode.db" },
     // The screen: no --auto ("ask" shows up for you); the model and orq's end-of-turn plugin go in the config.
     tui: "opencode --standalone --prompt {prompt_text} {dir}", tui_resume: "opencode --standalone -s {session} --prompt {prompt_text} {dir}",
     turn_hook: "opencode",
@@ -261,11 +283,11 @@ export const BUILTIN_AGENTS: Record<string, AgentDef> = {
     format: "antigravity", throwaway: true, prompt_in_dir: true, commit: false, list_models: "agy models",
   },
   copilot: {
-    // Second opinion, always read only: git reads allowed, anything else denied by -p without asking.
-    // -p takes the prompt as one argument, not a file or stdin (copilot --help: stdin is only --decision context):
-    // on Windows argvTooBig guards at the limit of how it starts (a copilot.cmd shim goes through cmd.exe, copilot.exe doesn't).
+    // Second opinion, always read only: git reads allowed, anything else denied without asking (headless).
+    // The prompt is piped, with no -p: next to -p, stdin is only extra context, and -p's text is one argument, which
+    // Windows caps at ~8 KB (a copilot.cmd shim, through cmd.exe) or ~32 KB (copilot.exe).
     run: `copilot --session-id={session} ${COPILOT}`, resume: `copilot --resume={session} ${COPILOT}`,
-    readonly: "", write: false, session: "uuid",
+    readonly: "", write: false, stdin: true, session: "uuid",
   },
 };
 export const ALIASES: Record<string, string> = { agy: "antigravity" };

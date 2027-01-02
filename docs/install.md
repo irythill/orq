@@ -7,7 +7,7 @@ each configured agent's documented skill folder (Claude: `~/.claude/skills/` and
 `claude-accounts`; Codex: `~/.agents/skills/`; OpenCode: `~/.config/opencode/skills/`; a junction on Windows; never
 over a folder of yours), asks about agents and plans, writes `~/.config/orq/config.toml` (`%APPDATA%\orq\config.toml`
 on Windows), and prepares the conductor workspace. It generates `.orquestra-conductor.md` with entry points for the
-issue playbook, status and setup. Installed native skills are referenced by name; missing skill instructions are
+issue playbook, triage, status and setup. Installed native skills are referenced by name; missing skill instructions are
 embedded in that file. Claude Code uses slash skills when installed. Other harnesses use their native skill names or
 follow the generated sections without slash commands. Codex and OpenCode also get a marked pointer block in
 `AGENTS.md`; user text outside that block stays intact. `~/.claude` is only written when Claude is among the
@@ -43,8 +43,8 @@ them (that needs a real, paid turn, which `--check` never starts). After `orq se
 
 | Harness | Steps | Expected | Result |
 |---|---|---|---|
-| Claude Code | Open the workspace folder in Claude Code (or `orq conductor`); ask "which entry points do you see for issue work, status and setup?" | It names `/issue`, `/orq-status`, `/orq-setup` (native skills installed) or the embedded sections in `.orquestra-conductor.md` (via `CLAUDE.md` → `ORQ.md`) | _record here_ |
-| Codex | Open the workspace folder with `codex` (or `orq conductor`); ask the same question | It names the native `issue`/`orq-status`/`orq-setup` skills or the embedded sections, found via `AGENTS.md` → `.orquestra-conductor.md` | _record here_ |
+| Claude Code | Open the workspace folder in Claude Code (or `orq conductor`); ask "which entry points do you see for issue work, triage, status and setup?" | It names `/issue`, `/orq-triage`, `/orq-status`, `/orq-setup` (native skills installed) or the embedded sections in `.orquestra-conductor.md` (via `CLAUDE.md` → `ORQ.md`) | _record here_ |
+| Codex | Open the workspace folder with `codex` (or `orq conductor`); ask the same question | It names the native `issue`/`orq-triage`/`orq-status`/`orq-setup` skills or the embedded sections, found via `AGENTS.md` → `.orquestra-conductor.md` | _record here_ |
 
 Record the result in this table (or your own notes) per harness version; re-check after a harness update changes how
 it discovers `AGENTS.md`/`CLAUDE.md`/skills.

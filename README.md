@@ -94,6 +94,7 @@ Every command and flag: [docs/commands.md](docs/commands.md).
 | Skill | What for |
 |---|---|
 | `/issue <ID>` | Full flow: issue → implementation → tests → review → tracker |
+| `/orq-triage <project>` | Read-only: classifies and orders a project's open issues into a plan, then waits for your OK |
 | `/orq-setup` | Guided setup: agents, accounts, repos, verification |
 | `/orq-status` | Summary in chat: queue, running agents, scoreboard and quota |
 

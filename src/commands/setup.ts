@@ -146,8 +146,8 @@ function skills(): void {
       continue;
     }
     console.log(agent === "claude"
-      ? `Skills for ${name} (/issue, /orq-status, /orq-setup)`
-      : `Skills for ${name} (issue, orq-status, orq-setup)`);
+      ? `Skills for ${name} (/issue, /orq-triage, /orq-status, /orq-setup)`
+      : `Skills for ${name} (issue, orq-triage, orq-status, orq-setup)`);
     for (const l of installSkills(roots)) console.log(l);
   }
 }

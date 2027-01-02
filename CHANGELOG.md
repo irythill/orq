@@ -5,6 +5,22 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.43.0] — 2027-01-02
+
+### Added
+- New `orq-triage` skill: "triage project X, direction Y" makes the conductor read the project's open issues once,
+  classify and order them, write `.orquestra/triage-<project>/plan.md` (shown by `orq board` and `orq dash`) and stop
+  for approval. Read-only: no dispatch and no tracker change. Run `orq setup --install` to link it. The tracker verb map
+  gains **list open issues**. (#446)
+
+### Fixed
+- Headless Copilot and OpenCode runs (new and `-R`) get their prompt through stdin, like Claude and Codex, so a prompt
+  over the Windows command-line limit (~8 KB through a `.cmd` shim, ~32 KB for a native `.exe`) no longer stops them from
+  starting. An `[agents.copilot]`/`[agents.opencode]` `run` or `resume` of your own that has `{prompt_text}`, `{prompt}` or
+  `{prompt_hint}` keeps working as before: the new stdin default doesn't apply to it (with your own `stdin = true`,
+  `{prompt}` and `{prompt_hint}` still go along with stdin). One with no prompt placeholder now gets the prompt on stdin;
+  `stdin = false` turns that off. (#415)
+
 ## [0.42.0] — 2026-12-31
 
 ### Added

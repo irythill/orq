@@ -175,6 +175,12 @@ DesignSync, SendToProject, RemoteTrigger, PushNotification, Cron, SendMessage); 
 (`--disable apps`) off. Antigravity children still load their MCP config (#238). Custom `agents.<name>.run`
 templates remain under the user's control.
 
+Headless Claude, Codex, Copilot and OpenCode children read the prompt from stdin, so its size doesn't matter. An
+`agents.<name>.run` or `resume` of your own over one of them inherits that, unless it takes the prompt itself:
+`{prompt_text}` (the whole text as one argument, never also piped), `{prompt}` or `{prompt_hint}`. Set `stdin = false`
+for a command that must not get the prompt at all. An argument is still limited by the OS (Windows: ~8 KB through a
+`.cmd` shim, ~32 KB for a native `.exe`), and so is the prompt of a screen (`-T`); `orq agent` refuses a longer one.
+
 The economy axis uses `[policy.token_weights]` to estimate the relative quota cost of each reported token type. Agent
 tables partially override the policy values; omitted keys keep the policy value.
 

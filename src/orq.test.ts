@@ -23,7 +23,7 @@ import { roster, setEnabledToml } from "./enabled.js";
 import { parsePlan } from "./plan.js";
 import { answerFile, assembleIssues } from "./issues.js";
 import { CLAIM_GRACE_MS, childEnv, childTerminalTitle, claimPrefix, releaseClaim, reviewStem, staleClaim } from "./commands/agent.js";
-import { BUILTIN_AGENTS, FORMATS, agentDisplayName, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, usesPrompt, useThrowaway } from "./agents.js";
+import { BUILTIN_AGENTS, FORMATS, agentDef, agentDisplayName, baseCommit, childMcpConfigs, childMcpOverrides, modeFor, parseResetIn, promptOnStdin, usesPrompt, useThrowaway } from "./agents.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "./claude-trust.js";
 import { terminalTitle } from "./terminal.js";
 import { buildPrompt, diagnosisGate, instruction, recommendation, recommendationWord, trim } from "./diagnose.js";
@@ -188,6 +188,23 @@ function sandbox() {
   for (const k of Object.keys(env)) if (k.startsWith("HERDR_")) delete (env as Record<string, string | undefined>)[k];
   const run = (...args: string[]) => spawnSync(process.execPath, [CLI, ...args], { env, cwd: root, encoding: "utf8" });
   return { root, env, run };
+}
+
+/** Deletes a sandbox once the detached agent runners started in it are gone. */
+async function removeSandbox(root: string): Promise<void> {
+  // Result files can appear before the detached runners release their working directories on Windows.
+  const agents = join(root, "state", "orq", "agents");
+  if (process.platform === "win32" && existsSync(agents)) {
+    let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
+      .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
+    const deadline = Date.now() + 15_000;
+    while (running.length && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      running = running.filter(alive);
+    }
+    assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
+  }
+  rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
 }
 
 test("progress: known stream activities are safe, partial logs are ignored, and screen clocks do not count", async () => {
@@ -2469,6 +2486,20 @@ ignored text
   assert.deepEqual(parsePlan("# Not a plan\n## Fronts\n"), { title: "", fronts: [], decisions: [] });
 });
 
+test("plan: the example in the orq-triage skill parses into its fronts and pending decisions", () => {
+  const skill = readFileSync(new URL("../skills/orq-triage/SKILL.md", import.meta.url), "utf8");
+  const example = /^```markdown\r?\n([\s\S]*?)^```/m.exec(skill)?.[1];
+  assert.ok(example, "SKILL.md has a markdown plan example");
+  assert.deepEqual(parsePlan(example), {
+    title: "Triage of example-project",
+    fronts: [
+      { name: "ABC-12", description: "Validate the import file (simple; unblocks ABC-15)", done: false },
+      { name: "ABC-15", description: "Show import errors (medium; after ABC-12, same area: not in parallel)", done: false },
+    ],
+    decisions: [{ text: "ABC-20: Which currencies must checkout accept? (user input: yes)", pending: true }],
+  });
+});
+
 test("board render: plan fronts and pending decisions appear only when present", async () => {
   const { render } = await import("./commands/board.js");
   const base = { at: new Date().toISOString(), mem: { used: 1, total: 2 }, workspaces: ["/w"], queue: { holders: [], waiters: [] },
@@ -3907,21 +3938,7 @@ test("classifier: parses short answers, honors explicit levels, and falls back o
 
 test("pick: classification preserves fallback arguments and records both levels without changing the impl budget", (t) => {
   const { root, env, run } = sandbox();
-  t.after(async () => {
-    // Result files can appear before the detached runners release their working directories on Windows.
-    const agents = join(env.XDG_STATE_HOME, "orq", "agents");
-    if (process.platform === "win32" && existsSync(agents)) {
-      let running = readdirSync(agents).filter((file) => file.endsWith(".json"))
-        .map((file) => Number(JSON.parse(readFileSync(join(agents, file), "utf8")).pid)).filter(alive);
-      const deadline = Date.now() + 15_000;
-      while (running.length && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        running = running.filter(alive);
-      }
-      assert.deepEqual(running, [], "detached agent runners still alive at cleanup");
-    }
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
-  });
+  t.after(() => removeSandbox(root));
   const testEnv = env as Record<string, string | undefined>;
   testEnv.ORQ_TERMINAL = "plain";
   testEnv.XDG_RUNTIME_DIR = root;
@@ -5289,6 +5306,145 @@ test("process: on Windows a .cmd shim on PATH starts through cmd.exe and gets it
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+/** Fake `copilot` and `opencode` in `dir`: each records its arguments and stdin in $ORQ_FAKE_OUT.args/.stdin and prints
+ *  $ORQ_FAKE_SAY. With $ORQ_FAKE_NOREAD the script ones exit without reading. "exe" is a native Windows program. */
+function promptSinks(dir: string, kind: "script" | "exe"): void {
+  mkdirSync(dir, { recursive: true });
+  if (kind === "exe") {
+    const src = join(dir, "sink.cs");
+    writeFileSync(src, `using System; using System.IO;
+class Sink { static void Main(string[] a) {
+  string o = Environment.GetEnvironmentVariable("ORQ_FAKE_OUT");
+  File.WriteAllLines(o + ".args", a);
+  using (var f = File.Create(o + ".stdin")) Console.OpenStandardInput().CopyTo(f);
+  Console.WriteLine(Environment.GetEnvironmentVariable("ORQ_FAKE_SAY"));
+} }\n`);
+    for (const name of ["copilot", "opencode"]) {
+      const c = spawnSync(CSC, ["/nologo", `/out:${join(dir, `${name}.exe`)}`, src], { encoding: "utf8" });
+      assert.equal(c.status, 0, c.stdout + c.stderr);
+    }
+    return;
+  }
+  const js = `const fs = require("fs"), o = process.env.ORQ_FAKE_OUT;
+fs.writeFileSync(o + ".args", process.argv.slice(2).join("\\n") + "\\n");
+const stdin = () => { try { return fs.readFileSync(0); } catch (e) { if (e.code === "EOF") return ""; throw e; } }; // Windows, empty
+if (!process.env.ORQ_FAKE_NOREAD) fs.writeFileSync(o + ".stdin", stdin());
+console.log(process.env.ORQ_FAKE_SAY);\n`;
+  for (const name of ["copilot", "opencode"]) {
+    if (process.platform === "win32") {
+      writeFileSync(join(dir, `${name}.cjs`), js);
+      writeFileSync(join(dir, `${name}.cmd`), `@"${process.execPath}" "%~dp0${name}.cjs" %*\r\n`);
+    } else writeFileSync(join(dir, name), `#!${process.execPath}\n${js}`, { mode: 0o755 });
+  }
+}
+/** The C# compiler every Windows has (.NET Framework). */
+const CSC = join(process.env.SystemRoot ?? "C:\\Windows", "Microsoft.NET", "Framework64", "v4.0.30319", "csc.exe");
+
+/** A sandbox with a git repo and the fake CLIs first on PATH; `go` runs one to its end and returns what it received. */
+function promptSandbox(kind: "script" | "exe", agents: Obj = {}) {
+  const { root, env, run } = sandbox(), e = env as Record<string, string | undefined>;
+  for (const k of ["TMUX", "AGENT"]) delete e[k];
+  const bin = join(root, "bin"), repo = join(root, "w");
+  promptSinks(bin, kind);
+  Object.assign(e, { ORQ_TERMINAL: "plain", PATH: [bin, process.env.PATH].join(delimiter),
+    ORQ_FAKE_SAY: JSON.stringify({ type: "text", sessionID: "ses_1", part: { text: "all done" } }) });
+  mkdirSync(join(env.XDG_CONFIG_HOME!, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME!, "orq", "config.json"), JSON.stringify({ agents: {
+    copilot: { mem_max: "off", ...(agents.copilot as Obj) }, opencode: { mem_max: "off", ...(agents.opencode as Obj) } } }));
+  mkdirSync(repo);
+  const git = (...a: string[]) => spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { encoding: "utf8" });
+  git("init", "-q");
+  writeFileSync(join(repo, "a.txt"), "a\n");
+  git("add", "-A");
+  assert.equal(git("commit", "-q", "-m", "init").status, 0);
+  const go = (name: string, agent: string, prompt: Buffer, ...extra: string[]) => {
+    const O = join(root, "out", name), P = join(root, "p.md");
+    e.ORQ_FAKE_OUT = join(root, name);
+    writeFileSync(P, prompt);
+    const r = run("agent", "-a", agent, "-t", name, "-d", repo, "-o", O, ...extra, "--", P);
+    assert.equal(r.status, 0, `${name}: ${r.stdout}${r.stderr}`);
+    const w = run("wait", "--timeout", "60", O);
+    assert.equal(w.status, 0, `${name}: ${w.stdout}${w.stderr}`);
+    const got = (ext: string) => existsSync(e.ORQ_FAKE_OUT + ext) ? readFileSync(e.ORQ_FAKE_OUT + ext) : undefined;
+    return { args: got(".args")!.toString("utf8"), stdin: got(".stdin"), job: JSON.parse(readFileSync(`${O}.job.json`, "utf8")) };
+  };
+  return { root, repo, env: e, git, go };
+}
+
+for (const kind of ["script", "exe"] as const)
+  test(`agent: a prompt over 32 KB reaches Copilot and OpenCode whole on stdin, run and resume (${kind === "exe" ? "native .exe" : "script or .cmd shim"}) (#415)`,
+    { skip: kind === "exe" && !(process.platform === "win32" && existsSync(CSC)) && "needs Windows and its C# compiler" }, (t) => {
+      const { root, repo, git, go } = promptSandbox(kind);
+      t.after(() => removeSandbox(root));
+      const long = Buffer.from(`${"revisão: ação, ñandú, 日本 %PATH% \"q\" & <x>\r\nsecond line\n".repeat(1500)}última linha`, "utf8");
+      assert.ok(long.length > 64 * 1024);
+      for (const [name, agent, ...extra] of [
+        ["cp-new", "copilot", "-r"], ["cp-again", "copilot", "-r", "-R", "sid-1"],
+        ["oc-read", "opencode", "-r"], ["oc-read-again", "opencode", "-r", "-R", "ses_1"],
+        ["oc-write", "opencode"], ["oc-write-again", "opencode", "-R", "ses_1"],
+      ]) {
+        const { args, stdin, job } = go(name, agent, long, ...extra);
+        assert.ok(stdin && stdin.equals(long), `${name}: got ${stdin?.length} of ${long.length} bytes`);
+        assert.doesNotMatch(args, /revisão|última/, name);
+        const words = args.split(/\r?\n/);
+        if (agent === "copilot") {
+          assert.ok(!words.includes("-p"), name);
+          assert.equal(words[words.indexOf("--deny-tool") + 1], "write", name);
+        } else {
+          const ro = extra.includes("-r");
+          assert.equal(JSON.parse(job.env.OPENCODE_CONFIG_CONTENT).permission.edit, ro ? "deny" : "allow", name);
+          assert.equal(words.includes("--auto"), !ro, name);
+        }
+        assert.equal(git("status", "--porcelain", "--ignored").stdout, "", name); // no prompt file left in the worktree
+      }
+      assert.deepEqual(readdirSync(repo).sort(), [".git", "a.txt"]);
+    });
+
+test("agent: a user's own Copilot template with {prompt_text} gets the prompt once and an empty stdin; not reading stdin is no crash (#415)", (t) => {
+  const { root, env, go } = promptSandbox("script", { copilot: { run: "copilot -s -p {prompt_text}" } });
+  t.after(() => removeSandbox(root));
+  const own = go("own", "copilot", Buffer.from("only-once"), "-r");
+  assert.match(own.args, /^-s\r?\n-p\r?\nonly-once\r?\n$/);
+  assert.equal(own.stdin?.length, 0);
+  const again = go("again", "copilot", Buffer.from("only-once"), "-r", "-R", "sid-1"); // the built-in resume
+  assert.doesNotMatch(again.args, /only-once/);
+  assert.equal(again.stdin?.toString(), "only-once");
+  env.ORQ_FAKE_NOREAD = "1";
+  assert.equal(go("noread", "opencode", Buffer.alloc(1 << 20, "x"), "-r").stdin, undefined);
+});
+
+test("agents: the template in use decides whether the prompt goes on stdin, so it arrives exactly once (#415)", () => {
+  for (const name of ["claude", "codex", "copilot", "opencode"])
+    for (const tpl of [BUILTIN_AGENTS[name].run, BUILTIN_AGENTS[name].resume!]) {
+      assert.equal(promptOnStdin({}, name, tpl), true, tpl);
+      assert.doesNotMatch(tpl, /\{prompt/);
+    }
+  assert.equal(promptOnStdin({}, "antigravity", BUILTIN_AGENTS.antigravity.run), false);
+  const on = (user: Obj, tpl: string, name = "copilot") => promptOnStdin({ agents: { [name]: user } }, name, tpl);
+  for (const ph of ["{prompt_text}", "{prompt}", "{prompt_hint}"]) assert.equal(on({}, `copilot -p ${ph}`), false, ph);
+  assert.equal(on({}, "copilot -s --my-flag"), true); // inherited
+  assert.equal(on({ prompt_in_dir: true }, "copilot -s"), false);
+  assert.equal(on({ stdin: false }, "copilot -s"), false);
+  assert.equal(on({ stdin: false }, BUILTIN_AGENTS.copilot.resume!), true); // it was for the user's own `run`
+  assert.equal(on({ stdin: true }, "copilot -p {prompt_text}"), false);
+  assert.equal(on({ stdin: true }, "acme --label {prompt}", "acme"), true); // explicit: kept
+  assert.equal(on({}, "acme", "acme"), false);
+});
+
+test("agents: stdin = false doesn't make a built-in template look like a tool that ignores the prompt (#415)", () => {
+  for (const name of ["claude", "codex", "copilot", "opencode"]) {
+    const cfg = { agents: { [name]: { vendor: "v2", roles: ["watchdog"], stdin: false } } }, def = agentDef(cfg, name);
+    assert.equal(promptOnStdin(cfg, name, def.run), true, name);
+    assert.equal(usesPrompt(def), true, name);
+    assert.equal(baseCommit(def), true, name);
+    const r = pickAgent({ cfg, role: "watchdog", level: "simple", implVendor: "v1", exclude: new Set(), stats: [], quota: {}, blocks: new Set(), recent: [] });
+    assert.deepEqual(r.cands.map((c) => c.agent), [name]);
+    const tool = agentDef({ agents: { [name]: { stdin: false, run: "tool --markdown" } } }, name); // the user's own command
+    assert.equal(usesPrompt(tool), false, name);
+    assert.equal(baseCommit(tool), false, name);
+  }
+});
+
 test("banner: only in a terminal, plain ASCII without color, roles beside the orc", async () => {
   const { banner, colorMode, infoLines, ORC } = await import("./banner.js");
   assert.equal(banner(["x"], "none", false), ""); // piped: nothing, ever
@@ -5321,7 +5477,9 @@ test("instructions: fallback entry points preserve user text, refresh owned bloc
   assert.match(claude, /## Issue playbook/);
   assert.match(claude, /## Status workflow/);
   assert.match(claude, /## Setup workflow/);
-  assert.doesNotMatch(claude, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.match(claude, /## Triage workflow/);
+  assert.doesNotMatch(claude, /when when/);
+  assert.doesNotMatch(claude, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
   // The template's own step 1 already says this; strategyText() (embedded further down) must not repeat it (#120).
   assert.equal((claude.match(/On start or resume, run `orq inbox`/g) ?? []).length, 1);
   assert.equal(existsSync(join(env.HOME!, ".claude")), false);
@@ -5356,7 +5514,8 @@ test("instructions: fallback entry points preserve user text, refresh owned bloc
   assert.match(generated, /## Issue playbook/);
   assert.match(generated, /## Status workflow/);
   assert.match(generated, /## Setup workflow/);
-  assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+  assert.match(generated, /## Triage workflow/);
+  assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
   assert.equal(existsSync(join(custom, "AGENTS.md")), false);
   assert.equal(run("instructions", "nope").status, 2);
 });
@@ -7425,7 +7584,7 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   const { root, env, run } = sandbox(), home = join(root, "home");
   writeFileSync(join(root, "accounts"), `work ${join(root, "claude-work")}\n`);
   (env as Record<string, string>).CLAUDE_ACCOUNTS_FILE = join(root, "accounts");
-  mkdirSync(join(home, ".claude", "skills", "orq-status"), { recursive: true }); // a real folder of the user's
+  for (const skill of ["orq-status", "orq-triage"]) mkdirSync(join(home, ".claude", "skills", skill), { recursive: true }); // real folders of the user's
   let r = run("setup", "--install");
   assert.equal(r.status, 0, r.stderr);
   assert.match(r.stdout, /Environment\n  node +v\d+/);
@@ -7433,6 +7592,8 @@ test("setup --install: skills linked into each Claude account, kept when they ar
   for (const d of [join(home, ".claude"), join(root, "claude-work")])
     assert.match(readFileSync(join(d, "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
   assert.match(r.stdout, /skip .*orq-status/);
+  assert.match(r.stdout, /skip .*orq-triage/);
+  assert.deepEqual(readdirSync(join(home, ".claude", "skills", "orq-triage")), []);
   r = run("setup", "--install");
   assert.match(r.stdout, /ok +\S+issue/);
   assert.doesNotMatch(r.stdout, /link /);
@@ -7490,7 +7651,7 @@ test("setup --install is harness-aware: Codex and OpenCode get their own documen
   assert.match(readFileSync(join(home, ".agents", "skills", "issue", "SKILL.md"), "utf8"), /^---\r?\nname: issue/);
 });
 
-test("workspace instruction fixtures expose issue, status and setup natively or as embedded workflows", () => {
+test("workspace instruction fixtures expose issue, triage, status and setup natively or as embedded workflows", () => {
   for (const agent of ["claude", "codex", "opencode", "custom"]) {
     const { root, env, run } = sandbox(), home = join(root, "home"), configDir = join(env.XDG_CONFIG_HOME!, "orq");
     mkdirSync(configDir, { recursive: true });
@@ -7506,20 +7667,21 @@ test("workspace instruction fixtures expose issue, status and setup natively or 
     const hasNative = agent !== "custom";
     assert.match(generated, /## Entry points/);
     if (hasNative) {
-      assert.doesNotMatch(generated, /## (?:Issue playbook|Status workflow|Setup workflow)/);
+      assert.doesNotMatch(generated, /## (?:Issue playbook|Triage workflow|Status workflow|Setup workflow)/);
       if (agent === "claude") {
-        for (const skill of ["issue <ID>", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
+        for (const skill of ["issue <ID>", "orq-triage", "orq-status", "orq-setup"]) assert.ok(generated.includes(`\`/${skill}\``));
       } else {
-        for (const skill of ["issue", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
-        assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+        for (const skill of ["issue", "orq-triage", "orq-status", "orq-setup"]) assert.ok(generated.includes(`native \`${skill}\` skill`));
+        assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
       }
       if (agent === "codex" || agent === "opencode") assert.match(readFileSync(join(ws, "AGENTS.md"), "utf8"), /\.orquestra-conductor\.md/);
       if (agent !== "claude") assert.equal(existsSync(join(home, ".claude")), false);
     } else {
       assert.match(generated, /^## Issue playbook\r?\n\r?\nYou are the \*\*orchestrator\*\*/m);
+      assert.match(generated, /^## Triage workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
       assert.match(generated, /^## Status workflow\r?\n\r?\n\*\*Read only\.\*\*/m);
       assert.match(generated, /^## Setup workflow\r?\n\r?\nYou are setting up orq/m);
-      assert.doesNotMatch(generated, /\/(?:issue|orq-status|orq-setup)\b/);
+      assert.doesNotMatch(generated, /\/(?:issue|orq-triage|orq-status|orq-setup)\b/);
       assert.doesNotMatch(generated, /issue playbook <ID>|status workflow 30|issue playbook DEMO-123|In Claude Code/);
       assert.match(generated, /show status for the last 30 days/);
       assert.match(generated, /take issue DEMO-123/);
@@ -7566,7 +7728,7 @@ test("setup --check: read-only diagnostics name the right files/state and remedi
     else assert.match(r.stdout, /custom has no documented native discovery file/);
     if (agent === "custom") assert.match(r.stdout, /custom: generic fallback — no documented skill folder/);
     else {
-      for (const skill of ["issue", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
+      for (const skill of ["issue", "orq-triage", "orq-status", "orq-setup"]) assert.match(r.stdout, new RegExp(`${agent}/${skill}: missing`));
       // a missing/stale native skill must come with a concrete remedy, not just the bare state.
       assert.match(r.stdout, new RegExp(`${agent}: missing or stale native skills — run \`orq setup --install\``));
     }
@@ -9240,7 +9402,7 @@ test("Codex conductor: run and resume grant orq and repo Git roots and network o
     }
     assert.equal(resume[1], "resume");
     const opencode = launch({}, { agent: "opencode", account: "", model: "", resume: "", help: false }, ws, "instructions.md").argv;
-    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
+    assert.deepEqual(opencode, ["opencode", "--prompt", 'Read "instructions.md" for your conductor instructions and follow the issue, triage, status and setup entry points there. Read ORQ.md for the workspace map; in an older workspace without ORQ.md, read CLAUDE.md.', ws]);
   } finally {
     if (previousState === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = previousState;
     if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = previousConfig;
