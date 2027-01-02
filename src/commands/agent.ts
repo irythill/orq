@@ -10,7 +10,7 @@ import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
 import { argvModel, baseCommit, commitMessage, isCommitBase, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, promptOnStdin, type Vars } from "../agents.js";
-import { workerEnv } from "../conductor-id.js";
+import { resolveConductor, workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
 import { freshScreenResume, ownedClaudePaths, seedClaudeTrust } from "../claude-trust.js";
@@ -30,7 +30,7 @@ import { closeOwnTab, detectHost, type Host, launch, screenOpen, shq, terminalTi
 import { ackPrefix, isLoud, issueOf } from "../notice.js";
 import { dropWorktree, notify } from "../testrun.js";
 import { depsMismatch, installLocalDeps } from "../deps-check.js";
-import { conductorIdentity, renewConductor } from "./claim.js";
+import { conductorIdentity, dispatchAsOwner, dispatchRefusal, NOT_OWNER, renewConductor } from "./claim.js";
 import { ackIssue, persistDone, persistProgress, supersedeProgress, supersedeTentativeDone, writeDone } from "../inbox.js";
 import { formatDoneLine } from "./wait.js";
 import { agentStop, isStop } from "./agent-stop.js";
@@ -90,8 +90,9 @@ function inheritedRetry(): { tried: string[]; left: number } | undefined {
 
 /** This run's owner (src/inbox.ts): the conductor launching it, except an automatic review retry (retryReview,
  *  below), a detached relaunch whose own conductorIdentity() would be meaningless — it keeps ORQ_REVIEW_RETRY_OWNER,
- *  the identity of the run it replaces. "" (no identity) leaves the run's events unaddressed (src/inbox.ts). */
-const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER ?? conductorIdentity().me;
+ *  the identity of the run it replaces. "" (no identity) leaves the run's events unaddressed (src/inbox.ts). It is also
+ *  the caller whose ownership of the issue is checked: a retry doesn't start once the issue changed hands. */
+const runOwner = (): string => process.env.ORQ_REVIEW_RETRY_OWNER ?? resolveConductor().id;
 
 /** Starting work on prefix `O` again: ack this conductor's already-consumed inbox events for its issue (never
  *  unconsumed ones — an unread failure from another front must stay). A no-op outside the issue flow. */
@@ -219,6 +220,12 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     return 2;
   }
   const repo = resolve(d), O = resolve(o);
+  // Another conductor's issue: refused before anything is touched. The check that counts is dispatchAsOwner's, below,
+  // together with the writes: every file of the prefix is prepared in `files` and only written there.
+  const me = runOwner(), notOurs = dispatchRefusal(O, me);
+  if (notOurs) { console.error(notOurs); return NOT_OWNER; }
+  const files = new Map<string, string>();
+  const textOf = (f: string) => files.get(f) ?? readFileSync(f, "utf8");
   // A live run on this prefix owns its files: a second agent on the same files (and its .done) is how a false DONE happens.
   // Only a -T -R follow-up typed into that run's own open screen may reuse it.
   // The check runs under an exclusive claim on the prefix, so two dispatches racing on it can't both pass.
@@ -346,14 +353,14 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     const range = isCommitBase(repo, base) ? `${base}..${head}` : `origin/${base}...${head}`;
     const r = spawnSync("git", ["-C", repo, "diff", range], { encoding: "utf8", maxBuffer: 1 << 30 });
     if (r.status !== 0) { console.error(`could not build the diff ${range}`); return 2; }
-    writeFileSync(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
+    files.set(`${O}.diff`, r.stdout); inc.push(`${O}.diff`);
   }
   const steps = stepIns(def, ro, git(repo, "rev-parse", "--git-dir") !== undefined, net);
   const note = stepInNote(steps) + (reviewRun && base ? reviewVendorNote(a) : "");
   if (inc.length || note) {
     let text = readFileSync(P, "utf8") + note;
-    for (const f of inc) text += `\n--- ${basename(f)} ---\n${readFileSync(f, "utf8")}\n--- end of ${basename(f)} ---\n`;
-    writeFileSync(`${O}.prompt.md`, text); P = `${O}.prompt.md`;
+    for (const f of inc) text += `\n--- ${basename(f)} ---\n${textOf(f)}\n--- end of ${basename(f)} ---\n`;
+    files.set(`${O}.prompt.md`, text); P = `${O}.prompt.md`;
   }
   if (tui && a === "claude" && acc && resume) {
     const requestedSession = resume as string;
@@ -365,42 +372,42 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       resume = "";
       const workspace = cfg._workspace as string | undefined;
       const context = workspace ? join(resolve(workspace), ".orquestra", basename(dirname(O))) : resolve(dirname(O));
-      writeFileSync(P, `${readFileSync(P, "utf8")}\n\nThe requested session ${old} belongs to Claude account ${source.name}, so this is a fresh session on account ${acc}. Continue the work from ${context}; inspect its current files and status first.\n`);
+      files.set(P, `${textOf(P)}\n\nThe requested session ${old} belongs to Claude account ${source.name}, so this is a fresh session on account ${acc}. Continue the work from ${context}; inspect its current files and status first.\n`);
       console.log(`[orq agent] session ${old} belongs to account ${source.name}; starting a fresh screen session on ${acc} from ${context}`);
     }
   }
   // -T -R with the screen still open: the follow-up is typed into it (its runner, and .pid, carry on). Open = the agent
   // is still running there, not just the pane: after it exits the pane may hold a shell, which must never get the text.
   if (typed) {
+    // Never removes the lock itself (it isn't the runner): waits a little for a Stop hook still writing .waiting/
+    // .done, then goes on regardless, releasing again before typing into the screen. Taken before the claims lock,
+    // which must never be held while waiting for another one.
+    const typedLocked = acquireTurnLock(O, 5_000);
+    let allowed = false;
+    try {
+      allowed = await dispatchAsOwner(O, me, () => {
+        if (finalDone(O)) rmSync(`${O}.stop`, { force: true }); // it was for the finished turn, not for this follow-up
+        for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
+        for (const [f, text] of files) writeFileSync(f, text);
+        if (reviewRun) recordReviewHead(O, reviewHead);
+        try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
+        // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
+        // to whoever is conducting now (not necessarily who launched the run this screen started from).
+        try {
+          const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
+          writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, owner: me, token: randomUUID() }, null, 1));
+        } catch { /* best effort: the next turn is then addressed to the previous owner/token */ }
+      });
+    } finally { if (typedLocked) releaseTurnLock(O); }
+    if (!allowed) return NOT_OWNER;
     ackPrefix(O); // a follow-up on the issue: its failure notices were seen
     ackInboxForPrefix(O);
-    // Never removes the lock itself (it isn't the runner): waits a little for a Stop hook still writing .waiting/
-    // .done, then goes on regardless, releasing again before typing into the screen.
-    const typedLocked = acquireTurnLock(O, 5_000);
-    if (finalDone(O)) rmSync(`${O}.stop`, { force: true }); // it was for the finished turn, not for this follow-up
-    for (const s of [".done", ".out.md", ".out.md.prev", ".resumes", ".waiting"]) rmSync(O + s, { force: true });
-    if (reviewRun) recordReviewHead(O, reviewHead);
-    try { utimesSync(`${O}.run.sh`, new Date(), new Date()); } catch { /* none */ } // stats: this round starts now
-    // This continuation ends with its own turn: a fresh owner/token so it gets its own inbox event, addressed
-    // to whoever is conducting now (not necessarily who launched the run this screen started from).
-    try {
-      const cur = JSON.parse(readFileSync(`${O}.job.json`, "utf8")) as Job;
-      writeAtomic(`${O}.job.json`, JSON.stringify({ ...cur, owner: runOwner(), token: randomUUID() }, null, 1));
-    } catch { /* best effort: the next turn is then addressed to the previous owner/token */ }
-    if (typedLocked) releaseTurnLock(O);
     countRound?.();
-    typeInto(open, readFileSync(P, "utf8"));
+    typeInto(open, textOf(P));
     releaseClaim(O, held.claim.token);
     console.log(`[orq agent] ${t} → ${open} ${"(follow-up typed into the open screen)"}`);
     return 0;
   }
-  for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting", ".stop"]) rmSync(O + s, { force: true });
-  if (staleTurnLock(O)) rmSync(`${O}.turn.lock`, { force: true }); // a live one belongs to a run still finishing up
-  if (reviewRun) recordReviewHead(O, reviewHead);
-  // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
-  // run on the prefix (another agent, another session) would drop every turn of this one.
-  if (resume) writeFileSync(`${O}.id`, `${resume}\n`);
-  else rmSync(`${O}.id`, { force: true });
   const throwaway = useThrowaway(def, ro, Boolean(resume), git(repo, "rev-parse", "--git-dir") !== undefined);
   const dir = throwaway ? `${repo}.review-${process.pid}` : repo;
   const gd = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir");
@@ -422,13 +429,12 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       edit: ro ? "deny" : "allow" },
   };
   if (tui && def.turn_hook === "opencode") {
-    mkdirSync(`${O}.opencode`, { recursive: true }); // a v2 plugin is a folder with index.js
-    writeFileSync(join(`${O}.opencode`, "index.js"), opencodePlugin(O, hook));
+    files.set(join(`${O}.opencode`, "index.js"), opencodePlugin(O, hook)); // a v2 plugin is a folder with index.js
     ocCfg.plugin = [`${O}.opencode`];
     if (model && model !== "auto") ocCfg.model = model; // the screen has no -m
   }
   const vars: Vars = {
-    prompt: P, prompt_text: tpl.includes("{prompt_text}") ? readFileSync(P, "utf8") : "",
+    prompt: P, prompt_text: tpl.includes("{prompt_text}") ? textOf(P) : "",
     prompt_hint: `Read the file ${PF} (in the current folder, with your file-reading tool): it holds your complete instructions for this task. Follow them. ${PF} is not part of the code: don't review or edit it.`,
     prefix: O, out: `${O}.out.md`, dir, repo, base, title: t, model: model === "auto" ? "" : model, effort, session,
     gitdir: gd ?? "", gitroots: roots, gitroots_json: JSON.stringify(roots), mode: [], opencode_config: JSON.stringify(ocCfg),
@@ -502,13 +508,24 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
     role: runRole, model: model === "auto" ? undefined : model || undefined, effort: effort || undefined, claim: held.claim.token,
     progress: progressPolicy(cfg),
     ...levelJobFields(level, classification),
-    account: acc || undefined, fresh: fresh || undefined, owner: runOwner(), token: randomUUID(), priorTurns,
+    account: acc || undefined, fresh: fresh || undefined, owner: me, token: randomUUID(), priorTurns,
   };
-  writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
+  const allowed = await dispatchAsOwner(O, me, () => {
+    for (const s of [".done", ".out.md", ".out.md.prev", ".pid", ".resumes", ".waiting", ".stop"]) rmSync(O + s, { force: true });
+    if (staleTurnLock(O)) rmSync(`${O}.turn.lock`, { force: true }); // a live one belongs to a run still finishing up
+    if (reviewRun) recordReviewHead(O, reviewHead);
+    // .id is the session this prefix's screen answers for (`--turn codex` drops other threads): an id left by an earlier
+    // run on the prefix (another agent, another session) would drop every turn of this one.
+    if (resume) writeFileSync(`${O}.id`, `${resume}\n`);
+    else rmSync(`${O}.id`, { force: true });
+    for (const [f, text] of files) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); }
+    writeAtomic(`${O}.job.json`, JSON.stringify(job, null, 1));
+    // Readable copy of the command (also what orq stats and herdr-board read).
+    writeFileSync(`${O}.run.sh`, `#!/usr/bin/env bash\n# orq agent (generated; the run itself is \`orq agent --run ${O}.job.json\`) --unit=${unit} \n` +
+      `cd ${shq(dir)}\n${Object.entries(env).map(([k, val]) => `${k}=${shq(val)} `).join("")}${cmd.map(shq).join(" ")}${job.stdin ? ` < ${shq(P)}` : ""}\n`);
+  });
+  if (!allowed) return NOT_OWNER;
   countRound?.();
-  // Readable copy of the command (also what orq stats and herdr-board read).
-  writeFileSync(`${O}.run.sh`, `#!/usr/bin/env bash\n# orq agent (generated; the run itself is \`orq agent --run ${O}.job.json\`) --unit=${unit} \n` +
-    `cd ${shq(dir)}\n${Object.entries(env).map(([k, val]) => `${k}=${shq(val)} `).join("")}${cmd.map(shq).join(" ")}${job.stdin ? ` < ${shq(P)}` : ""}\n`);
   ackPrefix(O); // starting work on the issue again: its failure notices were seen
   ackInboxForPrefix(O);
   const where = launch(host, { group: g || "agents", title: childTerminalTitle(cfg, a, t), dir: repo, argv: [process.execPath, CLI, "agent", "--run", `${O}.job.json`], id: unit, keep: job.keep });
@@ -1383,6 +1400,9 @@ const TRY_FILES = [".out.md", ".log", ".run.sh", ".job.json", ".id", ".refs"];
 function retryReview(j: Job, done: string): string | undefined {
   const r = j.retry!, O = j.prefix;
   const log = (s: string) => appendFileSync(`${O}.log`, `[orq agent] ${s}\n`);
+  // The issue changed hands while this review ran: leave its files alone. The relaunch itself checks again, under the lock.
+  const notOurs = dispatchRefusal(O, j.owner ?? "");
+  if (notOurs) { log(`no retry: ${notOurs}`); return undefined; }
   // The relaunch must look like the conductor's own call: its pane gets the notices, the same terminal host.
   const env: NodeJS.ProcessEnv = { ...process.env, ORQ_TERMINAL: j.host };
   if (j.parent) env.HERDR_PANE_ID = j.parent; else delete env.HERDR_PANE_ID;

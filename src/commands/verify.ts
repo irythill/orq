@@ -11,11 +11,12 @@
 //   load errors and unrun files are listed in .done as load-error=<files> and not-run=<files>.
 //   On-demand base check: only if an assertion fails, the SAME test files run in a
 //   temporary worktree at origin/<base> (fetched right then); whatever fails there is pre-existing.
+// Exit 5 = the issue belongs to another conductor: nothing started (not checked with -x).
 // Same protocol as orq agent: `orq wait <prefix>`, or "[HERDR-AGENT DONE] verify <repo> ..." in the conductor's herdr pane.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { spawnSync } from "../spawn.js";
-import { conductorIdentity, renewConductor } from "./claim.js";
+import { conductorIdentity, NOT_OWNER, renewConductor } from "./claim.js";
 import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig } from "../config.js";
 import { ackIssue } from "../inbox.js";
@@ -41,16 +42,24 @@ export async function verify(argv: string[]): Promise<number> {
   }
   for (const f of "wrdbo") if (!o[f]) { console.error(`${"missing"} -${f}\n${USAGE}`); return 2; }
   const out = resolve(o.o), ws = resolve(o.w);
-  mkdirSync(dirname(out), { recursive: true });
   renewConductor(ws); // best effort: keeps this conductor's lease fresh on every launch
-  ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
-  ackIssue(ws, basename(dirname(out)), conductorIdentity().me);
-  rmSync(`${out}.done`, { force: true }); rmSync(`${out}.txt`, { force: true }); rmSync(`${out}.design.txt`, { force: true });
+  const stale = [`${out}.done`, `${out}.txt`, `${out}.design.txt`];
+  const ack = () => {
+    ackPrefix(out); // re-running the tests of an issue: its failure notices were seen
+    ackIssue(ws, basename(dirname(out)), conductorIdentity().me);
+  };
   // Title "<ID> verify <repo>" (ID = the prefix's folder, .orquestra/<ID>/) so closing the issue finds the tab.
   const j = { cmd: "verify" as const, title: `${basename(dirname(out))} verify ${o.r}`, ws, repo: o.r, wt: resolve(o.d), base: o.b, out, redGreen };
   const { cfg } = loadConfig(j.ws);
-  if (here) return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
-  console.log(`[orq verify] ${j.title} → ${launchJob(cfg, j, o.g || "agents")}`);
+  if (here) {
+    mkdirSync(dirname(out), { recursive: true });
+    ack();
+    for (const f of stale) rmSync(f, { force: true });
+    return run({ ...j, parent: process.env.HERDR_NOTIFY_PANE ?? "", host: "plain", closeAfter: 0, keep: true });
+  }
+  const where = await launchJob(cfg, j, o.g || "agents", stale, ack);
+  if (where === undefined) return NOT_OWNER;
+  console.log(`[orq verify] ${j.title} → ${where}`);
   return 0;
 }
 

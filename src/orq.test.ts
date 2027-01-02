@@ -12658,3 +12658,268 @@ test("stats: a run stopped on request is neither a failure nor a success (#398)"
     assert.deepEqual(rows(runs).map((r) => [r.n, r.ok]), [[2, 50]]);
   } finally { rmSync(ws, { recursive: true, force: true }); }
 });
+
+/** A workspace with a repo, a fake agent, reviewers and a test command, for dispatches by several conductors. `as` runs
+ *  orq with a conductor's identity variables; `start` does it without blocking this process. Both are bounded. */
+function fenceSandbox() {
+  const { root, env } = sandbox(), ws = join(root, "ws"), repo = join(ws, "api"), dir = join(ws, ".orquestra", "X-1");
+  for (const k of ["TMUX", "AGENT", "HERDR_AGENT_TUI", "ORQ_REVIEW_RETRY", "ORQ_REVIEW_RETRY_OWNER"]) delete (env as Record<string, string | undefined>)[k];
+  Object.assign(env, { ORQ_TERMINAL: "plain" });
+  mkdirSync(repo, { recursive: true }); mkdirSync(dir, { recursive: true });
+  const script = (name: string, text: string) => { writeFileSync(join(root, name), text); return `'${process.execPath}' '${join(root, name)}'`; };
+  const fake = script("fake.mjs", 'console.log("APPROVED");\n'), gate = join(root, "gate");
+  // Ends with no answer, and only once the test opens the gate (or after a minute, so it can't outlive a failed test).
+  const flaky = script("flaky.mjs", `import { existsSync } from "node:fs";
+const end = Date.now() + 60_000;
+while (!existsSync(${JSON.stringify(gate)}) && Date.now() < end) await new Promise((r) => setTimeout(r, 50));\n`);
+  const report = script("report.mjs", 'import { writeFileSync } from "node:fs"; writeFileSync(process.argv[2], "<testsuites></testsuites>");\n');
+  mkdirSync(join(env.XDG_CONFIG_HOME, "orq"), { recursive: true });
+  writeFileSync(join(env.XDG_CONFIG_HOME, "orq", "config.json"), JSON.stringify({
+    agents: { fake: { run: fake, resume: fake, tui: fake, tui_resume: fake, readonly: "ro", write: "w", mem_max: "off" },
+      flaky: { run: flaky, write: false, mem_max: "off", vendor: "a" }, steady: { run: fake, write: false, mem_max: "off", vendor: "b" } },
+    roles: { reviewer: { pool: ["flaky", "steady"] } }, repos: { api: { test: `${report} {report}` } } }));
+  const git = (...a: string[]) => {
+    const r = spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a], { env, encoding: "utf8" });
+    assert.equal(r.status, 0, `git ${a.join(" ")}: ${r.stderr}`);
+  };
+  git("init", "-q", "-b", "main"); git("commit", "-q", "--allow-empty", "-m", "base");
+  git("init", "-q", "--bare", join(root, "origin.git"));
+  git("remote", "add", "origin", join(root, "origin.git")); git("push", "-q", "origin", "main"); git("fetch", "-q", "origin");
+  writeFileSync(join(root, "p.md"), "work\n");
+  const as = (who: NodeJS.ProcessEnv, ...args: string[]) =>
+    spawnSync(process.execPath, [CLI, ...args], { env: { ...env, ...who }, cwd: root, encoding: "utf8", timeout: 90_000 });
+  const kids: ReturnType<typeof spawn>[] = [];
+  const start = (who: NodeJS.ProcessEnv, ...args: string[]) => {
+    const kid = spawn(process.execPath, [CLI, ...args], { env: { ...env, ...who }, cwd: root });
+    kids.push(kid);
+    let out = "";
+    kid.stdout.on("data", (d) => { out += d; }); kid.stderr.on("data", (d) => { out += d; });
+    const closed = new Promise<{ status: number | null; out: string }>((res) => {
+      const timer = setTimeout(() => kid.kill(), 60_000);
+      kid.on("close", (status) => { clearTimeout(timer); res({ status, out }); });
+    });
+    return { pid: kid.pid!, closed };
+  };
+  const agentArgs = (name: string, ...extra: string[]) => ["agent", "-a", "fake", "-t", name, "-d", repo, "-o", join(dir, name), ...extra, "--", join(root, "p.md")];
+  const verifyArgs = (name: string) => ["verify", "-w", ws, "-r", "api", "-d", repo, "-b", "main", "-o", join(dir, name)];
+  const baselineArgs = ["baseline", "-w", ws, "-r", "api", "-b", "main"];
+  const take = (who: NodeJS.ProcessEnv, id = "X-1") => {
+    const r = as(who, "claim", "-w", ws, "-f", id);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+  };
+  const ownerFile = join(dir, "owner"), ownerOf = () => /pane=(\S+)/.exec(readFileSync(ownerFile, "utf8"))?.[1];
+  /** The run on `prefix` ended well and its runner is done with the prefix's files (.pid goes after .done). */
+  const ended = (who: NodeJS.ProcessEnv, prefix: string) => {
+    const r = as(who, "wait", "--timeout", "60", prefix);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    for (let i = 0; i < 500 && existsSync(`${prefix}.pid`); i++) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    assert.equal(existsSync(`${prefix}.pid`), false, "the runner let go of the prefix");
+  };
+  /** Every file under `d` with its content and time of change. */
+  const snap = (d: string) => (readdirSync(d, { recursive: true }) as string[]).sort().map((f) => join(d, f)).filter((f) => statSync(f).isFile())
+    .map((f) => [f, statSync(f).mtimeMs, readFileSync(f, "utf8")]);
+  const runs = () => { try { return readdirSync(join(root, "state", "orq", "agents")).sort(); } catch { return []; } };
+  /** Runs `body` while this process holds the claims lock: `queued` waits for a command to be in line for it, so the
+   *  commands get it in the order the test queued them once `free` lets go. */
+  const holdingClaims = async (body: (queued: (pid?: number) => Promise<void>, free: () => void) => Promise<void>) => {
+    const { acquire, release, status } = await import("./lock.js");
+    const old = process.env.XDG_STATE_HOME; process.env.XDG_STATE_HOME = env.XDG_STATE_HOME;
+    try {
+      await acquire("claims", process.pid, "test-hold", 1, undefined, 20);
+      const queued = async (pid?: number) => {
+        const there = () => status("claims").waiters.some((w) => pid === undefined || w.pid === pid);
+        for (let i = 0; i < 1500 && !there(); i++) await new Promise((r) => setTimeout(r, 20));
+        assert.ok(there(), "a command is queued for the claims lock");
+      };
+      await body(queued, () => { release("claims", process.pid); });
+    } finally {
+      release("claims", process.pid);
+      if (old === undefined) delete process.env.XDG_STATE_HOME; else process.env.XDG_STATE_HOME = old;
+    }
+  };
+  const cleanup = async () => {
+    writeFileSync(gate, "");
+    for (const kid of kids) if (kid.exitCode === null && kid.signalCode === null) kid.kill();
+    await removeSandbox(root);
+  };
+  return { root, env, ws, repo, dir, gate, as, start, agentArgs, verifyArgs, baselineArgs, take, ownerFile, ownerOf, ended, snap, runs, holdingClaims, cleanup };
+}
+
+const conductorA = { ORQ_CONDUCTOR_ID: "a" }, conductorB = { ORQ_CONDUCTOR_ID: "b" };
+
+for (const [harness, old, next, oldId] of [
+  ["Claude", { CLAUDE_CODE_SESSION_ID: "s1" }, { CLAUDE_CODE_SESSION_ID: "s2" }, "claude-s1"],
+  ["Codex", { CODEX_THREAD_ID: "t1" }, { CODEX_THREAD_ID: "t2" }, "codex-t1"],
+  ["custom agent", conductorA, conductorB, "a"],
+] as [string, NodeJS.ProcessEnv, NodeJS.ProcessEnv, string][])
+  test(`fencing: after a takeover the old ${harness} session can't renew, release or dispatch; the new owner can (#122)`, async () => {
+    const s = fenceSandbox();
+    try {
+      for (const id of ["X-1", "baseline"]) assert.equal(s.as(old, "claim", "-w", s.ws, id).status, 0);
+      assert.equal(s.ownerOf(), oldId);
+      const first = s.as(old, ...s.agentArgs("impl"));
+      assert.equal(first.status, 0, first.stdout + first.stderr);
+      s.ended(old, join(s.dir, "impl"));
+      for (const id of ["X-1", "baseline"]) s.take(next, id);
+      // Results of earlier runs on the prefixes: a refusal must not clear them.
+      const baseDir = join(s.ws, ".orquestra", "baseline");
+      for (const f of ["verify.done", "verify.txt", "verify.design.txt", "review.done", "review.out.md", "review.id"]) writeFileSync(join(s.dir, f), `old ${f}\n`);
+      writeFileSync(join(baseDir, "api-main.txt.done"), "old\n");
+      const before = [s.snap(s.dir), s.snap(baseDir)], runs = s.runs();
+
+      assert.equal(s.as(old, "inbox", "--peek", "-w", s.ws).status, 0); // renews the old session's own registration
+      assert.equal(s.as(old, "claim", "-w", s.ws, "X-1").status, 1);
+      assert.equal(s.as(old, "claim", "-w", s.ws, "-r", "X-1").status, 1);
+      const tmux = { ...old, ORQ_TERMINAL: "tmux" }; // -T needs a screen host; the refusal comes before it is used
+      for (const [who, args] of [[old, s.agentArgs("impl")], [old, s.agentArgs("new")], [old, s.agentArgs("review", "-r")],
+        [old, s.agentArgs("impl", "-R", "ses-1")], [tmux, s.agentArgs("impl", "-T")], [tmux, s.agentArgs("impl", "-T", "-R", "ses-1")],
+        [old, s.verifyArgs("verify")], [old, s.baselineArgs]] as [NodeJS.ProcessEnv, string[]][]) {
+        const r = s.as(who, ...args);
+        assert.equal(r.status, 5, `${args.join(" ")}: ${r.stdout}${r.stderr}`);
+        const id = args[0] === "baseline" ? "baseline" : "X-1";
+        assert.ok(r.stderr.includes(`${id} is owned by another conductor: ${id === "X-1" ? s.ownerOf() : ""}`), r.stderr);
+        assert.match(r.stderr, /tell the user/);
+        assert.ok(r.stderr.includes(`orq claim ${id}`), r.stderr);
+      }
+      assert.deepEqual([s.snap(s.dir), s.snap(baseDir)], before, "no file created, changed or deleted");
+      assert.deepEqual(s.runs(), runs, "nothing started");
+
+      for (const [args, prefix] of [[s.agentArgs("new"), join(s.dir, "new")], [s.verifyArgs("verify"), join(s.dir, "verify")],
+        [s.baselineArgs, join(baseDir, "api-main.txt")]] as [string[], string][]) {
+        const r = s.as(next, ...args);
+        assert.equal(r.status, 0, r.stdout + r.stderr);
+        s.ended(next, prefix);
+      }
+    } finally { await s.cleanup(); }
+  });
+
+test("fencing: legacy, dead and handed-off owners refuse; no owner file and no identity are allowed (#122)", async () => {
+  const s = fenceSandbox();
+  const go = (who: NodeJS.ProcessEnv, name: string) => s.as(who, ...s.agentArgs(name));
+  try {
+    // No owner file: a free label, nobody is warned.
+    const free = go(conductorA, "free");
+    assert.equal(free.status, 0, free.stderr);
+    assert.doesNotMatch(free.stderr, /owned by/);
+    // A record from before `kind`, `agent` and `sid` existed, and long dead: still taken over first.
+    writeFileSync(s.ownerFile, "pane=w1:p1 account=work at=2000-01-01T00:00:00Z\n");
+    const legacy = go(conductorA, "legacy");
+    assert.equal(legacy.status, 5, legacy.stdout + legacy.stderr);
+    assert.match(legacy.stderr, /X-1 is owned by another conductor: w1:p1/);
+    assert.equal(existsSync(join(s.dir, "legacy.job.json")), false);
+    const own = go({ HERDR_PANE_ID: "w1:p1" }, "own");
+    assert.equal(own.status, 0, own.stderr);
+    // A plain shell: allowed, with one line on stderr.
+    const person = go({}, "person");
+    assert.equal(person.status, 0, person.stderr);
+    assert.equal(person.stderr.match(/no conductor identity/g)?.length, 1, person.stderr);
+    // `orq handoff` moved the issue from w1:p1 to w2:p2: its redirect gives the old pane no rights.
+    writeFileSync(s.ownerFile, `pane=w2:p2 kind=herdr account=home at=${new Date().toISOString()} name=new space\n`);
+    mkdirSync(join(s.root, "state", "orq", "handoff"), { recursive: true });
+    writeFileSync(join(s.root, "state", "orq", "handoff", "w1_p1"), "w2:p2");
+    const moved = go({ HERDR_PANE_ID: "w1:p1" }, "moved");
+    assert.equal(moved.status, 5, moved.stdout + moved.stderr);
+    assert.match(moved.stderr, /w2:p2 \("new space"\)/);
+    // Released: free again.
+    rmSync(s.ownerFile);
+    assert.equal(go(conductorB, "released").status, 0);
+    for (const name of ["free", "own", "person", "released"]) s.ended(conductorB, join(s.dir, name));
+  } finally { await s.cleanup(); }
+});
+
+test("fencing: a takeover queued before a dispatch refuses it, one queued after finds it already dispatched (#122)", async () => {
+  const s = fenceSandbox(), claimB = ["claim", "-w", s.ws, "-f", "X-1"];
+  try {
+    for (const [name, args] of [["impl", s.agentArgs("impl")], ["verify", s.verifyArgs("verify")]] as [string, string[]][]) {
+      const prefix = join(s.dir, name), files = () => s.snap(s.dir).filter(([f]) => String(f).startsWith(`${prefix}.`));
+      s.take(conductorA);
+      writeFileSync(`${prefix}.done`, "status=ok rc=0 at=old\n");
+      const before = files();
+      await s.holdingClaims(async (queued, free) => {
+        const taker = s.start(conductorB, ...claimB);
+        await queued(taker.pid);
+        const late = s.start(conductorA, ...args); // still the owner when it starts
+        await queued(late.pid);
+        assert.equal(s.ownerOf(), "a");
+        free();
+        const [t, l] = await Promise.all([taker.closed, late.closed]);
+        assert.equal(t.status, 0, t.out);
+        assert.equal(l.status, 5, l.out);
+      });
+      assert.equal(s.ownerOf(), "b");
+      assert.deepEqual(files(), before, `${name}: no file of the prefix touched`);
+
+      s.take(conductorA);
+      await s.holdingClaims(async (queued, free) => {
+        const early = s.start(conductorA, ...args);
+        await queued(early.pid);
+        const taker = s.start(conductorB, ...claimB);
+        await queued(taker.pid);
+        free();
+        const [e, t] = await Promise.all([early.closed, taker.closed]);
+        assert.equal(e.status, 0, e.out);
+        assert.equal(t.status, 0, t.out);
+      });
+      assert.equal(s.ownerOf(), "b");
+      assert.equal(JSON.parse(readFileSync(`${prefix}.job.json`, "utf8")).owner, "a");
+      s.ended(conductorB, prefix);
+    }
+  } finally { await s.cleanup(); }
+});
+
+test("fencing: the old session's renewals racing a takeover leave the new owner in place (#122)", async () => {
+  const s = fenceSandbox();
+  try {
+    s.take(conductorA);
+    const reg = join(s.ws, ".orquestra", ".conductors", registrationFile("a", "id"));
+    writeFileSync(reg, readFileSync(reg, "utf8").replace(/ at=\S+/, " at=2000-01-01T00:00:00Z")); // past the renewal throttle
+    await s.holdingClaims(async (queued, free) => {
+      const taker = s.start(conductorB, "claim", "-w", s.ws, "-f", "X-1");
+      await queued(taker.pid);
+      const again = s.start(conductorA, "claim", "-w", s.ws, "X-1"); // "already yours" until the takeover lands
+      await queued(again.pid);
+      const renewals = [1, 2, 3].map(() => s.start(conductorA, "inbox", "--peek", "-w", s.ws));
+      free();
+      const [t, g, ...rest] = await Promise.all([taker, again, ...renewals].map((k) => k.closed));
+      assert.equal(t.status, 0, t.out);
+      assert.equal(g.status, 1, g.out);
+      for (const r of rest) assert.equal(r.status, 0, r.out);
+    });
+    assert.equal(s.ownerOf(), "b");
+    assert.doesNotMatch(readFileSync(reg, "utf8"), / at=2000/, "the old session did renew its own registration");
+  } finally { await s.cleanup(); }
+});
+
+for (const [when, retried] of [["never", true], ["during the review", false], ["while the retry is starting", false]] as [string, boolean][])
+  test(`fencing: the automatic review retry, issue taken over ${when} (#122)`, async () => {
+    const s = fenceSandbox(), O = join(s.dir, "review-r");
+    try {
+      s.take(conductorA);
+      const r = s.as(conductorA, "agent", "-a", "flaky", "--impl-agent", "codex", "--level", "medium", "-t", "T", "-d", s.repo, "-o", O, "-r", "--", join(s.root, "p.md"));
+      assert.equal(r.status, 0, r.stdout + r.stderr);
+      if (when === "while the retry is starting")
+        await s.holdingClaims(async (queued, free) => {
+          writeFileSync(s.gate, "");
+          await queued(); // only the relaunch asks for the lock: it is past the runner's own look at the owner
+          writeFileSync(s.ownerFile, `pane=b kind=id account=x at=${new Date().toISOString()} name=b\n`);
+          free();
+        });
+      else {
+        if (!retried) s.take(conductorB);
+        writeFileSync(s.gate, "");
+      }
+      const w = s.as(conductorB, "wait", "--timeout", "60", O), job = JSON.parse(readFileSync(`${O}.job.json`, "utf8"));
+      if (retried) {
+        assert.equal(w.status, 0, w.stdout + w.stderr);
+        assert.deepEqual([job.agent, job.owner], ["steady", "a"]);
+        return;
+      }
+      assert.equal(w.status, 1, w.stdout + w.stderr);
+      assert.match(w.stdout, /status=fail .*reason=empty/);
+      assert.match(readFileSync(`${O}.done`, "utf8"), /^status=fail .*reason=empty .*agent=flaky/);
+      assert.equal(job.agent, "flaky");
+      assert.equal(existsSync(`${O}.try1.done`), false);
+      assert.match(readFileSync(`${O}.log`, "utf8"), /X-1 is owned by another conductor: b/);
+      assert.equal(s.ownerOf(), "b");
+    } finally { await s.cleanup(); }
+  });

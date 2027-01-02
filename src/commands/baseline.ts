@@ -4,11 +4,11 @@
 //   output: <workspace>/.orquestra/baseline/<repo>-<base>.txt  (1st line "# sha <sha> <date> ..."; then 1 test per line)
 //   Already up to date for the current origin/<base> → says so and runs nothing. -p is accepted and ignored.
 // Same protocol as orq agent: `orq wait <output>`, or "[HERDR-AGENT DONE] baseline <repo> ..." in the conductor's pane.
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getPath, loadConfig } from "../config.js";
 import { dropWorktree, git, inJob, launchJob, linkModules, runSuite, testCap, testCommand, testTimeoutMin, type TestJob, today } from "../testrun.js";
-import { renewConductor } from "./claim.js";
+import { NOT_OWNER, renewConductor } from "./claim.js";
 
 export const USAGE = "orq baseline -w <workspace> -r <repo> -b <base> [-g group] [-x]   tests already failing on origin/<base> (full suite)";
 
@@ -35,8 +35,9 @@ export async function baseline(argv: string[]): Promise<number> {
   if (git(repo, "fetch", "-q", "origin", o.b) === undefined) { console.error(`fetching origin/${o.b} failed`); return 1; }
   const sha = git(repo, "rev-parse", "--short", `origin/${o.b}`) ?? "";
   if (current(out, sha)) { console.log(`${"baseline already up to date"} (${sha}): ${out}`); return 0; }
-  rmSync(`${out}.done`, { force: true });
-  console.log(`[orq baseline] ${j.title} → ${launchJob(loadConfig(ws).cfg, j, o.g || "agents")}`);
+  const where = await launchJob(loadConfig(ws).cfg, j, o.g || "agents", [`${out}.done`]);
+  if (where === undefined) return NOT_OWNER;
+  console.log(`[orq baseline] ${j.title} → ${where}`);
   return 0;
 }
 
