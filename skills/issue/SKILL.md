@@ -74,6 +74,10 @@ Issue artifacts (prompts, notes) live in `$WS/.orquestra/<ID>/`.
   Taking it over (e.g. switching accounts) only with the user's OK:
   `orq claim -w $WS -f <ID>`. Several conductors may share a workspace; `orq claim -w $WS -l` lists who has what,
   with each conductor's name (its herdr workspace label, e.g. "emp: orq-cms-dsgn"; outside herdr, the `ORQ_CONDUCTOR_ID` the user chose, else none).
+- **Exit 5 from a dispatch** (`orq agent`, `orq verify`, `orq baseline`, `orq rounds --diagnose`) = this session no longer
+  owns the issue: another conductor took it over. Nothing started. **Stop** working on that issue and tell the user who
+  owns it; don't retry, use another prefix or claim it back. Only with their OK: `orq claim -w $WS <ID>` (`-f` if it is
+  refused), then dispatch again.
 - **The user names another conductor** ("take over orq-cms-dsgn's work"): never guess a pane id. Run
   `orq claim -w $WS --from "<what they said>"` (any part of the name works). It lists that conductor's issues; exit 3 =
   the name matches more than one conductor (show the list, ask which); exit 1 = none. With the user's OK,

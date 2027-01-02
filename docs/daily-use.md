@@ -220,6 +220,16 @@ active conductor renews its own record (at most once a minute) as it works — `
 lease and `ORQ_CLAIM_TTL_H` for as long as it keeps running: one renewal covers every issue it holds. `orq claim -l`,
 `--from`, the board, `orq gc` and `orq ci` all use this one rule and agree, with or without herdr.
 
+**Dispatching on an issue.** `orq agent` (write, `-r`, `-R`, `-T`), `orq verify` and `orq baseline` check the `owner` of
+the `.orquestra/<ID>/` folder they write to. If it is another conductor, they exit 5 with nothing started and no file of
+the prefix touched, even when that owner is `dead` or `unknown`: stop, or take the issue over first with `orq claim <ID>`
+(`-f` only if the user agrees). This is how a session finds out it lost an issue. Without an `owner` (never claimed, or
+released) anyone may dispatch. A shell with no conductor identity may too, with a warning on stderr. A pane that
+`orq handoff` moved away from is refused like any other, and an automatic review retry doesn't start if the issue changed
+hands meanwhile: the run ends as failed. Actions started from `orq dash` follow the same rule, with the identity of the
+terminal it runs in. Inside Claude Code without `orq conductor`, `/clear` changes the session's id: run `orq claim <ID>`
+again.
+
 **Coming from an older orq:** claims made outside herdr without `ORQ_CONDUCTOR_ID` are owned by `<user>@<host>`, which no
 session is any more — judged exactly like any other record (so typically `unknown`, not `dead`, until `ORQ_CLAIM_TTL_H`
 passes); `orq claim -f <ID>` takes one over right away, with its pending events. Events of issues nobody claims stay

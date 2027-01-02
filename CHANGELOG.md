@@ -5,6 +5,13 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+### Changed
+- A conductor session that lost an issue can no longer dispatch on it. `orq agent` (every mode), `orq verify` and
+  `orq baseline` exit 5 when the `owner` of the `.orquestra/<ID>/` they write to is another conductor, alive or not:
+  nothing starts and no file of the prefix changes. Take the issue over first with `orq claim <ID>`. Issues without an
+  owner work as before; a shell with no conductor identity gets a warning and goes on. A takeover racing a dispatch lands
+  fully before or after it, and the automatic review retry doesn't start once the issue changed hands. (#122)
+
 ## [0.43.0] — 2027-01-02
 
 ### Added
