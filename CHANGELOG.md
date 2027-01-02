@@ -5,6 +5,8 @@ What changed in orq, newest first. Dates are when it landed on `main`. Format in
 
 ## [Unreleased]
 
+## [0.43.0] — 2027-01-02
+
 ### Added
 - New `orq-triage` skill: "triage project X, direction Y" makes the conductor read the project's open issues once,
   classify and order them, write `.orquestra/triage-<project>/plan.md` (shown by `orq board` and `orq dash`) and stop
