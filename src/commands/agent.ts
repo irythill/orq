@@ -9,7 +9,7 @@ import { AUTO_GO, gateFor, recommendationOf, roundLimits } from "../diagnose.js"
 import { hasVerdict } from "../rounds.js";
 import { readReviewHead } from "../reviewed.js";
 import { missingRefs, refsLine } from "../stats.js";
-import { argvModel, baseCommit, commitMessage, isCommitBase, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, type Vars } from "../agents.js";
+import { argvModel, baseCommit, commitMessage, isCommitBase, reviewVendorNote, stepIns, stepInNote, useThrowaway, agentDef, agentDisplayName, ALIASES, canNet, unknownModel, expandString, expandTemplate, FORMATS, childMcpOverrides, modeFor, promptOnStdin, type Vars } from "../agents.js";
 import { workerEnv } from "../conductor-id.js";
 import { getPath, loadConfig, type Obj } from "../config.js";
 import { writeAtomic } from "../fsutil.js";
@@ -448,7 +448,8 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
   if (!tpl.includes("{net}")) cmd.push(...(vars.net as string[]));
   const env: Record<string, string> = {};
   for (const [k, val] of Object.entries(def.env ?? {})) env[k] = expandString(String(val), vars);
-  // A prompt passed as an argument ({prompt_text}) can be over what the OS takes: refuse now, not with E2BIG in the tab.
+  // A prompt passed as an argument ({prompt_text}: the screens and users' own templates) can be over what the OS takes:
+  // refuse now, not with E2BIG in the tab.
   const found = process.platform === "win32" ? resolveCommand(cmd[0], childEnv({ env, unset: def.unset_env ?? [], parent: process.env.HERDR_PANE_ID ?? "" }), dir) : undefined;
   const tooBig = argvTooBig(cmd, process.platform, found && extname(found));
   if (tooBig) {
@@ -483,7 +484,7 @@ async function dispatch(argv: string[], held: { prefix?: string; claim?: Claim }
       ...(process.env.ORQ_CONDUCTOR_AGENT ? { conductor: process.env.ORQ_CONDUCTOR_AGENT } : {}) }
     : undefined;
   const job: Job = {
-    agent: a, title: t, repo, dir, prefix: O, prompt: P, argv: cmd, env, unset: def.unset_env ?? [], stdin: Boolean(def.stdin),
+    agent: a, title: t, repo, dir, prefix: O, prompt: P, argv: cmd, env, unset: def.unset_env ?? [], stdin: !tui && promptOnStdin(cfg, a, tpl),
     format: def.format ?? "text", answer: def.answer ?? "stdout", session: session || undefined,
     fromLog: typeof def.session === "object" ? def.session.from_log : undefined, parent: process.env.HERDR_PANE_ID ?? "",
     host, unit, cap: parseSize(def.mem_max ?? (mach.agent_mem_max as string | undefined) ?? "off"),

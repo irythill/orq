@@ -162,7 +162,7 @@ The output goes straight into `orq agent` (`orq agent $(orq pick ...) -g ... -t 
 - Want to understand a choice? `orq pick ... --explain --no-record` (score of each candidate; not counted in rotation).
 
 **Every child runs through `orq agent`** (agent from `orq pick`): headless (`claude -p` / `codex exec` /
-`opencode run` / `agy -p` / `copilot -p`) in a herdr tab (workspace = group `-g`, tab = title), a tmux window or the
+`opencode run` / `agy -p` / `copilot -s`) in a herdr tab (workspace = group `-g`, tab = title), a tmux window or the
 background, with a log. When it finishes it writes `<prefix>.done` and signals you (see the completion signal above:
 `[HERDR-AGENT DONE] <title> status=ok|fail ...` in herdr, `orq wait` elsewhere); no MCP, and a **4 GB memory cap per agent** (own cgroup: if it blows up, only it dies). NEVER `herdr agent start`
 for children (no memory cap, no answer file). **Screen mode (`-T`, or `HERDR_AGENT_TUI=1`; herdr or tmux):** the tab
